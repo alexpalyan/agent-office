@@ -1,0 +1,498 @@
+package hook
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/chat"
+)
+
+func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *httptest.Server) {
+	t.Helper()
+	home := t.TempDir()
+	tok := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if err := auth.WriteSecretFile(filepath.Join(home, auth.AuthTokenFile), tok); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(handler)
+	c := NewClient(home, 3334)
+	c.BaseURL = ts.URL
+	return c, home, ts
+}
+
+func makePermProof(token, nonce, id, decision string) string {
+	m := hmac.New(sha256.New, []byte(token))
+	m.Write([]byte(nonce + id + decision))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func makePromptProof(token, nonce, id, text string) string {
+	m := hmac.New(sha256.New, []byte(token))
+	m.Write([]byte("office-prompt\n" + nonce + "\n" + id + "\n" + text))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func TestClaudePermissionRequestProofMatrix(t *testing.T) {
+	permStdin := `{"hook_event_name":"PermissionRequest","session_id":"s1","tool_name":"Bash","tool_input":{"command":"ls"},"permission_suggestions":[{"type":"addRules"}]}`
+
+	// 1. Valid allow-remember + valid proof -> prints exact hookSpecificOutput echoing stdin suggestions.
+	var capturedNonce string
+	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/event" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			capturedNonce, _ = body["nonce"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "permissionId": "abcdef01"})
+			return
+		}
+		if r.URL.Path == "/permission/abcdef01" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":   "allowed",
+				"decision": "allow-remember",
+				"proof":    makePermProof("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", capturedNonce, "abcdef01", "allow-remember"),
+			})
+		}
+	}))
+	defer ts.Close()
+	if err := auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	RunClaude(c, strings.NewReader(permStdin), &out)
+	if !strings.Contains(out.String(), `"hookEventName":"PermissionRequest"`) || !strings.Contains(out.String(), `"updatedPermissions":[{"type":"addRules"}]`) {
+		t.Fatalf("unexpected PermissionRequest output: %q", out.String())
+	}
+
+	// 2. Wrong proof, 401, 500, bad JSON, expired deadline -> prints NOTHING.
+	badCases := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{"wrong_proof", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/event" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "permissionId": "abcdef01"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "allowed", "decision": "allow", "proof": "0000"})
+		}},
+		{"http_401", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}},
+		{"http_500", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}},
+		{"bad_json", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/event" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "permissionId": "abcdef01"})
+				return
+			}
+			_, _ = w.Write([]byte("{not-json"))
+		}},
+		{"expired_deadline", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/event" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "permissionId": "abcdef01"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "pending", "deadline": float64(time.Now().Add(-10 * time.Second).UnixMilli())})
+		}},
+		{"redirect_not_followed", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://127.0.0.1:1/evil", http.StatusFound)
+		}},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c2, h2, ts2 := setupTestClient(t, tc.handler)
+			defer ts2.Close()
+			_ = auth.WriteSecretFile(filepath.Join(h2, "answer-permissions"), "1")
+			var buf bytes.Buffer
+			RunClaude(c2, strings.NewReader(permStdin), &buf)
+			if buf.Len() != 0 {
+				t.Fatalf("%s: expected empty stdout, got %q", tc.name, buf.String())
+			}
+		})
+	}
+}
+
+func TestClaudeStopPromptClaimProof(t *testing.T) {
+	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		nonce, _ := body["nonce"].(string)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"prompt": map[string]any{
+				"id":    "p1",
+				"text":  "fix tests",
+				"proof": makePromptProof("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", nonce, "p1", "fix tests"),
+			},
+		})
+	}))
+	defer ts.Close()
+
+	pqDir := filepath.Join(home, "prompt-queue")
+	_ = os.MkdirAll(pqDir, 0o700)
+	_ = os.WriteFile(filepath.Join(pqDir, "s1"), nil, 0o600)
+
+	var out bytes.Buffer
+	RunClaude(c, strings.NewReader(`{"hook_event_name":"Stop","session_id":"s1"}`), &out)
+	if !strings.Contains(out.String(), `"decision":"block"`) || !strings.Contains(out.String(), "fix tests") {
+		t.Fatalf("expected Stop block decision with prompt, got %q", out.String())
+	}
+
+	// Forged prompt proof must print nothing.
+	cBad, hBad, tsBad := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":     true,
+			"prompt": map[string]any{"id": "p1", "text": "evil", "proof": "deadbeef"},
+		})
+	}))
+	defer tsBad.Close()
+	_ = os.MkdirAll(filepath.Join(hBad, "prompt-queue"), 0o700)
+	_ = os.WriteFile(filepath.Join(hBad, "prompt-queue", "s1"), nil, 0o600)
+
+	var outBad bytes.Buffer
+	RunClaude(cBad, strings.NewReader(`{"hook_event_name":"Stop","session_id":"s1"}`), &outBad)
+	if outBad.Len() != 0 {
+		t.Fatalf("expected empty stdout for forged prompt proof, got %q", outBad.String())
+	}
+}
+
+func TestRelayAntigravityGeminiCodexAndSharedLists(t *testing.T) {
+	// Shared file-write tool must NOT wait on office even with both markers -> prints {"decision": "ask"}.
+	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+	_ = auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1")
+	_ = auth.WriteSecretFile(filepath.Join(home, "answer-agy-permissions"), "1")
+
+	var out bytes.Buffer
+	RunRelay(c, "antigravity", "PreToolUse", strings.NewReader(`{"conversationId":"c1","toolCall":{"name":"write_file"}}`), &out)
+	if out.String() != `{"decision": "ask"}` {
+		t.Fatalf("expected ask for write_file, got %q", out.String())
+	}
+
+	// Gemini always prints {}.
+	out.Reset()
+	RunRelay(c, "gemini", "BeforeTool", strings.NewReader(`{"session_id":"g1"}`), &out)
+	if out.String() != "{}" {
+		t.Fatalf("expected {} for gemini, got %q", out.String())
+	}
+
+	// Codex prints nothing.
+	out.Reset()
+	RunRelay(c, "codex", "PreToolUse", strings.NewReader(`{"session_id":"cx1"}`), &out)
+	if out.Len() != 0 {
+		t.Fatalf("expected empty stdout for codex, got %q", out.String())
+	}
+
+	// agySkipPermissions ancestor detection.
+	psMock := func(pid int) string {
+		if pid == 50 {
+			return "10 zsh"
+		}
+		if pid == 10 {
+			return "1 /usr/local/bin/agy --dangerously-skip-permissions"
+		}
+		return ""
+	}
+	if !agySkipsPermissions(50, psMock) {
+		t.Fatalf("expected agySkipsPermissions=true")
+	}
+}
+
+func TestClassifyBashSignalsAndStatusLine(t *testing.T) {
+	sigs := ClassifyBashSignals("npm run build && go test ./...", "PostToolUse", "office", false, nil)
+	if len(sigs) != 2 || sigs[0]["kind"] != "build_ok" || sigs[1]["kind"] != "test_ok" {
+		t.Fatalf("unexpected signals: %+v", sigs)
+	}
+
+	// StatusLine format matches status-line.sh.
+	c := &Client{HomeDir: t.TempDir()}
+	var out bytes.Buffer
+	RunStatusLine(c, false, strings.NewReader(`{
+		"session_id":"s1",
+		"model":{"display_name":"Claude Sonnet"},
+		"context_window":{"used_percentage":42.4},
+		"cost":{"total_cost_usd":1.234}
+	}`), &out)
+	if strings.TrimSpace(out.String()) != "Claude Sonnet · ctx 42% · $1.23" {
+		t.Fatalf("unexpected status-line output: %q", out.String())
+	}
+}
+
+func TestInsecureTokenRejectedByHookClient(t *testing.T) {
+	home := t.TempDir()
+	tokPath := filepath.Join(home, auth.AuthTokenFile)
+	if err := os.WriteFile(tokPath, []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(home, 3334)
+	if c.Token != "" {
+		t.Fatalf("expected 0644 token file to be rejected")
+	}
+}
+
+func TestNewClientUsesClientJSONAndRejectsInsecure(t *testing.T) {
+	home := t.TempDir()
+	// Even if auth-token exists, valid client.json takes precedence.
+	officeTok := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	clientKey := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := auth.WriteSecretFile(filepath.Join(home, auth.AuthTokenFile), officeTok); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.WriteClientConfig(home, auth.ClientConfig{
+		Name: "work",
+		URL:  "http://127.0.0.1:4444",
+		Key:  clientKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	c := NewClient(home, 3334)
+	if c.Token != clientKey || c.BaseURL != "http://127.0.0.1:4444" {
+		t.Fatalf("expected client.json config, got BaseURL=%q Token=%q", c.BaseURL, c.Token)
+	}
+
+	// If client.json is insecure (0644), NewClient must NOT fall back to auth-token.
+	if err := os.Chmod(filepath.Join(home, auth.ClientConfigFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cBad := NewClient(home, 3334)
+	if cBad.Token != "" {
+		t.Fatalf("expected empty token for insecure client.json, got %q", cBad.Token)
+	}
+}
+
+func TestClaudeHookReadsPIDFromRegistryNotParent(t *testing.T) {
+	claudeDir := t.TempDir()
+	sessDir := filepath.Join(claudeDir, "sessions")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Plant a registry entry for session "s-reg-1" with a distinct PID (not os.Getppid()).
+	regPID := os.Getpid()
+	if regPID == os.Getppid() {
+		regPID = 424242
+	}
+	_ = os.WriteFile(filepath.Join(sessDir, "111.json"), []byte(`{"pid":`+strings.TrimSpace(
+		func() string { return jsonNumber(regPID) }(),
+	)+`,"sessionId":"s-reg-1"}`), 0o600)
+
+	var gotEvents []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&ev)
+		gotEvents = append(gotEvents, ev)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		HomeDir:   t.TempDir(),
+		ClaudeDir: claudeDir,
+		BaseURL:   srv.URL,
+		Token:     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		HTTP:      srv.Client(),
+		Now:       time.Now,
+	}
+	var out bytes.Buffer
+	RunClaude(c, strings.NewReader(`{"session_id":"s-reg-1","hook_event_name":"SessionStart"}`), &out)
+	RunClaude(c, strings.NewReader(`{"session_id":"s-no-reg","hook_event_name":"SessionStart"}`), &out)
+
+	if len(gotEvents) != 2 {
+		t.Fatalf("expected 2 events, got %d", len(gotEvents))
+	}
+	if int(gotEvents[0]["pid"].(float64)) != regPID {
+		t.Fatalf("expected registry pid %d, got %v", regPID, gotEvents[0]["pid"])
+	}
+	if _, hasPID := gotEvents[1]["pid"]; hasPID {
+		t.Fatalf("expected no pid when session is absent from registry, got %v", gotEvents[1]["pid"])
+	}
+}
+
+func jsonNumber(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+func TestCallKeyPythonParity(t *testing.T) {
+	cases := []struct {
+		tool string
+		json string
+		want string
+	}{
+		{
+			tool: "Bash",
+			json: `{"command":"npm test && echo <ok>","n":1.5}`,
+			want: "1eb2b225345e94d9",
+		},
+		{
+			tool: "Bash",
+			json: `{"n":1.0,"z":{"b":"привіт","a":[1,2]}}`,
+			want: "312131179f9e5227",
+		},
+		{
+			tool: "Bash",
+			json: `{"s":"emoji 🙂 ctrl \u0001 del \u007f","t":true,"nul":null}`,
+			want: "e600d153890753ff",
+		},
+		{
+			tool: "Bash",
+			json: `{"ls":"line\u2028sep"}`,
+			want: "71274695eee8bdb5",
+		},
+		{
+			tool: "Bash",
+			json: `{"cmd":"a\tb\nc \"q\" \\ x","big":12345678901234567890,"neg":-0.0}`,
+			want: "dfd38c3d3b861d59",
+		},
+	}
+	for _, tc := range cases {
+		m, ok := readStdinJSON(strings.NewReader(tc.json))
+		if !ok {
+			t.Fatalf("readStdinJSON failed for %s", tc.json)
+		}
+		got := CallKey(tc.tool, m)
+		if got != tc.want {
+			t.Fatalf("CallKey(%s, %s) = %s, want %s", tc.tool, tc.json, got, tc.want)
+		}
+	}
+}
+
+func TestCodexStopPromptDeliverySecurityAndFormat(t *testing.T) {
+	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	sid := "019d8f4a-codex-1"
+	payload := `{"session_id":"` + sid + `","hook_event_name":"Stop","last_assistant_message":"done"}`
+
+	makeClientWithMarker := func(t *testing.T, url string) *Client {
+		t.Helper()
+		home := t.TempDir()
+		marker, ok := chat.MarkerPath(filepath.Join(home, chat.MarkerDirName), "codex:"+sid)
+		if !ok {
+			t.Fatalf("MarkerPath failed")
+		}
+		if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return &Client{
+			HomeDir: home,
+			BaseURL: url,
+			Token:   token,
+			HTTP:    &http.Client{Timeout: 500 * time.Millisecond},
+		}
+	}
+
+	// 1. Valid proof -> exact Codex Stop JSON {"decision":"block","reason":"..."}.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/hook/codex" || r.URL.Query().Get("event") != "Stop" || r.URL.Query().Get("claim") != "1" {
+			t.Fatalf("unexpected request: %s", r.URL.String())
+		}
+		nonce := r.URL.Query().Get("nonce")
+		mac := hmac.New(sha256.New, []byte(token))
+		mac.Write([]byte("office-prompt\n" + nonce + "\nprompt-1\nrun tests"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":    true,
+			"count": 1,
+			"prompt": map[string]any{
+				"id":    "prompt-1",
+				"text":  "run tests",
+				"proof": hex.EncodeToString(mac.Sum(nil)),
+			},
+		})
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	RunRelay(makeClientWithMarker(t, srv.URL), "codex", "Stop", strings.NewReader(payload), &out)
+	var dec struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &dec); err != nil {
+		t.Fatalf("expected valid JSON output, got %q (%v)", out.String(), err)
+	}
+	if dec.Decision != "block" || !strings.HasSuffix(dec.Reason, "\n\nrun tests") {
+		t.Fatalf("unexpected Codex Stop output: %+v", dec)
+	}
+
+	// 2. Bad proof, wrong-nonce proof, HTTP 500, and timeout -> empty stdout.
+	badCases := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{
+			name: "wrong-proof",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": true,
+					"prompt": map[string]any{
+						"id":    "prompt-1",
+						"text":  "run tests",
+						"proof": strings.Repeat("0", 64),
+					},
+				})
+			},
+		},
+		{
+			name: "other-nonce-proof",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				mac := hmac.New(sha256.New, []byte(token))
+				mac.Write([]byte("office-prompt\n" + strings.Repeat("f", 32) + "\nprompt-1\nrun tests"))
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": true,
+					"prompt": map[string]any{
+						"id":    "prompt-1",
+						"text":  "run tests",
+						"proof": hex.EncodeToString(mac.Sum(nil)),
+					},
+				})
+			},
+		},
+		{
+			name: "http-500",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+		},
+		{
+			name: "timeout",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				time.Sleep(150 * time.Millisecond)
+			},
+		},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			badSrv := httptest.NewServer(tc.handler)
+			defer badSrv.Close()
+			c := makeClientWithMarker(t, badSrv.URL)
+			if tc.name == "timeout" {
+				c.Timeout = 40 * time.Millisecond
+				c.HTTP.Timeout = 40 * time.Millisecond
+			}
+			var buf bytes.Buffer
+			RunRelay(c, "codex", "Stop", strings.NewReader(payload), &buf)
+			if buf.Len() != 0 {
+				t.Fatalf("%s: expected empty stdout, got %q", tc.name, buf.String())
+			}
+		})
+	}
+}

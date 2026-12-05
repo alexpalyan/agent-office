@@ -1,0 +1,399 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"html"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/agy"
+	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/chat"
+	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/hook"
+	"github.com/alexpalyan/agent-office/internal/i18n"
+	"github.com/alexpalyan/agent-office/internal/server"
+	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/web"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(2)
+	}
+
+	switch os.Args[1] {
+	case "start":
+		runStart(os.Args[2:])
+	case "stop":
+		runStop(os.Args[2:])
+	case "open":
+		runOpen(os.Args[2:])
+	case "doctor":
+		runDoctor(os.Args[2:])
+	case "install-hooks":
+		runInstallHooks(os.Args[2:], false)
+	case "uninstall-hooks":
+		runInstallHooks(os.Args[2:], true)
+	case "rotate-token":
+		runRotateToken(os.Args[2:])
+	case "pair":
+		runPair(os.Args[2:])
+	case "join":
+		runJoin(os.Args[2:])
+	case "clients":
+		runClients(os.Args[2:])
+	case "revoke":
+		runRevoke(os.Args[2:])
+	case "companion":
+		runCompanion(os.Args[2:])
+	case "leave":
+		runLeave(os.Args[2:])
+	case "hook":
+		runHook(os.Args[2:])
+	case "status-line":
+		runStatusLine(os.Args[2:])
+	case "--version", "-v", "version":
+		fmt.Println(config.Version)
+	case "--help", "-h", "help":
+		printUsage()
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", os.Args[1])
+		printUsage()
+		os.Exit(2)
+	}
+}
+
+func printUsage() {
+	fmt.Println("Usage:")
+	fmt.Println("  agent-office start [--no-open]")
+	fmt.Println("  agent-office stop | open [--print] | doctor | rotate-token [--force]")
+	fmt.Println("  agent-office pair --name <name> [--no-wait] | join <url> --code <code> [--no-launch-agent] [--bin-path <path>] [--copy]")
+	fmt.Println("  agent-office clients | revoke <name> | companion | leave")
+	fmt.Println("  agent-office install-hooks [--tool all|claude|codex|antigravity|gemini] [--bin-path <path>] [--copy] [--dry-run]")
+	fmt.Println("  agent-office uninstall-hooks [--tool all|claude|codex|antigravity|gemini] [--dry-run]")
+	fmt.Println("  agent-office hook <claude|codex|antigravity|gemini> [<Event>]")
+	fmt.Println("  agent-office status-line [--subagents]")
+	fmt.Println("  agent-office --version")
+}
+
+func runHook(args []string) {
+	if len(args) < 1 {
+		return
+	}
+	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
+	tool := args[0]
+	event := ""
+	if len(args) > 1 {
+		event = args[1]
+	}
+	if tool == "claude" {
+		hook.RunClaude(c, os.Stdin, os.Stdout)
+		return
+	}
+	hook.RunRelay(c, tool, event, os.Stdin, os.Stdout)
+}
+
+func runStatusLine(args []string) {
+	subagents := false
+	for _, a := range args {
+		if a == "--subagents" {
+			subagents = true
+		}
+	}
+	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
+	hook.RunStatusLine(c, subagents, os.Stdin, os.Stdout)
+}
+
+func runRotateToken(args []string) {
+	fsFlags := flag.NewFlagSet("rotate-token", flag.ExitOnError)
+	force := fsFlags.Bool("force", false, "Delete auth-token even if the server is running")
+	_ = fsFlags.Parse(args)
+
+	rt := config.LoadRuntime()
+	running, err := auth.RotateToken(rt.HomeDir, rt.Port, *force)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Deleted auth-token in %s: the next start will write a new office token.\n", rt.HomeDir)
+	if running {
+		fmt.Println("Warning: the server is still running with the old token; restart it now.")
+	}
+}
+
+func runStart(args []string) {
+	fsFlags := flag.NewFlagSet("start", flag.ExitOnError)
+	noOpen := fsFlags.Bool("no-open", false, "Do not open browser automatically")
+	_ = fsFlags.Parse(args)
+
+	rt := config.LoadRuntime()
+
+	tokens, err := auth.LoadOrInit(rt.HomeDir)
+	if err != nil {
+		log.Fatalf("Failed to initialize auth tokens: %v", err)
+	}
+
+	chatDB, err := chat.OpenDB(rt.HomeDir)
+	if err != nil {
+		log.Fatalf("Failed to open chat.db: %v", err)
+	}
+	defer chatDB.Close()
+
+	recap, err := state.NewRecap(chatDB.Raw())
+	if err != nil {
+		log.Fatalf("Failed to initialize recap: %v", err)
+	}
+
+	i18nStore := i18n.NewStore(web.Locales, "locales")
+	hub := server.NewHub()
+
+	staleMin := state.DefaultStaleMinutes
+	if raw := os.Getenv("AGENT_OFFICE_STALE_MINUTES"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			staleMin = v
+		}
+	}
+
+	office := state.NewOffice(staleMin, i18nStore, recap, hub.Broadcast)
+
+	pq := chat.NewPromptQueue(filepath.Join(rt.HomeDir, chat.MarkerDirName))
+	pq.ClearMarkers()
+	defer pq.ClearMarkers()
+
+	claudeDir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if claudeDir == "" {
+		if uh, err := os.UserHomeDir(); err == nil {
+			claudeDir = filepath.Join(uh, ".claude")
+		}
+	}
+	var transcriptRoots []string
+	if claudeDir != "" {
+		transcriptRoots = append(transcriptRoots, filepath.Join(claudeDir, "projects"))
+	}
+	if uh, err := os.UserHomeDir(); err == nil {
+		transcriptRoots = append(transcriptRoots,
+			filepath.Join(uh, ".codex", "sessions"),
+			filepath.Join(uh, ".gemini", "antigravity-cli", "brain"),
+		)
+	}
+	office.ConfigureStorage(rt.HomeDir, transcriptRoots, chatDB, pq)
+
+	var uiFS fs.FS
+	if sub, err := fs.Sub(web.Dist, "dist"); err == nil {
+		if _, err := fs.Stat(sub, "index.html"); err == nil {
+			uiFS = sub
+		}
+	}
+
+	office.Health = state.NewHealth(
+		config.Version,
+		uiFS != nil,
+		func() (int, int, int) {
+			a, sess := office.Counts()
+			return a, hub.Count(), sess
+		},
+		hub.Broadcast,
+	)
+	defer office.Health.Stop()
+
+	if claudeDir != "" {
+		regDir := filepath.Join(claudeDir, "sessions")
+		office.Registry = state.NewRegistryWatcher(regDir, office.ApplyRegistry)
+		office.Registry.Start(2 * time.Second)
+		defer office.Registry.Stop()
+
+		tasksDir := os.Getenv("AGENT_OFFICE_TASKS_DIR")
+		if tasksDir == "" {
+			tasksDir = filepath.Join(claudeDir, "tasks")
+		}
+		teamsDir := os.Getenv("AGENT_OFFICE_TEAMS_DIR")
+		if teamsDir == "" {
+			teamsDir = filepath.Join(claudeDir, "teams")
+		}
+		office.Tasks = state.NewTasksWatcher(tasksDir, teamsDir, func(sessionID string, board *state.TaskBoard) {
+			hub.Broadcast(map[string]any{
+				"type":      "task_board",
+				"sessionId": sessionID,
+				"board":     board,
+				"timestamp": time.Now().UnixMilli(),
+			})
+		})
+		office.Tasks.Start(2*time.Second, office.ActiveSessionProjects)
+		defer office.Tasks.Stop()
+	}
+
+	agyPresenceDir := os.Getenv("AGENT_OFFICE_AGY_PRESENCE_DIR")
+	agyLogDir := os.Getenv("AGENT_OFFICE_AGY_LOG_DIR")
+	if uh, err := os.UserHomeDir(); err == nil {
+		if agyPresenceDir == "" {
+			agyPresenceDir = filepath.Join(uh, ".gemini", "antigravity-cli", "presence")
+		}
+		if agyLogDir == "" {
+			agyLogDir = filepath.Join(uh, ".gemini", "antigravity-cli", "log")
+		}
+	}
+	var presenceSource agy.PresenceSource
+	if agyPresenceDir != "" {
+		presenceSource = agy.LocalPresenceSource{Dir: agyPresenceDir}
+	}
+	if agyLogDir != "" {
+		var logWatcher agy.LogSource = agy.NewLogWatcher(agyLogDir, office.HasActiveAgy, office.HandleAgyLogEntry)
+		logWatcher.Start(agy.DefaultLogPoll)
+		defer logWatcher.Stop()
+	}
+
+	addr := fmt.Sprintf("%s:%d", rt.Host, rt.Port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("Failed to listen on %s: %v", addr, err)
+	}
+
+	clientStore, err := auth.NewClientStore(rt.HomeDir)
+	if err != nil {
+		log.Fatalf("Failed to load clients.json: %v", err)
+	}
+
+	srv := server.New(rt, uiFS, server.Options{
+		Tokens:  tokens,
+		Clients: clientStore,
+		Office:  office,
+		Hub:     hub,
+	})
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		srv.SetBoundPort(tcpAddr.Port)
+	}
+
+	httpServer := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	baseURL := fmt.Sprintf("http://%s/", ln.Addr().String())
+	log.Printf("Agent Office (%s) listening on %s (#token=…)", config.Version, baseURL)
+
+	pidFile := filepath.Join(rt.HomeDir, "server.pid")
+	_ = auth.WriteSecretFile(pidFile, strconv.Itoa(os.Getpid())+"\n")
+	defer os.Remove(pidFile)
+
+	if !*noOpen {
+		openOfficeInBrowser(rt.HomeDir, baseURL, tokens.OfficeToken, openBrowser)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// Stale sweep & agy presence ticker.
+	go func() {
+		ticker := time.NewTicker(1 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				office.SweepStale()
+				office.SweepDeadPIDs(srv.CompanionOnline, nil)
+				if presenceSource != nil {
+					if ids := office.ActiveAgyIDs(time.Now()); len(ids) > 0 {
+						if live, ok := presenceSource.LiveIDs(ctx, ids, agy.DefaultProbeTimeout); ok {
+							office.EndExitedAgySessions(live)
+						}
+					}
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+	}()
+
+	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("Server error: %v", err)
+	}
+}
+
+func openOfficeInBrowser(homeDir, baseURL, token string, openFn func(string)) {
+	if openFn == nil {
+		return
+	}
+	link := strings.TrimRight(baseURL, "/") + "/#token=" + token
+	redirectFile := filepath.Join(homeDir, "open.html")
+	if err := writeRedirectPage(redirectFile, link); err != nil {
+		log.Printf("[open] could not write %s (%v); opening read-only page", redirectFile, err)
+		openFn(strings.TrimRight(baseURL, "/") + "/")
+		return
+	}
+	openFn("file://" + filepath.ToSlash(redirectFile))
+}
+
+func redirectPage(link string) string {
+	href := html.EscapeString(link)
+	targetBytes, _ := json.Marshal(link)
+	target := strings.ReplaceAll(string(targetBytes), "<", `\u003c`)
+	return strings.Join([]string{
+		"<!doctype html>",
+		`<html><head><meta charset="utf-8">`,
+		`<meta name="referrer" content="no-referrer">`,
+		fmt.Sprintf(`<meta http-equiv="refresh" content="0;url=%s">`, href),
+		`<title>Agent Office</title></head>`,
+		fmt.Sprintf(`<body><script>location.replace(%s)</script>`, target),
+		fmt.Sprintf(`<p><a href="%s">Open Agent Office</a></p></body></html>`, href),
+		"",
+	}, "\n")
+}
+
+func writeRedirectPage(file, link string) error {
+	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.WriteString(redirectPage(link))
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(file, 0o600)
+	}
+	return nil
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "linux":
+		cmd = exec.Command("xdg-open", url)
+	default:
+		return
+	}
+	_ = cmd.Start()
+}

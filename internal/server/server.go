@@ -1,0 +1,1030 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/chat"
+	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/perms"
+	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/tools"
+	"github.com/alexpalyan/agent-office/internal/transcript"
+)
+
+const (
+	maxJSONBodyBytes  = 10 * 1024
+	maxEventBodyBytes = 64 * 1024
+	maxToolBodyBytes  = 1 << 20 // 1 MiB (TOOL_JSON_LIMIT)
+)
+
+// Server serves the embedded Agent Office UI, HTTP API, and /ws stream.
+type Server struct {
+	rt          config.Runtime
+	bootAt      time.Time
+	uiFS        fs.FS
+	boundPort   int
+	tokens      *auth.Tokens
+	clients     *auth.ClientStore
+	office      *state.Office
+	hub         *Hub
+	companion   *CompanionHub
+	videoPaused bool
+}
+
+// Options configures optional runtime subsystems for Server.
+type Options struct {
+	Tokens  *auth.Tokens
+	Clients *auth.ClientStore
+	Office  *state.Office
+	Hub     *Hub
+}
+
+// New creates a new Server instance.
+func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
+	s := &Server{
+		rt:        rt,
+		bootAt:    time.Now(),
+		uiFS:      uiFS,
+		boundPort: rt.Port,
+		hub:       NewHub(),
+		companion: NewCompanionHub(),
+	}
+	if len(opts) > 0 {
+		if opts[0].Tokens != nil {
+			s.tokens = opts[0].Tokens
+		}
+		if opts[0].Clients != nil {
+			s.clients = opts[0].Clients
+		}
+		if opts[0].Office != nil {
+			s.office = opts[0].Office
+		}
+		if opts[0].Hub != nil {
+			s.hub = opts[0].Hub
+		}
+	}
+	if s.office != nil && s.office.RemoteTranscript == nil {
+		s.office.RemoteTranscript = func(origin, sessionID, client string) []transcript.Entry {
+			return s.companion.RequestTranscript(context.Background(), origin, sessionID, client)
+		}
+	}
+	return s
+}
+
+// Hub returns the server's WebSocket hub.
+func (s *Server) Hub() *Hub {
+	return s.hub
+}
+
+// CompanionOnline reports whether origin currently has an active companion WebSocket.
+func (s *Server) CompanionOnline(origin string) bool {
+	return s.companion != nil && s.companion.Status(origin).Online
+}
+
+// SetBoundPort updates the actual bound port (useful when port 0 is used in tests).
+func (s *Server) SetBoundPort(port int) {
+	s.boundPort = port
+}
+
+// Handler returns the root HTTP handler with security middleware.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("GET /config", s.handleConfig)
+	mux.HandleFunc("GET /ws", s.handleWS)
+
+	if s.office != nil {
+		mux.HandleFunc("POST /event", s.requireToken(maxEventBodyBytes, s.handleEvent))
+		mux.HandleFunc("POST /hook/{tool}", s.requireToken(maxToolBodyBytes, s.handleHookTool))
+		mux.HandleFunc("POST /signal", s.requireToken(maxJSONBodyBytes, s.handleSignal))
+		mux.HandleFunc("GET /signals", s.handleGetSignals)
+		mux.HandleFunc("POST /status", s.requireToken(maxJSONBodyBytes, s.handlePostStatus))
+		mux.HandleFunc("GET /status", s.handleGetStatus)
+		mux.HandleFunc("GET /agents", s.handleGetAgents)
+		mux.HandleFunc("GET /agents/{id}", s.handleGetAgentByID)
+		mux.HandleFunc("GET /sessions", s.handleGetSessions)
+		mux.HandleFunc("GET /roster", s.handleGetRoster)
+		mux.HandleFunc("GET /registry", s.handleGetRegistry)
+		mux.HandleFunc("GET /tasks", s.handleGetTasks)
+		mux.HandleFunc("GET /recap", s.handleGetRecap)
+		mux.HandleFunc("GET /settings", s.handleGetSettings)
+		mux.HandleFunc("POST /settings", s.requireUi(maxJSONBodyBytes, s.handlePostSettings))
+
+		// Permissions
+		mux.HandleFunc("GET /permissions", s.handleGetPermissions)
+		mux.HandleFunc("GET /permission/{id}", s.requireToken(0, s.handleGetPermissionByID))
+		mux.HandleFunc("POST /permission/{id}", s.requireUi(maxJSONBodyBytes, s.handlePostPermissionByID))
+
+		// Chat
+		mux.HandleFunc("GET /chat", s.handleGetChat)
+		mux.HandleFunc("POST /chat", s.readBody(maxJSONBodyBytes, s.handlePostChat))
+		mux.HandleFunc("POST /chat/reply", s.requireToken(maxJSONBodyBytes, s.handlePostChatReply))
+		mux.HandleFunc("POST /chat/inbox/read", s.requireToken(maxJSONBodyBytes, s.handlePostChatInboxRead))
+		mux.HandleFunc("POST /chat/seen", s.requireToken(maxJSONBodyBytes, s.handlePostChatSeen))
+		mux.HandleFunc("POST /chat/react", s.requireToken(maxJSONBodyBytes, s.handlePostChatReact))
+		mux.HandleFunc("POST /chat/video-mode", s.requireToken(maxJSONBodyBytes, s.handlePostChatVideoMode))
+		mux.HandleFunc("POST /chat/typing", s.readBody(maxJSONBodyBytes, s.handlePostChatTyping))
+
+		// Paired clients
+		mux.HandleFunc("POST /clients/pair", s.requireUi(maxJSONBodyBytes, s.handlePostClientPair))
+		mux.HandleFunc("GET /clients/pair/{id}", s.requireUi(0, s.handleGetClientPair))
+		mux.HandleFunc("POST /clients/join", s.readBody(maxJSONBodyBytes, s.handlePostClientJoin))
+		mux.HandleFunc("GET /clients", s.requireUi(0, s.handleGetClients))
+		mux.HandleFunc("POST /clients/revoke", s.requireUi(maxJSONBodyBytes, s.handlePostClientRevoke))
+		mux.HandleFunc("GET /companion/ws", s.handleCompanionWS)
+		mux.HandleFunc("GET /companion/status", s.requireToken(0, s.handleGetCompanionStatus))
+	}
+
+	if s.uiFS != nil {
+		fileServer := http.FileServer(http.FS(s.uiFS))
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			fileServer.ServeHTTP(w, r)
+		})
+	} else {
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusNotFound, map[string]string{
+				"error": "Office UI not built.",
+			})
+		})
+	}
+
+	return s.securityMiddleware(mux)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	var snap state.HealthSnapshot
+	if s.office != nil && s.office.Health != nil {
+		snap = s.office.Health.Snapshot()
+	} else {
+		snap = state.HealthSnapshot{
+			Status:      "ok",
+			UIAvailable: s.uiFS != nil,
+			Version:     config.Version,
+			UptimeMs:    time.Since(s.bootAt).Milliseconds(),
+		}
+	}
+	if challenge := r.URL.Query().Get("challenge"); challenge != "" && s.tokens != nil {
+		snap.Proof = s.tokens.OfficeProof(challenge)
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
+	boss, configFile := config.LoadOfficeConfig(s.rt.ConfigDir)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"port":       s.boundPort,
+		"host":       s.rt.Host,
+		"boss":       boss,
+		"configFile": configFile,
+		"version":    config.Version,
+	})
+}
+
+func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	var body map[string]any
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed JSON body"})
+		return
+	}
+	ar := authFromRequest(r)
+	if ar.kind == authClient {
+		scopeClientEvent(ar.clientName, body)
+	} else {
+		scopeClientEvent("", body)
+	}
+	resp, errMsg := s.office.IngestEvent(body)
+	if errMsg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errMsg})
+		return
+	}
+	if permID, waitInfo, ok := s.office.OpenPermissionWait(body, 0); ok {
+		resp["permissionId"] = permID
+		resp["wait"] = waitInfo
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	if typ, _ := body["type"].(string); typ == "session_turn_end" && body["claim"] == true {
+		nonce, _ := body["nonce"].(string)
+		sid, _ := body["sessionId"].(string)
+		if nonce != "" && sid != "" {
+			if item := s.office.DeliverQueuedPrompt(sid); item != nil {
+				if key := s.proofKey(ar); key != "" {
+					resp["prompt"] = map[string]any{
+						"id":    item.ID,
+						"text":  item.Text,
+						"proof": auth.PromptProofWithKey(key, nonce, item.ID, item.Text),
+					}
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	tool := r.PathValue("tool")
+	var payload map[string]any
+	if len(rawBody) > 0 {
+		if err := json.Unmarshal(rawBody, &payload); err != nil {
+			// Never 500 on strange/malformed hook payloads; check unknown tool first if needed.
+			payload = nil
+		}
+	}
+	nonce := r.URL.Query().Get("nonce")
+	if len(nonce) != 32 || !isHexString(nonce) {
+		nonce = ""
+	}
+	event := r.URL.Query().Get("event")
+	askOffice := nonce != "" && s.office.AnswerPermissionsEnabled()
+
+	events, knownTool := tools.Translate(tool, payload, event, askOffice)
+	if !knownTool {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown tool: " + tool})
+		return
+	}
+	count := 0
+	var permID string
+	var waitInfo perms.WaitInfo
+	var claimedPrompt map[string]any
+	claimParam := r.URL.Query().Get("claim")
+	isClaim := claimParam == "1" || claimParam == "true"
+	ar := authFromRequest(r)
+	toolWaitMs := toolPermissionWaitMs()
+	for _, ev := range events {
+		ev["client"] = tool
+		if ar.kind == authClient {
+			scopeClientEvent(ar.clientName, ev)
+		} else {
+			scopeClientEvent("", ev)
+		}
+		if nonce != "" && ev["answerable"] == true {
+			ev["nonce"] = nonce
+		}
+		if _, errMsg := s.office.IngestEvent(ev); errMsg != "" {
+			continue
+		}
+		count++
+		if tool == "codex" && isClaim && nonce != "" && claimedPrompt == nil && ev["type"] == "session_turn_end" {
+			if sid, _ := ev["sessionId"].(string); sid != "" {
+				if item := s.office.DeliverQueuedPrompt(sid); item != nil {
+					if key := s.proofKey(ar); key != "" {
+						claimedPrompt = map[string]any{
+							"id":    item.ID,
+							"text":  item.Text,
+							"proof": auth.PromptProofWithKey(key, nonce, item.ID, item.Text),
+						}
+					}
+				}
+			}
+		}
+		if pid, wi, ok := s.office.OpenPermissionWait(ev, toolWaitMs); ok && permID == "" {
+			permID = pid
+			waitInfo = wi
+		}
+		if ev["type"] == "session_needs_you" {
+			kind, _ := ev["kind"].(string)
+			if kind == "agent-input" || (kind == "permission" && ev["answerable"] != true) {
+				s.office.NotifyTerminalAsk(tool, ev)
+			}
+		}
+	}
+	if count == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	resp := map[string]any{"ok": true, "count": count}
+	if permID != "" {
+		resp["permissionId"] = permID
+		resp["wait"] = waitInfo
+	}
+	if claimedPrompt != nil {
+		resp["prompt"] = claimedPrompt
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func toolPermissionWaitMs() int64 {
+	if raw := strings.TrimSpace(os.Getenv("AGENT_OFFICE_TOOL_PERMISSION_WAIT_MS")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			return v
+		}
+	}
+	return 120_000
+}
+
+func isHexString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func (s *Server) handleSignal(w http.ResponseWriter, _ *http.Request, rawBody []byte) {
+	var body map[string]any
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed JSON body"})
+		return
+	}
+	// Accept either { signals: [...] } or a single signal object { kind: ... }.
+	if _, hasSignals := body["signals"]; !hasSignals {
+		body = map[string]any{
+			"type":      "signal",
+			"signals":   []any{body},
+			"sessionId": body["sessionId"],
+			"project":   body["project"],
+			"agentId":   body["agentId"],
+		}
+	} else {
+		body["type"] = "signal"
+	}
+	resp, errMsg := s.office.IngestEvent(body)
+	if errMsg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errMsg})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleGetSignals(w http.ResponseWriter, r *http.Request) {
+	sinceMs, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	sessionID := r.URL.Query().Get("sessionId")
+	withCmd := s.tokens != nil && s.tokens.TokenMatches(auth.BearerToken(r))
+	signals := s.office.Signals.List(sinceMs, sessionID, withCmd)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"signals": signals,
+		"now":     time.Now().UnixMilli(),
+	})
+}
+
+func (s *Server) handlePostStatus(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	var body map[string]any
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed JSON body"})
+		return
+	}
+	ar := authFromRequest(r)
+	if ar.kind == authClient {
+		scopeClientEvent(ar.clientName, body)
+	} else {
+		scopeClientEvent("", body)
+	}
+	if errMsg := state.ValidateStatus(body); errMsg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errMsg})
+		return
+	}
+	ev := s.office.Status.Ingest(body)
+	if ev != nil && s.hub != nil {
+		s.hub.Broadcast(ev)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGetStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.office.Status.Summary())
+}
+
+func (s *Server) handleGetAgents(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"agents": s.office.LiveAgents(),
+	})
+}
+
+func (s *Server) handleGetAgentByID(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	withText := s.tokens != nil && s.tokens.UIAuthed(r)
+	data, ok := s.office.InspectAgent(id, withText)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown agent"})
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
+	withText := s.tokens != nil && s.tokens.TokenMatches(auth.BearerToken(r))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions": s.office.SessionsList(withText),
+	})
+}
+
+func (s *Server) handleGetRoster(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mcpServers":   []any{},
+		"activeAgents": s.office.LiveAgents(),
+	})
+}
+
+func (s *Server) handleGetRegistry(w http.ResponseWriter, _ *http.Request) {
+	if s.office.Registry == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"entries": []any{}, "count": 0})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.office.Registry.Snapshot(s.office.IsHookedSession))
+}
+
+func (s *Server) handleGetTasks(w http.ResponseWriter, r *http.Request) {
+	if s.office.Tasks == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"boards": []any{}})
+		return
+	}
+	withDesc := s.tokens != nil && s.tokens.TokenMatches(auth.BearerToken(r))
+	writeJSON(w, http.StatusOK, s.office.Tasks.Status(r.URL.Query().Get("sessionId"), withDesc))
+}
+
+func (s *Server) handleGetRecap(w http.ResponseWriter, r *http.Request) {
+	date := r.URL.Query().Get("date")
+	if date == "" {
+		date = state.LocalDate(time.Now())
+	} else if !state.IsRecapDate(date) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "date must be YYYY-MM-DD"})
+		return
+	}
+	if s.office.Recap == nil {
+		writeJSON(w, http.StatusOK, state.RecapStats{Date: date, Today: date == state.LocalDate(time.Now())})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.office.Recap.Get(date))
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.office.SettingsSnapshot())
+}
+
+func (s *Server) handlePostSettings(w http.ResponseWriter, _ *http.Request, rawBody []byte) {
+	var body map[string]any
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed JSON body"})
+		return
+	}
+	updated, status, errMsg := s.office.UpdateSettings(body)
+	if errMsg != "" {
+		writeJSON(w, status, map[string]string{"error": errMsg})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"logPrompts":        updated.LogPrompts,
+		"answerPermissions": updated.AnswerPermissions,
+		"notifyPermissions": updated.NotifyPermissions,
+		"language":          updated.Language,
+	})
+}
+
+func (s *Server) handleGetPermissions(w http.ResponseWriter, r *http.Request) {
+	pending := s.office.Perms.Pending()
+	if s.tokens == nil || !s.tokens.UIAuthed(r) {
+		redacted := make([]perms.PermissionRecord, len(pending))
+		for i, p := range pending {
+			redacted[i] = perms.RedactPermission(p)
+		}
+		pending = redacted
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"permissions": pending})
+}
+
+func (s *Server) handleGetPermissionByID(w http.ResponseWriter, r *http.Request, _ []byte) {
+	id := r.PathValue("id")
+	waitS, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+	if waitS < 0 {
+		waitS = 0
+	}
+	if waitS > perms.MaxLongPollS {
+		waitS = perms.MaxLongPollS
+	}
+	rec, ok := s.office.Perms.WaitFor(r.Context(), id, time.Duration(waitS)*time.Second)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown permission"})
+		return
+	}
+	ar := authFromRequest(r)
+	if ar.kind == authClient && rec.Origin != ar.clientName {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown permission"})
+		return
+	}
+	resp := map[string]any{
+		"status":   rec.Status,
+		"deadline": rec.Deadline,
+	}
+	if rec.Decision != "" && rec.Nonce != "" {
+		if key := s.proofKey(ar); key != "" {
+			resp["decision"] = rec.Decision
+			resp["proof"] = auth.PermissionProofWithKey(key, rec.Nonce, rec.ID, rec.Decision)
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handlePostPermissionByID(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	id := r.PathValue("id")
+	var body struct {
+		Decision string `json:"decision"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed JSON body"})
+		return
+	}
+	rec, code, errMsg := s.office.Perms.Decide(id, body.Decision)
+	if errMsg != "" {
+		resp := map[string]any{"error": errMsg}
+		if rec.Status != "" {
+			resp["status"] = rec.Status
+		}
+		writeJSON(w, code, resp)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"permissionId": id,
+		"status":       rec.Status,
+	})
+}
+
+func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
+	if s.office.ChatDB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"messages": []any{}})
+		return
+	}
+	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	recipient := r.URL.Query().Get("recipient")
+	transcript := s.tokens != nil && s.tokens.TokenMatches(auth.BearerToken(r))
+	msgs, err := s.office.ChatDB.GetMessages(chat.GetMessagesOptions{
+		Since:      since,
+		Limit:      limit,
+		Recipient:  recipient,
+		Transcript: transcript,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Database error"})
+		return
+	}
+	if msgs == nil {
+		msgs = []chat.Message{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+}
+
+func clampText(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
+	}
+	return s
+}
+
+func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	var body struct {
+		Sender string `json:"sender"`
+		Text   string `json:"text"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed JSON body"})
+		return
+	}
+	sender := clampText(body.Sender, 80)
+	text := clampText(body.Text, state.MaxTextLen)
+	if sender == "" || text == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing sender or text"})
+		return
+	}
+
+	if strings.HasPrefix(text, "/") {
+		cmd := strings.SplitN(text, " ", 2)[0]
+		if cmd == "/clear" && (s.tokens == nil || !s.tokens.TokenAuthed(r, rawBody, time.Now().UnixMilli())) {
+			s.office.SystemLine(s.office.T("server.system.needsToken", map[string]any{"command": cmd, "script": "agent-office"}))
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "/clear needs the office auth token"})
+			return
+		}
+		if reply := s.handleSlashCommand(cmd); reply != "" {
+			if s.office.ChatDB != nil {
+				if um, err := s.office.ChatDB.AddMessage(chat.AddMessageOptions{Sender: sender, Text: text}); err == nil && s.hub != nil {
+					s.hub.Broadcast(map[string]any{"type": "chat_message", "id": um.ID, "sender": um.Sender, "role": um.Role, "text": um.Text, "timestamp": um.Timestamp})
+				}
+				s.office.SystemLine(reply)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+	}
+
+	if mention := chat.ParseMention(text); mention != nil {
+		if res := chat.ResolveMention(s.office.MentionTargets(), mention.Name); res != nil {
+			if len(res.Ambiguous) > 0 {
+				var parts []string
+				for _, a := range res.Ambiguous {
+					idPref := a.ID
+					if len(idPref) > 8 {
+						idPref = idPref[:8]
+					}
+					parts = append(parts, "@"+idPref+" ("+chat.MentionName(*a)+")")
+				}
+				s.office.SystemLine(s.office.T("server.system.ambiguous", map[string]any{
+					"mention": "@" + mention.Name,
+					"count":   len(res.Ambiguous),
+					"names":   strings.Join(parts, ", "),
+				}))
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "ambiguous mention"})
+				return
+			}
+			name := chat.MentionName(*res.Session)
+			if s.tokens == nil || !s.tokens.UIAuthed(r) {
+				s.office.SystemLine(s.office.T("server.system.notTrusted", map[string]any{"name": name}))
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Queuing a prompt needs the office page on this machine"})
+				return
+			}
+			if !res.Session.Hooked {
+				s.office.SystemLine(s.office.T("server.system.noHooks", map[string]any{"name": name, "command": "agent-office install-hooks"}))
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "session has no hooks"})
+				return
+			}
+			if s.office.PromptQueue == nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "prompt queue unavailable"})
+				return
+			}
+			added := s.office.PromptQueue.Add(res.Session.ID, mention.Body, sender)
+			if !added.OK {
+				why := s.office.T("server.system.badId", nil)
+				code := http.StatusConflict
+				switch added.Reason {
+				case "too-long":
+					code = http.StatusRequestEntityTooLarge
+					why = s.office.T("server.system.tooLong", map[string]any{"length": len([]rune(mention.Body)), "limit": chat.MaxPromptLen})
+				case "full":
+					code = http.StatusTooManyRequests
+					why = s.office.T("server.system.full", map[string]any{"count": chat.MaxQueuedPerSession})
+				}
+				s.office.SystemLine(s.office.T("server.system.notQueued", map[string]any{"name": name, "why": why}))
+				writeJSON(w, code, map[string]string{"error": "not queued: " + added.Reason})
+				return
+			}
+			if shown := s.office.TrimPromptText(text); shown != "" && s.office.ChatDB != nil {
+				pt := "prompt"
+				if row, err := s.office.ChatDB.AddMessage(chat.AddMessageOptions{Sender: sender, Role: "boss", Text: shown, MsgType: &pt}); err == nil && s.hub != nil {
+					s.hub.Broadcast(map[string]any{"type": "chat_message", "id": row.ID, "sender": row.Sender, "role": row.Role, "text": row.Text, "timestamp": row.Timestamp, "msg_type": "prompt"})
+				}
+			}
+			when := s.office.T("server.system.whenIdle", nil)
+			for _, sess := range s.office.SessionsList(false) {
+				if sess.ID == res.Session.ID && sess.Main.State == "working" {
+					when = s.office.T("server.system.whenBusy", nil)
+					break
+				}
+			}
+			if added.Position > 1 {
+				s.office.SystemLine(s.office.T("server.system.queuedInLine", map[string]any{"name": name, "position": added.Position, "when": when}))
+			} else {
+				s.office.SystemLine(s.office.T("server.system.queued", map[string]any{"name": name, "when": when}))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true,
+				"queued": map[string]any{
+					"sessionId": res.Session.ID,
+					"id":        added.Item.ID,
+					"position":  added.Position,
+				},
+			})
+			return
+		}
+	}
+
+	if s.office.ChatDB != nil {
+		msg, err := s.office.ChatDB.AddMessage(chat.AddMessageOptions{
+			Sender: sender,
+			Text:   text,
+		})
+		if err == nil && s.hub != nil {
+			s.hub.Broadcast(map[string]any{
+				"type":      "chat_message",
+				"id":        msg.ID,
+				"sender":    msg.Sender,
+				"role":      msg.Role,
+				"text":      msg.Text,
+				"timestamp": msg.Timestamp,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSlashCommand(cmd string) string {
+	switch cmd {
+	case "/status":
+		a, sess := s.office.Counts()
+		return "Agents: " + strconv.Itoa(a) + ", Sessions: " + strconv.Itoa(sess)
+	case "/incident":
+		if s.office.Recap != nil {
+			s.office.Recap.Incident("declare")
+		}
+		if s.hub != nil {
+			s.hub.Broadcast(map[string]any{"type": "variant_change", "variant": "incident", "reason": "manual", "timestamp": time.Now().UnixMilli()})
+		}
+		return "Incident declared"
+	case "/all-clear":
+		if s.office.Recap != nil {
+			s.office.Recap.Incident("resolved")
+		}
+		if s.hub != nil {
+			s.hub.Broadcast(map[string]any{"type": "variant_change", "variant": "none", "reason": "manual", "timestamp": time.Now().UnixMilli()})
+		}
+		return "All clear"
+	case "/clear":
+		if s.office.ChatDB != nil {
+			_, _ = s.office.ChatDB.Raw().Exec("DELETE FROM messages")
+		}
+		return "Chat cleared"
+	case "/recap":
+		if s.office.Recap != nil {
+			st := s.office.Recap.Today()
+			return "Today: " + strconv.Itoa(st.Sessions) + " sessions, " + strconv.Itoa(st.Deploys) + " deploys"
+		}
+		return "No recap available"
+	case "/help":
+		return "/status, /recap, /incident, /all-clear, /clear, /help"
+	default:
+		return ""
+	}
+}
+
+func (s *Server) handlePostChatReply(w http.ResponseWriter, _ *http.Request, rawBody []byte) {
+	var body struct {
+		Sender    string  `json:"sender"`
+		Role      string  `json:"role"`
+		Text      string  `json:"text"`
+		Recipient *string `json:"recipient"`
+		ReplyTo   *int64  `json:"replyTo"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil || body.Sender == "" || body.Text == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing sender or text"})
+		return
+	}
+	if s.office.ChatDB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	msg, err := s.office.ChatDB.AddMessage(chat.AddMessageOptions{
+		Sender:    body.Sender,
+		Role:      body.Role,
+		Text:      body.Text,
+		ThreadID:  body.ReplyTo,
+		Recipient: body.Recipient,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Database error"})
+		return
+	}
+	if s.hub != nil {
+		s.hub.Broadcast(map[string]any{
+			"type":      "chat_message",
+			"id":        msg.ID,
+			"sender":    msg.Sender,
+			"role":      msg.Role,
+			"text":      msg.Text,
+			"timestamp": msg.Timestamp,
+			"recipient": msg.Recipient,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+}
+
+func (s *Server) handlePostChatInboxRead(w http.ResponseWriter, _ *http.Request, rawBody []byte) {
+	var body struct {
+		AgentID string   `json:"agentId"`
+		Names   []string `json:"names"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed JSON body"})
+		return
+	}
+	names := body.Names
+	if body.AgentID != "" {
+		names = append(names, body.AgentID)
+	}
+	if s.office.ChatDB != nil && len(names) > 0 {
+		_ = s.office.ChatDB.MarkInboxRead(names)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePostChatSeen(w http.ResponseWriter, _ *http.Request, rawBody []byte) {
+	var body struct {
+		MessageID int64 `json:"messageId"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil || body.MessageID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "messageId must be a positive integer"})
+		return
+	}
+	if s.office.ChatDB != nil {
+		_ = s.office.ChatDB.MarkSeen(body.MessageID)
+	}
+	if s.hub != nil {
+		s.hub.Broadcast(map[string]any{"type": "chat_seen", "messageId": body.MessageID})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePostChatReact(w http.ResponseWriter, _ *http.Request, rawBody []byte) {
+	var body struct {
+		MessageID int64  `json:"messageId"`
+		Emoji     string `json:"emoji"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil || body.MessageID <= 0 || strings.TrimSpace(body.Emoji) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "messageId must be a positive integer and emoji a non-empty string"})
+		return
+	}
+	var reactions []string
+	if s.office.ChatDB != nil {
+		reactions, _ = s.office.ChatDB.AddReaction(body.MessageID, body.Emoji)
+	}
+	if s.hub != nil {
+		s.hub.Broadcast(map[string]any{"type": "chat_reaction", "messageId": body.MessageID, "reactions": reactions})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reactions": reactions})
+}
+
+func (s *Server) handlePostChatVideoMode(w http.ResponseWriter, _ *http.Request, rawBody []byte) {
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed JSON body"})
+		return
+	}
+	s.videoPaused = body.Enabled
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "videoPaused": s.videoPaused})
+}
+
+func (s *Server) handlePostChatTyping(w http.ResponseWriter, _ *http.Request, rawBody []byte) {
+	var body struct {
+		Sender string `json:"sender"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil || strings.TrimSpace(body.Sender) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing sender"})
+		return
+	}
+	if s.hub != nil {
+		s.hub.Broadcast(map[string]any{"type": "chat_typing", "sender": body.Sender})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) readBody(maxBytes int64, next func(http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request"})
+			return
+		}
+		if int64(len(body)) > maxBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Request body too large"})
+			return
+		}
+		if ar := s.authenticate(r, body); ar.kind == authClient {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden for client key"})
+			return
+		}
+		next(w, r, body)
+	}
+}
+
+func (s *Server) requireUi(maxBytes int64, next func(http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request"})
+			return
+		}
+		if int64(len(body)) > maxBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Request body too large"})
+			return
+		}
+		ar := s.authenticate(r, body)
+		if ar.kind == authClient {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden for client key"})
+			return
+		}
+		if s.tokens != nil && ar.kind != authOffice && ar.kind != authUI {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="agent-office"`)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
+			return
+		}
+		next(w, withAuthResult(r, ar), body)
+	}
+}
+
+func (s *Server) requireToken(maxBytes int64, next func(http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request"})
+			return
+		}
+		if int64(len(body)) > maxBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Request body too large"})
+			return
+		}
+		ar := s.authenticate(r, body)
+		if ar.kind == authClient {
+			if !isClientAllowedRoute(r.Method, r.URL.Path) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden for client key"})
+				return
+			}
+			next(w, withAuthResult(r, ar), body)
+			return
+		}
+		if s.tokens != nil && ar.kind != authOffice {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="agent-office"`)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
+			return
+		}
+		next(w, withAuthResult(r, ar), body)
+	}
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedHost(r.Host) {
+			writeJSON(w, http.StatusMisdirectedRequest, map[string]string{"error": "Forbidden host"})
+			return
+		}
+
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			if !s.isAllowedOrigin(origin) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden origin"})
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		}
+
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		if r.Method == http.MethodGet && !isClientAllowedRoute(r.Method, r.URL.Path) && s.isClientAuthRequest(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden for client key"})
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAllowedHost(hostHeader string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	host := hostHeader
+	if strings.HasPrefix(host, "[") {
+		if end := strings.Index(host, "]"); end != -1 {
+			host = host[:end+1]
+		}
+	} else if colon := strings.Index(host, ":"); colon != -1 {
+		host = host[:colon]
+	}
+	host = strings.ToLower(host)
+	return host == "127.0.0.1" || host == "localhost" || host == "[::1]"
+}
+
+func (s *Server) isAllowedOrigin(rawOrigin string) bool {
+	u, err := url.Parse(rawOrigin)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	hostname := strings.ToLower(u.Hostname())
+	if hostname != "127.0.0.1" && hostname != "localhost" && hostname != "::1" {
+		return false
+	}
+	port := u.Port()
+	return port == strconv.Itoa(s.boundPort) || port == strconv.Itoa(s.rt.UIPort) || port == "3333"
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

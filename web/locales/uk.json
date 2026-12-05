@@ -1,0 +1,1590 @@
+{
+  "meta": {
+    "name": "Українська",
+    "englishName": "Ukrainian",
+    "status": "wip",
+    "translators": []
+  },
+  "ui": {
+    "settings": {
+      "language": {
+        "title": "Мова",
+        "wip": "у розробці",
+        "complete": "перекладено на {percent}%",
+        "report": "Повідомити про помилку перекладу",
+        "readOnly": "Змінити мову можна лише на власній сторінці офісу"
+      },
+      "title": "Налаштування",
+      "close": "Закрити налаштування",
+      "on": "Увімк.",
+      "off": "Вимк.",
+      "browser": {
+        "title": "Цей браузер",
+        "dayNight": "День / ніч",
+        "dayNightAria": "День або ніч",
+        "auto": "Авто",
+        "day": "День",
+        "night": "Ніч",
+        "season": "Сезон",
+        "seasonAuto": "Авто (за датою)",
+        "holidays": "Свята",
+        "seasons": "Пори року",
+        "seasonOff": "Вимк.",
+        "urlSeasonBefore": "В адресі вказано",
+        "urlSeasonAfter": ", і це перекриває це налаштування.",
+        "appliesOnReload": "Застосується після перезавантаження.",
+        "reloadNow": "Перезавантажити зараз",
+        "autoExplained": "Авто визначає за датою: чотири пори року (північна півкуля), а поверх них — Різдво, Гелловін, Великдень і День святого Валентина. Зараз: {look}.",
+        "nowUndrawn": "Зараз: {look}. Сезон без готової графіки виглядає як звичайний офіс.",
+        "noArtYet": "{season} (графіки ще немає)",
+        "over": "{top} поверх {below}",
+        "sound": "Звук",
+        "mute": "Вимкнути звук",
+        "unmute": "Увімкнути звук",
+        "volume": "Гучність",
+        "muted": "без звуку",
+        "ambience": "Фоновий шум",
+        "ambienceTitle": "Тихий гул офісу під звуками подій; грає на вказаній вище гучності",
+        "chatToolCalls": "Виклики інструментів у чаті",
+        "chatToolCallsTitle": "Показувати в чаті виклики інструментів ⚡ і MCP 🔌 (невдачі й відмови видно завжди)"
+      },
+      "server": {
+        "title": "Сервер офісу",
+        "sim": "У режимі ?sim / ?video немає сервера офісу — ці налаштування належать живому офісу.",
+        "readOnly": "Сторінка лише для читання: вона не має токена офісу, тож сервер відхилить зміни. Відкрийте посилання з npm run open, щоб змінювати ці параметри.",
+        "waiting": "Сервер офісу ще не відповів.",
+        "answer": "Відповідати на запити дозволу тут",
+        "answerTitle": "На запити дозволу можна відповідати з картки в офісі, поки Claude чекає",
+        "notify": "Сповіщати про очікування дозволу",
+        "notifyTitle": "Системне сповіщення, коли Claude починає чекати на дозвіл",
+        "logging": "Журнал промптів",
+        "logOff": "Вимк.",
+        "logSummary": "Стисло",
+        "logFull": "Повністю",
+        "hintOff": "Текст промптів і відповідей не зберігається й не показується — лише стани.",
+        "hintSummary": "Перші 200 символів кожного промпту та відповіді.",
+        "hintFull": "Промпти й відповіді до 2000 символів.",
+        "rowsStay": "Рядки, що вже є в chat.db, залишаться до",
+        "ai": "ШІ-монітор чату",
+        "aiTitle": "Спостерігач чату, який дозволяє Claude відповідати в #office-general",
+        "bossSprite": "Спрайт боса:",
+        "bossSpriteIn": "у",
+        "bossSpriteWhen": "(зчитується під час запуску сервера).",
+        "rowsStayEnd": "."
+      }
+    },
+    "meters": {
+      "ariaLabel": "Зарплата, електрика та пам'ять",
+      "title": "⚡ ЛІЧИЛЬНИКИ ОФІСУ",
+      "payroll": "Витрати",
+      "electricity": "Електрика",
+      "memory": "Пам'ять",
+      "needsStatusLine": "потрібен status line",
+      "perMin": "{amount}/хв",
+      "tokPerMin": "ток/хв",
+      "rateShort": "5г {percent}%",
+      "sessions_one": "{count} сесія",
+      "sessions_few": "{count} сесії",
+      "sessions_many": "{count} сесій",
+      "sessions_other": "{count} сесії",
+      "estimateMarker": "прибл.",
+      "tip": {
+        "payrollHead_one": "ВИТРАТИ — {amount} за {count} сесію · {rate}/хв за останні 5 хв",
+        "payrollHead_few": "ВИТРАТИ — {amount} за {count} сесії · {rate}/хв за останні 5 хв",
+        "payrollHead_many": "ВИТРАТИ — {amount} за {count} сесій · {rate}/хв за останні 5 хв",
+        "payrollHead_other": "ВИТРАТИ — {amount} за {count} сесії · {rate}/хв за останні 5 хв",
+        "payrollToday": "сьогодні {amount} · +{added} / -{removed} рядків · оцінка за прайсом",
+        "needsLine": "{session}: потрібен status line ({command})",
+        "needsLineShort": "{session}: потрібен status line",
+        "payrollRow": "{session}: {amount} · {model} · {duration}",
+        "electricityHead": "ЕЛЕКТРИКА — {tokens} токенів/хв оброблено за останні 5 хв (разом із перечитуванням контексту)",
+        "electricityRow": "{session}: {rate} ток/хв · останній виклик {input} вх / {output} вих",
+        "subagents_one": " · {count} субагент {tokens} ток",
+        "subagents_few": " · {count} субагенти {tokens} ток",
+        "subagents_many": " · {count} субагентів {tokens} ток",
+        "subagents_other": " · {count} субагента {tokens} ток",
+        "memoryHead": "ПАМ'ЯТЬ — {session}: {percent} вікна контексту",
+        "memorySize": " ({used} / {size} токенів)",
+        "model": "модель {model}",
+        "effort": " · зусилля {effort}",
+        "over200k": " · понад 200k",
+        "claudeCode": " · Claude Code {version}",
+        "costLine": "{amount} · {duration} · сесія {id}",
+        "rateHead": "ЛІМІТИ (підписка claude.ai)",
+        "rate5h": "5-годинне вікно: використано {percent}%",
+        "rate7d": "7-денне вікно: використано {percent}%",
+        "resets": " · скидання {time}",
+        "spendLimit": "ліміт витрат: використано {percent}%"
+      },
+      "clutter": "🗂️ Стіл Claude захаращується — у {session} зайнято {percent}% контексту",
+      "clutterEstimated": "🗂️ Стіл Claude захаращується — у {session} зайнято {percent}% контексту (приблизно)",
+      "unnamedModel": "невідома модель",
+      "window": {
+        "oneM": "вікно {size} токенів: сесія використовує [1m]-варіант {model}",
+        "unknown": "припущено вікно {size} токенів: моделі {model} немає в таблиці офісу, тож показник приблизний",
+        "overflow": "припущено вікно {size} токенів: використано понад 200 000, тож {model} працює в 1M-варіанті (приблизно)",
+        "table": "вікно {size} токенів для {model} (таблиця моделей Claude Code)"
+      },
+      "estimate": {
+        "estSuffix": " · прибл.",
+        "compacted": "стиснуто: вікно щойно очистилося; наступна відповідь у транскрипті знову наповнить лічильник",
+        "fromTranscript": "оцінено за транскриптом сесії (витрати останньої відповіді), бо для цієї сесії не зареєстровано status line",
+        "needsBoth": "для витрат і електрики потрібен status line: {command}"
+      },
+      "needs": {
+        "payrollHead": "ВИТРАТАМ потрібен status line — Claude Code передає вартість лише своїй команді statusLine",
+        "electricityHead": "ЕЛЕКТРИЦІ потрібен status line — Claude Code передає токени за хвилину лише своїй команді statusLine",
+        "none_one": "для цієї сесії не зареєстровано status line (встановлення плагіна або claude -p); ПАМ'ЯТЬ оцінюється за транскриптом",
+        "none_few": "для цих {count} сесій не зареєстровано status line (встановлення плагіна або claude -p); ПАМ'ЯТЬ оцінюється за транскриптом",
+        "none_many": "для цих {count} сесій не зареєстровано status line (встановлення плагіна або claude -p); ПАМ'ЯТЬ оцінюється за транскриптом",
+        "none_other": "для цих {count} сесій не зареєстровано status line (встановлення плагіна або claude -p); ПАМ'ЯТЬ оцінюється за транскриптом",
+        "register": "зареєструйте його командою: {command}"
+      }
+    },
+    "rooms": {
+      "mainOffice": "Головний офіс",
+      "corridor": "Коридор",
+      "meetingRoom": "Переговорна",
+      "serverRoom": "Серверна",
+      "lunchRoom": "Кухня",
+      "short": {
+        "mainOffice": "Офіс",
+        "corridor": "Коридор",
+        "meetingRoom": "Переговорна",
+        "serverRoom": "Серверна",
+        "lunchRoom": "Кухня"
+      },
+      "switcher": {
+        "ariaLabel": "План поверху: оберіть кімнату для перегляду",
+        "empty": "порожньо",
+        "people_one": "{count} людина",
+        "people_few": "{count} людини",
+        "people_many": "{count} людей",
+        "people_other": "{count} людини",
+        "label": "{room}, {people}",
+        "needsYou": ", чекає на вас",
+        "trouble": ", щось пішло не так",
+        "inView": ", на екрані"
+      },
+      "furniture": {
+        "coffeeMachine": "Кавомашина",
+        "filingCabinet": "Картотека",
+        "printer": "Принтер",
+        "fireExtinguisher": "Вогнегасник",
+        "waterCooler": "Кулер з водою",
+        "bell": "Дзвоник",
+        "kanbanBoard": "Канбан-дошка",
+        "shipItPoster": "Плакат Ship It",
+        "adventCalendar": "Календар",
+        "dashboard": "Дашборд",
+        "clickToInteract": "Натисніть для взаємодії",
+        "waterPlant": "Полити"
+      },
+      "doors": {
+        "mainOffice": "Офіс",
+        "corridor": "Коридор",
+        "meetingRoom": "Переговорна",
+        "serverRoom": "Серверна",
+        "lunchRoom": "Кухня",
+        "goTo": "Перейти до: {room}"
+      },
+      "landmarks": {
+        "frontDoor": "Ліфт",
+        "managerDoor": "Менеджер"
+      },
+      "placeholder": {
+        "ariaLabel": "{room}: заглушка, графіку ще не намальовано",
+        "note": "заглушка: графіку цієї кімнати ще не намальовано",
+        "coffee": "кава",
+        "water": "вода"
+      },
+      "tv": {
+        "deploying": "ДЕПЛОЙ",
+        "shipped": "ЗАДЕПЛОЄНО",
+        "rollback": "ВІДКАТ"
+      }
+    },
+    "needsYou": {
+      "permission": "✋ чекає на вас: {what}",
+      "permissionBare": "✋ чекає на вас — дозвіл",
+      "input": "✋ потрібне введення: {what}",
+      "inputBare": "✋ потрібне введення",
+      "idle": "💤 очікує команди",
+      "quota": "⏳ чекає на токени",
+      "registry": "✋ {what}",
+      "registryBare": "✋ чекає в терміналі",
+      "elicitation": "✋ {server} вас щось питає",
+      "elicitationBare": "✋ MCP-сервер вас щось питає",
+      "short": {
+        "permission": "чекає на вас",
+        "agentInput": "потрібне введення",
+        "idle": "очікує команди",
+        "quota": "чекає на токени",
+        "registry": "чекає в терміналі"
+      }
+    },
+    "pill": {
+      "needsYou": "✋ чекає на вас",
+      "error": "⚠ помилка",
+      "compacting": "🧹 очищення"
+    },
+    "strip": {
+      "sessions_one": "{count} сесія",
+      "sessions_few": "{count} сесії",
+      "sessions_many": "{count} сесій",
+      "sessions_other": "{count} сесії",
+      "notHooked": "{count} без хуків",
+      "needYou_one": "{count} чекає на вас",
+      "needYou_few": "{count} чекають на вас",
+      "needYou_many": "{count} чекають на вас",
+      "needYou_other": "{count} чекає на вас",
+      "readOnlyHint": "Лише для читання: ця сторінка не має токена офісу (або має старий), тому сервер показує офіс\nбез промптів, відповідей і командних рядків, а запити дозволу підтверджуються в терміналі.\nВідкрийте посилання, яке сервер вивів під час запуску, або виконайте {command} у каталозі проєкту:\nце відкриє офіс із токеном, який браузер запам'ятає.",
+      "connection": {
+        "connecting": "підключення…",
+        "online": "онлайн",
+        "reconnecting": "перепідключення…",
+        "offline": "офлайн"
+      },
+      "hooks": {
+        "unknown": "хуки: —",
+        "seen": "хуки: востаннє {ago}",
+        "waiting": "хуки: ще немає",
+        "missing": "подій хуків ще немає — виконайте {command}"
+      },
+      "tip": {
+        "online": "Сервер офісу {url}: онлайн з {time}",
+        "connecting": "Сервер офісу {url}: підключення…",
+        "reconnecting": "Сервер офісу {url}: з'єднання втрачено {ago}, повторна спроба",
+        "offline": "Сервер офісу {url}: недоступний",
+        "start": "Запустіть із каталогу проєкту: {command}  (або {alt})",
+        "hooksSeen_one": "Хуки: {count} подія від запуску сервера, остання {ago}",
+        "hooksSeen_few": "Хуки: {count} події від запуску сервера, остання {ago}",
+        "hooksSeen_many": "Хуки: {count} подій від запуску сервера, остання {ago}",
+        "hooksSeen_other": "Хуки: {count} події від запуску сервера, остання {ago}",
+        "hooksWaiting": "Хуки: поки порожньо — вони спрацьовують, коли Claude Code викликає інструмент",
+        "hooksMissing": "Хуки: нічого за {span}. Якщо Claude Code викликає інструменти, а тут порожньо, хуки не встановлено: {command}",
+        "counts": "Сесії: {sessions} · агенти: {agents} · клієнти: {clients}",
+        "notHooked_one": "Без хуків: {names} — виконайте {command}, щоб бачити, що вона робить",
+        "notHooked_few": "Без хуків: {names} — виконайте {command}, щоб бачити, що вони роблять",
+        "notHooked_many": "Без хуків: {names} — виконайте {command}, щоб бачити, що вони роблять",
+        "notHooked_other": "Без хуків: {names} — виконайте {command}, щоб бачити, що вони роблять",
+        "waitingOnYou": "Чекають на вас:",
+        "server": "Сервер v{version}, працює {span} · UI: {ui}",
+        "uiBuilt": "зібраний (dist/)",
+        "uiDev": "dev-сервер (dist/ не зібрано)",
+        "diagnose": "Діагностика: {command}"
+      },
+      "simTitle": "?{mode}: симульовані агенти, без сервера, без хуків",
+      "ariaLabel": "Стан конвеєра",
+      "readOnly": "лише читання: відкрийте посилання з",
+      "startIt": "запустіть:",
+      "todayTitle": "За сьогодні: сесії, агенти, задачі, деплої, збої, інциденти, витрати",
+      "today": "сьогодні"
+    },
+    "time": {
+      "justNow": "щойно",
+      "secondsAgo": "{count} с тому",
+      "minutesAgo": "{count} хв тому",
+      "hoursAgo": "{count} год тому",
+      "daysAgo": "{count} дн тому",
+      "seconds": "{count} с",
+      "minutes": "{count} хв",
+      "hoursMinutes": "{hours} год {minutes} хв"
+    },
+    "sessions": {
+      "notHookedHint": "Без хуків — виконайте `npm run install-hooks` (або /plugin install agent-office), щоб бачити, що відбувається",
+      "notHooked": "без хуків",
+      "ariaLabel": "Сесії Claude Code",
+      "workers_one": "{count} виконавець",
+      "workers_few": "{count} виконавці",
+      "workers_many": "{count} виконавців",
+      "workers_other": "{count} виконавця",
+      "tip": {
+        "tool": "інструмент: {tool}",
+        "project": "проєкт: {project}",
+        "cwd": "каталог: {cwd}",
+        "model": "модель: {model}",
+        "started": "запуск: {source}",
+        "registry": "claude: {status} (реєстр)",
+        "claude": "claude: {state}",
+        "pid": "pid {pid}",
+        "workers": "виконавці: {count} ({working} працюють)",
+        "ended": "завершено",
+        "endedReason": "завершено ({reason})",
+        "session": "сесія {id}"
+      }
+    },
+    "today": {
+      "ariaLabel": "Сьогодні в офісі",
+      "title": "Сьогодні",
+      "close": "Закрити",
+      "notAnswering": "Сервер офісу не відповідає.",
+      "counting": "Рахуємо…",
+      "footBefore": "Від опівночі за місцевим часом · введіть",
+      "footAfter": "у чаті, щоб почути думку менеджера",
+      "sessions": "Сесії",
+      "agentsSpawned": "Найнято агентів",
+      "agentsCompleted": "Закінчили зміну",
+      "tasksCompleted": "Закрито задач",
+      "deploys": "Деплої",
+      "pushes": "Пуші",
+      "buildsFailed": "Збої збірок",
+      "testsFailed": "Провали тестів",
+      "incidents": "Інциденти",
+      "payroll": "Витрати"
+    },
+    "taskBoard": {
+      "untitled": "задача без назви",
+      "inProgress": "У роботі: {subject}",
+      "done": "Готово: {subject}",
+      "todo": "До виконання: {subject}",
+      "blockedBy": " (заблоковано {ids})",
+      "teamBoard": "Дошка задач команди {team}",
+      "board": "Дошка задач",
+      "aria": "{what}, {label}: {todo} до виконання, {doing} у роботі, {done} готово",
+      "ariaNext": ". Натисніть для наступної дошки",
+      "clickNext": "{what}: натисніть для наступної дошки",
+      "more": "ще {count}",
+      "chat": {
+        "todo": "{count} до виконання",
+        "todoBlocked": "{count} до виконання ({blocked} заблоковано)",
+        "inProgress": "{count} у роботі: {subject}",
+        "progress": "{activity} — готово {done} з {total}",
+        "nextUp": "{todo}, наступна: {subject}",
+        "allWaiting": "{todo}, усі чогось чекають",
+        "toGo": "готово {done} з {total}, залишилось {pending}",
+        "oneDone": "єдина задача на дошці виконана",
+        "allDone": "усі {count} задач виконано"
+      }
+    },
+    "incident": {
+      "badgePinned": "Закріплено через ?variant=incident — /all-clear щоб завершити",
+      "badgeTitle": "Введіть /all-clear, коли прод оживе",
+      "incident": "ІНЦИДЕНТ",
+      "mini": "МІНІ-ІНЦИДЕНТ",
+      "daysSign": "Днів без інцидентів",
+      "daysSignTitle": "Днів без інцидентів: {days}",
+      "daysSignNow": "Днів без інцидентів: 0 (він триває просто зараз)",
+      "beacon": "Маяк інциденту",
+      "statusPage": "Статус-сторінка: ВІДКАТ",
+      "rollbackAlt": "Триває відкат",
+      "rollback": "ВІДКАТ",
+      "timeline": "Хронологія інциденту",
+      "pizza": "Піца для інциденту"
+    },
+    "seasons": {
+      "christmas": "Різдво",
+      "halloween": "Гелловін",
+      "easter": "Великдень",
+      "valentine": "День святого Валентина",
+      "spring": "Весна",
+      "summer": "Літо",
+      "autumn": "Осінь",
+      "winter": "Зима"
+    },
+    "titleBar": {
+      "incident": "🔥 ПРОД УПАВ — AGENT OFFICE",
+      "mode": "Режим: {mode}",
+      "auto": "АВТО",
+      "day": "ДЕНЬ",
+      "night": "НІЧ",
+      "settings": "Налаштування",
+      "settingsTitle": "Налаштування: день/ніч, сезон, звук, сервер"
+    },
+    "office": {
+      "catAlt": "кіт",
+      "interactionAlt": "взаємодія",
+      "waitingForDesk": "чекає на стіл",
+      "waitingForDeskMsg": "чекає на стіл...",
+      "doneStats": "✅ готово · {stats}",
+      "done": "готово",
+      "standingBy": "наготові",
+      "standingDown": "відпочиває",
+      "working": "⚡ працює",
+      "workingOnPrompt": "✍ працює над промптом",
+      "turnOver": "хід завершено — простоює",
+      "apiError": "⚠ помилка API",
+      "apiErrorWhat": "⚠ помилка API: {error}",
+      "memoryWipe": "🧹 очищення пам'яті",
+      "memoryWipeTrigger": "🧹 очищення пам'яті ({trigger})",
+      "waitingOnWorkers_one": "⏳ чекає на {count} фонового виконавця",
+      "waitingOnWorkers_few": "⏳ чекає на {count} фонових виконавців",
+      "waitingOnWorkers_many": "⏳ чекає на {count} фонових виконавців",
+      "waitingOnWorkers_other": "⏳ чекає на {count} фонового виконавця",
+      "waitingOnWorkersBare": "⏳ чекає на фонових виконавців",
+      "backToWorkTyping": "✍ знову до роботи",
+      "backToWork": "знову до роботи",
+      "backToMyDesk": "повертаюся за стіл",
+      "clockedIn": "на зміні",
+      "clockedInMsg": "🤖 на зміні",
+      "clockedInProject": "🤖 на зміні · {project}",
+      "clockedOut": "зміна завершена",
+      "clockedOutMsg": "👋 зміна завершена",
+      "clockedOutAway": "завершив зміну, поки нас не було",
+      "sessionEnded": "👋 сесію завершено",
+      "sessionEndedReason": "👋 сесію завершено ({reason})",
+      "talkingTo": "спілкується з {name}",
+      "reportedBack": "📬 {name} відзвітував",
+      "reportedBackBare": "📬 фоновий виконавець відзвітував",
+      "toolBatchDone_one": "виконано пакет із {count} інструменту",
+      "toolBatchDone_few": "виконано пакет із {count} інструментів",
+      "toolBatchDone_many": "виконано пакет із {count} інструментів",
+      "toolBatchDone_other": "виконано пакет із {count} інструмента",
+      "toolBatchDoneUnknown": "виконано пакет із ? інструментів",
+      "toolRan": "запущено {tool}",
+      "permissionAnswered": "✅ дозвіл надано — {what}",
+      "handDown": "руку опущено",
+      "detail": " — {detail}",
+      "grabbingRedBull": "біжу по Red Bull",
+      "foundDesk": "знайшов стіл",
+      "offTo": {
+        "mainOffice": "пішов у головний офіс",
+        "corridor": "пішов у коридор",
+        "meetingRoom": "пішов у переговорну",
+        "serverRoom": "пішов у серверну",
+        "lunchRoom": "пішов на кухню"
+      },
+      "exitCode": "код виходу {code}",
+      "shipping": "🚀 деплоїмо",
+      "shippingWhere": "🚀 деплоїмо {where}",
+      "deployInterrupted": "⏹ деплой перервано",
+      "deployInterruptedWhere": "⏹ деплой {where} перервано",
+      "deployed": "🚀 задеплоєно",
+      "deployedWhere": "🚀 {where} задеплоєно",
+      "deployFailed": "💥 деплой впав",
+      "deployFailedWhere": "💥 деплой {where} впав",
+      "pushedTo": "🎉 запушено в {branch}",
+      "pushedToWhere": "🎉 запушено в {branch} · {where}",
+      "testsFailed": "❌ тести впали",
+      "testsFailedIn": "❌ тести впали в {where}",
+      "buildFailed": "❌ збірка впала",
+      "buildFailedIn": "❌ збірка впала в {where}",
+      "testsGreen": "✅ тести знову зелені",
+      "testsGreenIn": "✅ тести знову зелені в {where}",
+      "buildGreen": "✅ збірка знову зелена",
+      "buildGreenIn": "✅ збірка знову зелена в {where}",
+      "runningTheShow": "Керує парадом"
+    },
+    "phase": {
+      "night": "🌙 Нічна зміна",
+      "dawn": "🌅 Світає",
+      "morning": "☀️ Доброго ранку",
+      "afternoon": "☀️ День",
+      "evening": "🌆 Вечір",
+      "dusk": "🌇 Сонце сідає"
+    },
+    "advent": {
+      "sleeps_one": "Адвент-календар: {count} ніч до Різдва!",
+      "sleeps_few": "Адвент-календар: {count} ночі до Різдва",
+      "sleeps_many": "Адвент-календар: {count} ночей до Різдва",
+      "sleeps_other": "Адвент-календар: {count} ночі до Різдва",
+      "christmas": "Щасливого Різдва!",
+      "daysTill_one": "{count} день до {year}",
+      "daysTill_few": "{count} дні до {year}",
+      "daysTill_many": "{count} днів до {year}",
+      "daysTill_other": "{count} дня до {year}",
+      "newYear": "З Новим {year} роком!"
+    },
+    "chat": {
+      "logPrompts": {
+        "hint": "Журнал промптів: {level} — {what}.",
+        "off": "лише стани — текст промптів і відповідей не зберігається, не транслюється і не показується",
+        "summary": "перші 200 символів кожного промпту та відповіді",
+        "full": "промпти та відповіді до 2000 символів",
+        "unknown": "невідомий рівень",
+        "where": "Налаштування сервера ({file}); змініть у Налаштуваннях (шестерня у верхній панелі) або з токеном офісу:",
+        "pill": "промпти: {level}"
+      },
+      "aiPausedTitle": "Монітор чату на паузі — натисніть, щоб відновити",
+      "aiActiveTitle": "Монітор чату активний — натисніть, щоб поставити на паузу",
+      "aiOff": "ШІ Вимк.",
+      "aiOn": "ШІ Увімк.",
+      "volume": "Гучність: {percent}%",
+      "on": "увімк.",
+      "off": "вимк.",
+      "answerHere": "Відповідати тут: {state}",
+      "answerOnTitle": "На запити дозволу можна відповідати з офісу (з'являється картка, поки Claude чекає) — натисніть, щоб вимкнути",
+      "answerOffTitle": "На запити дозволу відповідають лише в терміналі — натисніть, щоб дозволити відповідь з офісу",
+      "notify": "Сповіщення: {state}",
+      "notifyOnTitle": "Системне сповіщення (лише проєкт та інструмент), коли Claude чекає на дозвіл — натисніть, щоб вимкнути",
+      "notifyOffTitle": "Без системних сповіщень, коли Claude чекає на дозвіл — натисніть, щоб увімкнути",
+      "removeReaction": "Натисніть, щоб прибрати",
+      "seen": "Переглянуто",
+      "seenAlt": "переглянуто",
+      "typingAlt": "друкує",
+      "typing": "{name} друкує",
+      "mentionsAria": "Поставити промпт у чергу для сесії",
+      "slashCommandsAria": "Команди з /",
+      "mentionTitle": "Поставити промпт у чергу для {name}: отримає, коли завершиться поточний хід",
+      "placeholder": "Повідомлення в {channel}",
+      "placeholderMentions": "Повідомлення в {channel}, або @сесія для черги промптів",
+      "tag": {
+        "prompt": "промпт",
+        "reply": "відповідь",
+        "thought": "думка"
+      }
+    },
+    "phone": {
+      "tab": {
+        "chat": "Чат",
+        "meters": "Лічильники",
+        "today": "Сьогодні",
+        "settings": "Налаштування"
+      },
+      "noKey": "немає ключа",
+      "pending": "{count} чекає",
+      "noSecret": {
+        "title": "У цьому посиланні бракує ключа.",
+        "openBefore": "Відкрийте посилання, яке",
+        "openAfter": "вивів на комп'ютері, або відскануйте його QR-код. Воно закінчується на",
+        "endsAfter": "та 64 символи; браузер запам'ятає його після першого візиту."
+      },
+      "offline": "Немає з'єднання. Можливо, офіс зупинено або посилання замінено:",
+      "offlineAfter": "виводить актуальне посилання.",
+      "metersEmpty": "Жодна сесія ще не звітувала. Витрати, електрика та пам'ять з'являться тут, щойно Claude Code почне роботу.",
+      "tabsAria": "Панелі офісу"
+    },
+    "viewer": {
+      "connecting": "підключення до офісу…"
+    },
+    "inspector": {
+      "main": {
+        "working": "працює",
+        "waiting_one": "чекає на {count} виконавця",
+        "waiting_few": "чекає на {count} виконавців",
+        "waiting_many": "чекає на {count} виконавців",
+        "waiting_other": "чекає на {count} виконавця",
+        "idle": "простоює",
+        "needsYou": "чекає на вас",
+        "error": "помилка API",
+        "errorCode": "помилка API: {error}",
+        "errorDetail": "{label} — {detail}",
+        "compacting": "стискає контекст",
+        "unknown": "ще не озивався"
+      },
+      "worker": {
+        "newHire": "прибуває",
+        "walkingToDesk": "йде до столу",
+        "walkingToManager": "підходить",
+        "talking": "спілкується",
+        "coffeeBreak": "на перерві",
+        "waiting": "чекає на стіл",
+        "changingRoom": "йде в іншу кімнату",
+        "completed": "завершив",
+        "working": "працює",
+        "idle": "простоює",
+        "unknown": "невідомо"
+      },
+      "stats": {
+        "tokens": "{tokens} ток",
+        "toolUses_one": "{count} виклик інструменту",
+        "toolUses_few": "{count} виклики інструментів",
+        "toolUses_many": "{count} викликів інструментів",
+        "toolUses_other": "{count} виклику інструменту"
+      },
+      "derived": {
+        "note": "обчислено офісом: {list}",
+        "tokens": "токени й модель із транскрипту",
+        "model": "модель із транскрипту",
+        "durationMs": "тривалість від запуску до завершення",
+        "toolUses": "виклики інструментів, зафіксовані хуком"
+      },
+      "transcript": {
+        "promptsOff": "транскрипт приховано: промпти вимкнено",
+        "needsToken": "транскрипт з'явиться після підключення до офісу",
+        "noPath": "транскрипту ще немає",
+        "notFound": "файл транскрипту не знайдено",
+        "unavailable": "транскрипт недоступний",
+        "nothingSaid": "ще нічого не сказано",
+        "tool": "інструмент"
+      }
+    },
+    "agentCard": {
+      "ariaLabel": "Інспектор агента",
+      "ariaNamed": "{name} — інспектор",
+      "close": "Закрити",
+      "closeTitle": "Закрити (Esc)",
+      "roleMain": "сесія {tool}",
+      "tookTitle": "скільки часу це зайняло",
+      "forTitle": "скільки часу вже працює",
+      "took": "зайняло {elapsed}",
+      "for": "вже {elapsed}",
+      "isBoss": "Це ви.",
+      "task": "Задача",
+      "noTask": "тексту задачі немає",
+      "notHooked": "без хуків: відомо лише з реєстру сесій Claude Code, тож ходів поки немає",
+      "lastPrompt": "Останній промпт",
+      "lastReply": "Остання відповідь",
+      "promptsHidden": "приховано: промпти вимкнено",
+      "nothingYet": "поки нічого",
+      "crons_one": "крони {count}",
+      "crons_few": "крони {count}",
+      "crons_many": "кронів {count}",
+      "crons_other": "крони {count}",
+      "waitingOn": "чекає на {count}",
+      "contextTitle": "витрати останнього повідомлення: наскільки заповнене вікно контексту",
+      "context": "контекст {tokens} ток",
+      "where": "Де",
+      "noProject": "без проєкту",
+      "session": "сесія {id}",
+      "noSession": "без сесії",
+      "tools": "Інструменти",
+      "calls_one": "{count} виклик",
+      "calls_few": "{count} виклики",
+      "calls_many": "{count} викликів",
+      "calls_other": "{count} виклику",
+      "restored": "сервер офісу перезапускався: інструменти відтоді",
+      "noTools": "інструментів ще не було",
+      "historyAria_one": "останній {count} запис",
+      "historyAria_few": "останні {count} записи",
+      "historyAria_many": "останніх {count} записів",
+      "historyAria_other": "останнього {count} запису",
+      "finished": "Завершено",
+      "lineage": "Походження",
+      "noTotals": "підсумків не передано",
+      "soFar": "поки що: {stats}",
+      "parent": "батьківський {name}",
+      "spawnedBySession": "запущено сесією",
+      "background": "фоновий",
+      "unread": "{count} непрочитане",
+      "transcript": "Транскрипт",
+      "foot": {
+        "serverForgot": "сервер уже відпустив його — останні відомі дані",
+        "serverUnreachable": "сервер офісу недоступний — останні відомі дані",
+        "live": "наживо · оновлення кожні {seconds} с",
+        "officeUnreachable": "сервер офісу недоступний — показано те, що знає офіс",
+        "notServerAgent": "не серверний агент — показано те, що знає офіс",
+        "loading": "завантаження…"
+      },
+      "asks": "{client} питає вас",
+      "answerInTerminal": "Відповідайте в терміналі {client}"
+    },
+    "permission": {
+      "ariaLabel": "Запити дозволу",
+      "timeLeft": "{seconds} с до перехоплення терміналом",
+      "readOnly": "відповідайте в терміналі (ця сторінка лише для читання)",
+      "allow": "Дозволити",
+      "allowTitle": "Дозволити цей виклик ({key})",
+      "allowRemember": "Дозволити й запам'ятати",
+      "deny": "Відхилити",
+      "denyTitle": "Відхилити цей виклик ({key})",
+      "sendingAllow": "надсилаємо дозвіл…",
+      "sendingDeny": "надсилаємо відмову…",
+      "rememberNote": "Дозволити й запам'ятати: {what}",
+      "title": {
+        "use": "Claude хоче використати {tool}",
+        "run": "Claude хоче виконати {what}",
+        "write": "Claude хоче записати {what}",
+        "edit": "Claude хоче редагувати {what}",
+        "read": "Claude хоче прочитати {what}",
+        "fetch": "Claude хоче завантажити {what}",
+        "search": "Claude хоче шукати {what}",
+        "findFiles": "Claude хоче знайти файли {what}",
+        "otherTool": "{client} хоче використати {tool}"
+      },
+      "remember": {
+        "nothing": "Нічого запам'ятовувати",
+        "all": "Дозволити і {parts}",
+        "setMode": "перемкнути цю сесію в {mode}",
+        "anotherMode": "інший режим",
+        "alwaysAllow": "завжди дозволяти {rules}{where}",
+        "alwaysDeny": "завжди забороняти {rules}{where}",
+        "alwaysAsk": "завжди питати {rules}{where}",
+        "always": "завжди {behavior} {rules}{where}",
+        "this": "це",
+        "tool": "інструмент",
+        "directories": "дозволити доступ до {dirs}{where}",
+        "thisDirectory": "цього каталогу",
+        "other": "запам'ятати це"
+      },
+      "fade": {
+        "timedOut": "час вийшов",
+        "deniedOffice": "відхилено з офісу",
+        "allowedOffice": "дозволено з офісу",
+        "terminal": "відповідь дано в терміналі"
+      }
+    },
+    "character": {
+      "memoryWipe": "очищення пам'яті",
+      "apiError": "⚠ помилка API",
+      "shipping": "🚀 деплоїмо",
+      "waitingForDesk": "чекає на стіл",
+      "unread_one": "{count} непрочитане повідомлення",
+      "unread_few": "{count} непрочитані повідомлення",
+      "unread_many": "{count} непрочитаних повідомлень",
+      "unread_other": "{count} непрочитаного повідомлення",
+      "inspect": "Оглянути {name}",
+      "effect": "ефект"
+    },
+    "signals": {
+      "deployFailed": "деплой впав",
+      "deployFailedOf": "деплой {where} впав",
+      "buildFailed": "збірка впала",
+      "buildFailedIn": "збірка впала в {where}",
+      "testsFailed": "тести впали",
+      "testsFailedIn": "тести впали в {where}",
+      "pushFailed": "пуш не вдався",
+      "pushFailedOf": "пуш у {target} не вдався",
+      "why": ": {why}"
+    }
+  },
+  "chatter": {
+    "default": {
+      "spawn": [
+        "готовий до бою!",
+        "вийшов на зміну",
+        "готовий деплоїти",
+        "спочатку кава, потім код",
+        "погнали",
+        "відкриваю vim...",
+        "підтягую свіжий main"
+      ],
+      "work": [
+        "працюю над цим",
+        "люто стукаю по клавіатурі",
+        "у потоці",
+        "рухаємося вперед",
+        "читаю доку",
+        "час для git blame",
+        "stack overflow на допомогу"
+      ],
+      "done": [
+        "задачу виконано!",
+        "задеплоїв",
+        "PR відкрито",
+        "готово й прибрано",
+        "LGTM",
+        "змерджено в main",
+        "викочено"
+      ],
+      "coffee": [
+        "сек, по каву",
+        "потрібен кофеїн",
+        "пішов по філіжанку",
+        "забіг по каву"
+      ],
+      "water": [
+        "водний баланс",
+        "перерва на воду",
+        "пішов по воду",
+        "набираю пляшку",
+        "перевірка гідратації",
+        "швидка перерва на воду"
+      ]
+    },
+    "office": {
+      "bossPraise": [
+        "гарна робота, {name} 👊",
+        "потужно 🔥",
+        "у прод!",
+        "супер, бери Red Bull",
+        "легенда 💯",
+        "чудово, хто наступний?",
+        "оце швидко, ще одну?",
+        "чиста робота 👌",
+        "дякую, {name}",
+        "змерджено. наступна задача вже вантажиться..."
+      ]
+    },
+    "incident": {
+      "spawn": [
+        "розбудили. уже в роботі.",
+        "заходжу на дзвінок, хто координатор?",
+        "почав о 02:14, надішліть кави",
+        "ноут відкрився раніше за очі"
+      ],
+      "work": [
+        "роблю bisect між 4f2a1c і main",
+        "це не DNS. перевіряю DNS.",
+        "дивлюсь прод-логи, 400 req/s суму",
+        "уперше читаю ранбук",
+        "додаю фіча-флаг, який треба було зробити давно"
+      ],
+      "done": [
+        "відкат завершено, помилок 0.1%",
+        "причина: null. завжди null.",
+        "хотфікс змерджено, тести допишемо потім",
+        "статус-сторінка знову зелена"
+      ],
+      "coffee": [
+        "третя кава, не засуджуйте",
+        "кавомашина — єдине, що працює",
+        "кава не замінить сон, але я спробую"
+      ],
+      "water": [
+        "вода. а потім ще кава.",
+        "п'ю воду, як відповідальний дорослий о 2-й ночі",
+        "кулер теж деградує"
+      ],
+      "bossReply": [
+        "відбій. більше ніхто не деплоїть у п'ятницю.",
+        "постмортем о 10-й, без пошуку винних, приносьте піцу",
+        "гарний улов. запишіть це в хронологію.",
+        "я знаю. Я ЗНАЮ."
+      ]
+    },
+    "interactions": {
+      "plant1": [
+        "поливаю монстеру",
+        "час догляду за рослинами",
+        "тримайся зеленим, малий"
+      ],
+      "plant2": [
+        "поливаю сансев'єрію",
+        "станція зволоження",
+        "листя виглядає чудово"
+      ],
+      "plant3": [
+        "поливаю грошове дерево",
+        "рости, маленьке, рости",
+        "догляд за офісними джунглями"
+      ],
+      "plant4": [
+        "поливаю вазони",
+        "тримаю офіс зеленим"
+      ],
+      "plant5": [
+        "поливаю монстеру",
+        "ця росте як на дріжджах"
+      ],
+      "coffee": [
+        "заварюю свіжий чайник",
+        "час кави!",
+        "заправляюся",
+        "кому ще кави?"
+      ],
+      "filing": [
+        "перевіряю документи",
+        "куди я поклав той файл...",
+        "рейд на картотеку",
+        "шукаю звіт за Q4"
+      ],
+      "printer": [
+        "щось друкую",
+        "тільки не зажуй папір...",
+        "старий вірний",
+        "хто взагалі ще друкує"
+      ],
+      "whiteboard": [
+        "оновлюю дошку",
+        "пересуваю тікети в готово",
+        "клею стікер",
+        "час планування спринту"
+      ],
+      "fireExtinguisher": [
+        "перевіряю вогнегасник",
+        "безпека передусім",
+        "термін ще ок, чудово",
+        "сподіваюся, не знадобиться"
+      ],
+      "waterCooler": [
+        "набираю пляшку",
+        "перевірка гідратації",
+        "перерва на воду",
+        "п'ю достатньо води"
+      ],
+      "bell": [
+        "дзінь-дзінь! час дейлі",
+        "дзвоню у дзвоник",
+        "увага всім!",
+        "загальний збір!"
+      ],
+      "kanban": [
+        "оновлюю дошку",
+        "перетягую тікети в готово",
+        "спринт виглядає добре",
+        "хто лишив цей тікет на рев'ю?"
+      ],
+      "shipItPoster": [
+        "у прод!",
+        "заряджений на роботу",
+        "цей плакат не старіє",
+        "погналиии"
+      ],
+      "adventCalendar": [
+        "відчиняй по одному віконцю",
+        "відлік почався!",
+        "останній шоколад — на потім",
+        "зі святами, командо!"
+      ],
+      "tvMonitor": [
+        "перевіряю дашборд",
+        "усі системи зелені",
+        "стежу за метриками",
+        "аптайм солідний"
+      ]
+    },
+    "events": {
+      "fireDrill": {
+        "name": "Пожежна тривога",
+        "announcement": "🚨 ПОЖЕЖНА ТРИВОГА! Усі до виходу!",
+        "managerLine": "Пожежна тривога! Швидше!",
+        "agentLines": [
+          "тільки не знову...",
+          "я ж тільки ввійшов у потік!",
+          "моя кава!",
+          "рятуйте кодову базу!"
+        ]
+      },
+      "pizza": {
+        "name": "Доставка піци",
+        "announcement": "🍕 Приїхала піца! Безкоштовний обід!",
+        "managerLine": "Піца в холі!",
+        "agentLines": [
+          "ПІЦА!",
+          "нарешті хороші новини",
+          "з ананасами?!",
+          "пепероні моя"
+        ]
+      },
+      "standup": {
+        "name": "Щоденний стендап",
+        "announcement": "📢 @here Починаємо щоденний стендап",
+        "managerLine": "Стендап! Що задеплоїли?",
+        "agentLines": [
+          "працював над фічею",
+          "ще дебажу",
+          "заблоковано на рев'ю",
+          "викотив на стейджинг",
+          "виправив 3 баги, створив 5"
+        ]
+      },
+      "deploy": {
+        "name": "Деплой на прод",
+        "announcement": "🚀 ДЕПЛОЇМО НА ПРОД...",
+        "managerLine": "Затамували подих...",
+        "agentLines": [
+          "ой",
+          "будь ласка, не впади",
+          "я забув запустити тести",
+          "YOLO",
+          "перевіряю план відкату"
+        ]
+      },
+      "deploySuccess": {
+        "name": "Успішний деплой",
+        "announcement": "✅ Деплой успішний! Усі системи зелені 🎉",
+        "managerLine": "Ми це зробили!",
+        "agentLines": [
+          "погнали!",
+          "у прод!",
+          "гарна робота, командо",
+          "час на пиво"
+        ]
+      },
+      "deployFail": {
+        "name": "Провал деплою",
+        "announcement": "💥 ДЕПЛОЙ ВПАВ — ВІДКОЧУЄМО",
+        "managerLine": "ХТО ЦЕ ЗАПУШИВ?!",
+        "agentLines": [
+          "це не я",
+          "ой-ой-ой",
+          "дивлюсь логи",
+          "це завжди DNS",
+          "відкочую..."
+        ]
+      },
+      "powerFlicker": {
+        "name": "Стрибок напруги",
+        "announcement": "⚡ Світло мигнуло — збережіть роботу!",
+        "agentLines": [
+          "світло щойно...",
+          "CTRL+S CTRL+S",
+          "мої незбережені зміни!",
+          "git commit НЕГАЙНО"
+        ]
+      },
+      "birthday": {
+        "name": "День народження",
+        "announcement": "🎂 З днем народження! Торт на кухні!",
+        "managerLine": "З днем народження!",
+        "agentLines": [
+          "торт!",
+          "з днем народження!",
+          "🎉🎉🎉",
+          "він без глютену?",
+          "загадай бажання"
+        ]
+      },
+      "whoBrokeBuild": {
+        "name": "Збірка впала",
+        "announcement": "🔴 CI/CD-пайплайн ЧЕРВОНИЙ. Хто зламав збірку?",
+        "managerLine": "Ніхто не йде додому, поки не полагодимо.",
+        "agentLines": [
+          "дивлюсь git blame...",
+          "не я",
+          "може, після мерджу?",
+          "може, нестабільний тест?",
+          "у всьому винен інтерн"
+        ]
+      },
+      "friday": {
+        "name": "П'ятничний вайб",
+        "announcement": "🎉 Вже п'ятниця! Майже фініш, командо!",
+        "managerLine": "У п'ятницю не деплоїмо.",
+        "agentLines": [
+          "нарешті п'ятниця",
+          "у паб?",
+          "ще один PR...",
+          "о 17:00 рівно йду",
+          "вихідні!"
+        ]
+      },
+      "printerJam": {
+        "name": "Зажувало папір",
+        "announcement": "🖨️ Принтер знову зажував папір",
+        "agentLines": [
+          "навіщо нам узагалі принтер",
+          "PC LOAD LETTER?!",
+          "хто взагалі щось друкує",
+          "надворі 2026-й..."
+        ]
+      },
+      "slackDown": {
+        "name": "Slack ліг",
+        "announcement": "💀 Slack ліг... чекайте, а як ми це постимо",
+        "agentLines": [
+          "іронія долі",
+          "час писати на пошту",
+          "час поштових голубів",
+          "насправді навіть спокійно"
+        ]
+      },
+      "incident": {
+        "fireDrill": {
+          "name": "Штаб інциденту",
+          "announcement": "🚨 усі сюди — починаємо аварійний дзвінок",
+          "managerLine": "заходжу на дзвінок. у кого є контекст?",
+          "agentLines": [
+            "заходжу на дзвінок",
+            "це sev1?",
+            "ставлю на мут, діти сплять"
+          ]
+        },
+        "pizza": {
+          "name": "Піца для інциденту",
+          "announcement": "🍕 піца приїхала (стаття витрат: ЗБІЙ)",
+          "managerLine": "їжте швидко",
+          "agentLines": [
+            "піца під час інциденту смакує інакше",
+            "друга піца за ніч",
+            "їм над клавіатурою, вибачте"
+          ]
+        },
+        "standup": {
+          "name": "Оновлення статусу",
+          "announcement": "📢 @here що знаємо, що робимо, хто заблокований",
+          "managerLine": "коротко по колу",
+          "agentLines": [
+            "помилок 40% і падає",
+            "відкат на половині",
+            "мені потрібен DBA",
+            "досі не DNS. мабуть, таки DNS."
+          ]
+        },
+        "deploy": {
+          "name": "Деплой відкату",
+          "announcement": "🚀 ВІДКОЧУЄМО...",
+          "managerLine": "тримаємо",
+          "agentLines": [
+            "будь ласка",
+            "дивлюсь на графік",
+            "якщо це впаде, відкотимо відкат"
+          ]
+        },
+        "deploySuccess": {
+          "name": "Відкат завершено",
+          "announcement": "✅ відкат завершено — рівень помилок у нормі",
+          "managerLine": "запускаємо таймер відбою",
+          "agentLines": [
+            "можна видихнути",
+            "графік рівний",
+            "хто хоче писати постмортем"
+          ]
+        },
+        "deployFail": {
+          "name": "Відкат не вдався",
+          "announcement": "💥 відкат впав — відкочуємо відкат",
+          "managerLine": "окей. окей. окей.",
+          "agentLines": [
+            "звісно ж",
+            "міграція виявилась незворотною",
+            "перевіряю бекап"
+          ]
+        },
+        "powerFlicker": {
+          "name": "Стрибок живлення стійки",
+          "announcement": "⚡ ДБЖ увімкнувся. знову.",
+          "agentLines": [
+            "це у нас?",
+            "у дата-центра теж весела нічка"
+          ]
+        },
+        "birthday": {
+          "name": "Зміна чергових",
+          "announcement": "🕑 чергові з ЄС прокинулися — передача зміни на кухні",
+          "managerLine": "введіть у курс справи й лягайте спати",
+          "agentLines": [
+            "документ передачі на 3 рядки",
+            "успіхів",
+            "там уже вівторок"
+          ]
+        },
+        "whoBrokeBuild": {
+          "name": "Bisect",
+          "announcement": "🔴 робимо bisect main — 12 комітів між робочим і зламаним",
+          "managerLine": "без звинувачень. шукаємо коміт, а не людину.",
+          "agentLines": [
+            "4f2a1c поганий",
+            "a1b2c3 добрий",
+            "це була зміна конфігу",
+            "винний DNS"
+          ]
+        },
+        "friday": {
+          "name": "П'ятничний деплой",
+          "announcement": "📅 нагадування: усе почалося з п'ятничного деплою",
+          "managerLine": "більше ніколи",
+          "agentLines": [
+            "більше ніколи",
+            "ми так казали й минулого разу",
+            "відтепер п'ятниці лише для читання"
+          ]
+        },
+        "printerJam": {
+          "name": "Друк логу помилок",
+          "announcement": "🖨️ хтось перенаправив kubectl logs у lp",
+          "agentLines": [
+            "там 400 сторінок",
+            "PC LOAD STACKTRACE",
+            "висмикни з розетки"
+          ]
+        },
+        "slackDown": {
+          "name": "Статус-сторінка впала",
+          "announcement": "💀 статус-сторінка лежить. статус-сторінка.",
+          "agentLines": [
+            "звісно, що лежить",
+            "твітніть про це",
+            "час поштових голубів"
+          ]
+        }
+      },
+      "drama": {
+        "coffeeMeet": {
+          "lines": [
+            "бачив новий PR?",
+            "той, що на 2000 рядків? ага...",
+            "і жодного тесту",
+            "💀"
+          ]
+        },
+        "whoPushed": {
+          "lines": [
+            "хто запушив напряму в main?",
+            "не я",
+            "git blame каже інше",
+            "..."
+          ]
+        },
+        "tabsVsSpaces": {
+          "lines": [
+            "таби чи пробіли?",
+            "пробіли, очевидно",
+            "заблоковано й поскаржено"
+          ]
+        },
+        "meeting": {
+          "lines": [
+            "цей мітинг міг бути повідомленням у Slack",
+            "це повідомлення в Slack могло бути тишею"
+          ]
+        },
+        "framework": {
+          "lines": [
+            "треба переписати на Rust",
+            "ти кажеш це щотижня",
+            "і щотижня я правий"
+          ]
+        },
+        "legacy": {
+          "lines": [
+            "знайшов TODO за 2019 рік",
+            "що там написано",
+            "\"виправити пізніше\"",
+            "пізніше — це зараз",
+            "ні. пізніше — це пізніше."
+          ]
+        },
+        "ai": {
+          "lines": [
+            "ШІ сьогодні написав код краще за мене",
+            "невисока планка, чесно кажучи",
+            "грубо, але справедливо"
+          ]
+        },
+        "standupExcuse": {
+          "lines": [
+            "що ти робив учора?",
+            "досліджував складну проблему",
+            "тобто гуглив 6 годин",
+            "мені більше подобається «дослідження»"
+          ]
+        }
+      }
+    }
+  },
+  "server": {
+    "commands": {
+      "status": "📊 Активних агентів: {agents}, у роботі: {working}, підключених клієнтів: {clients}",
+      "quiet": "🏢 В офісі тихо — активних агентів немає",
+      "cleared": "🧹 Чат очищено",
+      "incident": "🔴 ОГОЛОШЕНО ІНЦИДЕНТ — прод упав. Усі в штаб. (/all-clear коли все мине)",
+      "allClear": "✅ ВІДБІЙ — інцидент завершено. Постмортем о 10-й, без пошуку винних, приносьте піцу.",
+      "help": "📋 Команди: {commands}",
+      "desc": {
+        "status": "статистика офісу",
+        "agents": "список агентів",
+        "recap": "підсумки за сьогодні",
+        "incident": "оголосити інцидент",
+        "allClear": "завершити його",
+        "clear": "очистити історію чату (потрібен токен авторизації)",
+        "help": "це повідомлення"
+      }
+    },
+    "system": {
+      "expired": "⌛ Промпт у черзі для {name} протермінувався й не був доставлений (хід так і не завершився протягом години)",
+      "expiredUnknown": "⌛ Промпт у черзі для сесії протермінувався й не був доставлений (хід так і не завершився протягом години)",
+      "pickedUp": "📬 {name} забрав промпт із чату",
+      "pickedUpMore": "📬 {name} забрав промпт із чату (у черзі ще {count})",
+      "dropped_one": "🗑️ Промпт у черзі для {name} відхилено: {why}",
+      "dropped_few": "🗑️ {count} промпти в черзі для {name} відхилено: {why}",
+      "dropped_many": "🗑️ {count} промптів у черзі для {name} відхилено: {why}",
+      "dropped_other": "🗑️ {count} промпта в черзі для {name} відхилено: {why}",
+      "sessionEnded": "сесію завершено",
+      "ambiguous": "🤔 {mention} відповідає {count} сесіям: {names}. Краще вкажіть id сесії.",
+      "notTrusted": "🔒 Лише сторінка офісу на цьому Mac може ставити промпт у чергу для {name} (не телефон, не сторінка через проксі й не сторінка без посилання офісу)",
+      "noHooks": "🔌 У {name} немає хуків офісу, тож ніщо не доставить промпт: виконайте {command} і перезапустіть ту сесію",
+      "tooLong": "його довжина {length} символів, ліміт — {limit}",
+      "full": "для неї вже чекає {count} промптів",
+      "badId": "цей id сесії не може бути перехоплений хуком",
+      "notQueued": "✋ Не поставлено в чергу для {name}: {why}",
+      "whenBusy": "отримає його, щойно завершиться поточний хід",
+      "whenIdle": "зараз не працює, тож отримає після завершення наступного ходу (офіс не може почати хід сам: дайте будь-який промпт у терміналі)",
+      "queued": "📨 У черзі для {name}: {when}",
+      "queuedInLine": "📨 У черзі для {name} (#{position} у списку): {when}",
+      "needsToken": "🔒 {command} потребує токен авторизації офісу — запустіть {script} із каталогу проєкту, він передасть його (див. README › Chat)"
+    },
+    "agents": {
+      "starting": "починаю: {task}",
+      "done": "готово: {result}"
+    },
+    "recap": {
+      "quiet": "📋 Підсумок: поки спокійний день — у журналі ще порожньо. Насолоджуйтеся, поки є змога.",
+      "line": "📋 Підсумок за сьогодні: {parts}.{payroll} {signOff}",
+      "sessions_one": "{count} сесія",
+      "sessions_few": "{count} сесії",
+      "sessions_many": "{count} сесій",
+      "sessions_other": "{count} сесії",
+      "agents_one": "{count} агент найнятий, {out} завершили зміну",
+      "agents_few": "{count} агенти найняті, {out} завершили зміну",
+      "agents_many": "{count} агентів найнято, {out} завершили зміну",
+      "agents_other": "{count} агента найнято, {out} завершили зміну",
+      "tasks_one": "{count} задача закрита",
+      "tasks_few": "{count} задачі закрито",
+      "tasks_many": "{count} задач закрито",
+      "tasks_other": "{count} задачі закрито",
+      "deploys_one": "{count} деплой викочено",
+      "deploys_few": "{count} деплої викочено",
+      "deploys_many": "{count} деплоїв викочено",
+      "deploys_other": "{count} деплою викочено",
+      "pushes_one": "{count} пуш",
+      "pushes_few": "{count} пуші",
+      "pushes_many": "{count} пушів",
+      "pushes_other": "{count} пуша",
+      "buildsFailed_one": "{count} збій збірки",
+      "buildsFailed_few": "{count} збої збірки",
+      "buildsFailed_many": "{count} збоїв збірки",
+      "buildsFailed_other": "{count} збою збірки",
+      "testsFailed_one": "{count} провал тестів",
+      "testsFailed_few": "{count} провали тестів",
+      "testsFailed_many": "{count} провалів тестів",
+      "testsFailed_other": "{count} провалу тестів",
+      "incidents_one": "{count} інцидент (ми про це не говоримо)",
+      "incidents_few": "{count} інциденти (ми про це не говоримо)",
+      "incidents_many": "{count} інцидентів (ми про це не говоримо)",
+      "incidents_other": "{count} інцидента (ми про це не говоримо)",
+      "noIncidents": "без інцидентів",
+      "payroll": " Витрати: {amount}.",
+      "signOffIncident": "Нотатки до постмортему чекаю на столі до 10-ї.",
+      "signOffDeploys": "Гарно задеплоїли, усім дякую.",
+      "signOff": "Гарна робота, командо."
+    },
+    "notify": {
+      "title": "Claude чекає на вас",
+      "message": "{project} · {tool} {phrase}",
+      "bash": "хоче виконати команду",
+      "write": "хоче записати файл",
+      "edit": "хоче редагувати файл",
+      "notebook": "хоче редагувати блокнот",
+      "read": "хоче прочитати файл",
+      "fetch": "хоче завантажити вебсторінку",
+      "search": "хоче шукати в інтернеті",
+      "other": "просить дозвіл",
+      "aTool": "Інструмент",
+      "aSession": "Сесія",
+      "otherTitle": "{client} чекає на вас",
+      "question": "{project} · ставить вам запитання в терміналі"
+    },
+    "routing": {
+      "debugger": [
+        "баг",
+        "помилк",
+        "краш",
+        "падає",
+        "впав",
+        "злама",
+        "виправ",
+        "полагод",
+        "відлад",
+        "дебаг",
+        "виняток",
+        "стектрейс",
+        "не працює",
+        "bug",
+        "error",
+        "crash",
+        "fix",
+        "debug",
+        "exception",
+        "traceback"
+      ],
+      "codeReviewer": [
+        "рев'ю",
+        "ревю",
+        "пул-реквест",
+        "пулреквест",
+        "мердж",
+        "змерд",
+        "апрув",
+        "схвали",
+        "дифф",
+        "review",
+        "pr",
+        "merge",
+        "approve",
+        "lgtm",
+        "pull request",
+        "diff"
+      ],
+      "frontend": [
+        "фронт",
+        "інтерфейс",
+        "компонент",
+        "дизайн",
+        "стил",
+        "верстк",
+        "макет",
+        "адаптив",
+        "тема",
+        "темна тема",
+        "світла тема",
+        "колір",
+        "шрифт",
+        "відступ",
+        "анімац",
+        "піксел",
+        "css",
+        "ui",
+        "ux",
+        "frontend",
+        "tailwind"
+      ],
+      "tester": [
+        "тест",
+        "покритт",
+        "спек",
+        "юніт",
+        "інтеграц",
+        "мок",
+        "асерт",
+        "test",
+        "coverage",
+        "jest",
+        "pytest",
+        "e2e",
+        "playwright",
+        "cypress",
+        "mock"
+      ],
+      "security": [
+        "безпек",
+        "автор",
+        "аутент",
+        "вразлив",
+        "ін'єкц",
+        "токен",
+        "парол",
+        "шифр",
+        "сертифікат",
+        "security",
+        "auth",
+        "xss",
+        "csrf",
+        "cors",
+        "jwt",
+        "oauth",
+        "ssl",
+        "tls"
+      ],
+      "devops": [
+        "деплой",
+        "пайплайн",
+        "докер",
+        "контейнер",
+        "кубер",
+        "хмар",
+        "домен",
+        "сервер",
+        "інфра",
+        "deploy",
+        "ci",
+        "pipeline",
+        "docker",
+        "devops",
+        "kubernetes",
+        "k8s",
+        "terraform",
+        "aws",
+        "gcp",
+        "azure",
+        "vercel",
+        "nginx",
+        "dns"
+      ],
+      "performance": [
+        "перф",
+        "повільн",
+        "гальму",
+        "оптиміз",
+        "швидк",
+        "затримк",
+        "бандл",
+        "витік пам'яті",
+        "кеш",
+        "рендер",
+        "вузьке місц",
+        "perf",
+        "optimize",
+        "latency",
+        "lighthouse",
+        "cache",
+        "fps"
+      ],
+      "database": [
+        "база",
+        "баз",
+        "запит",
+        "схем",
+        "міграц",
+        "таблиц",
+        "індекс",
+        "рядок",
+        "стовп",
+        "колон",
+        "db",
+        "sql",
+        "postgres",
+        "mysql",
+        "mongo",
+        "redis",
+        "orm",
+        "prisma",
+        "drizzle",
+        "supabase"
+      ],
+      "typescript": [
+        "тайпскрипт",
+        "тип",
+        "інтерфейс",
+        "дженерик",
+        "перелік",
+        "валідац",
+        "схем",
+        "typescript",
+        "type",
+        "interface",
+        "generic",
+        "enum",
+        "zod"
+      ],
+      "ai": [
+        "ші",
+        "нейромереж",
+        "промпт",
+        "модел",
+        "вектор",
+        "ембед",
+        "агент",
+        "токен",
+        "контекст",
+        "ai",
+        "llm",
+        "openai",
+        "anthropic",
+        "rag"
+      ],
+      "fullstack": [
+        "апі",
+        "ендпоінт",
+        "вебхук",
+        "роут",
+        "маршрут",
+        "запит",
+        "відповід",
+        "мідлвар",
+        "api",
+        "endpoint",
+        "rest",
+        "graphql",
+        "webhook",
+        "middleware",
+        "http",
+        "fetch",
+        "axios"
+      ],
+      "git": [
+        "гіт",
+        "гілк",
+        "коміт",
+        "ребейз",
+        "черрі-пік",
+        "стеш",
+        "конфлікт",
+        "пуш",
+        "пул",
+        "git",
+        "branch",
+        "commit",
+        "rebase",
+        "stash"
+      ],
+      "architect": [
+        "рефактор",
+        "чист",
+        "абстракц",
+        "патерн",
+        "архітектур",
+        "модул",
+        "пакет",
+        "монореп",
+        "refactor",
+        "solid",
+        "dry",
+        "yagni",
+        "architecture",
+        "monorepo"
+      ]
+    }
+  }
+}

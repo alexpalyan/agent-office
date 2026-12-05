@@ -1,0 +1,616 @@
+package state
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/agy"
+	"github.com/alexpalyan/agent-office/internal/chat"
+	"github.com/alexpalyan/agent-office/internal/transcript"
+)
+
+func TestSessionModelFallsBackToClaudeTranscript(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "session.jsonl")
+	content := `{"type":"assistant","timestamp":"2026-06-01T12:00:00Z","message":{"model":"claude-sonnet-4-5","id":"m1","content":[{"type":"tool_use","name":"Bash","input":{"command":"printf safe"}}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	office := NewOffice(120, nil, nil, nil)
+	office.ConfigureStorage(root, []string{root}, nil, nil)
+	if _, errMsg := office.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": "claude-model-fallback", "transcriptPath": path,
+	}); errMsg != "" {
+		t.Fatalf("IngestEvent: %s", errMsg)
+	}
+	sessions := office.SessionsList(true)
+	if len(sessions) != 1 || sessions[0].Model != "claude-sonnet-4-5" {
+		t.Fatalf("session model = %+v, want transcript model", sessions)
+	}
+	private, ok := office.InspectAgent("main:claude-model-fallback", false)
+	if !ok || private["transcriptReason"] != "needs the office token" {
+		t.Fatalf("private inspection = %#v, want token reason", private)
+	}
+	if _, included := private["transcript"]; included {
+		t.Fatal("transcript must not be included without the office token")
+	}
+	public, ok := office.InspectAgent("main:claude-model-fallback", true)
+	if !ok {
+		t.Fatal("text-enabled inspection missing")
+	}
+	transcriptEntries, ok := public["transcript"].([]transcript.Entry)
+	if !ok || len(transcriptEntries) != 0 {
+		t.Fatalf("transcript = %#v, want tool calls excluded", public["transcript"])
+	}
+	office.settings.LogPrompts = "off"
+	off, _ := office.InspectAgent("main:claude-model-fallback", true)
+	if off["transcriptReason"] != "prompts off" {
+		t.Fatalf("prompts-off reason = %v", off["transcriptReason"])
+	}
+	office.settings.LogPrompts = "summary"
+	_, errMsg := office.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": "claude-hook-model-wins", "model": "hook-model", "transcriptPath": path,
+	})
+	if errMsg != "" {
+		t.Fatalf("IngestEvent with hook model: %s", errMsg)
+	}
+	var hookModel string
+	for _, session := range office.SessionsList(true) {
+		if session.ID == "claude-hook-model-wins" {
+			hookModel = session.Model
+		}
+	}
+	if hookModel != "hook-model" {
+		t.Fatalf("hook model = %q, want hook model to take precedence", hookModel)
+	}
+	_, errMsg = office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "transcript-no-path"})
+	if errMsg != "" {
+		t.Fatalf("IngestEvent without transcript path: %s", errMsg)
+	}
+	noPath, _ := office.InspectAgent("main:transcript-no-path", true)
+	if noPath["transcriptReason"] != "no transcript path yet" {
+		t.Fatalf("no-path reason = %v", noPath["transcriptReason"])
+	}
+	_, errMsg = office.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": "transcript-file-gone", "transcriptPath": filepath.Join(root, "gone.jsonl"),
+	})
+	if errMsg != "" {
+		t.Fatalf("IngestEvent with missing transcript file: %s", errMsg)
+	}
+	fileGone, _ := office.InspectAgent("main:transcript-file-gone", true)
+	if fileGone["transcriptReason"] != "transcript file not found" {
+		t.Fatalf("missing-file reason = %v", fileGone["transcriptReason"])
+	}
+}
+
+func TestTranscriptModelFallbackIsClaudeOnlyAndRateLimited(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "session.jsonl")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	office := NewOffice(120, nil, nil, nil)
+	office.ConfigureStorage(root, []string{root}, nil, nil)
+	for _, event := range []map[string]any{
+		{"type": "session_started", "sessionId": "codex-no-model", "client": "codex", "transcriptPath": path},
+		{"type": "agent_working", "sessionId": "codex-no-model"},
+		{"type": "agent_working", "sessionId": "codex-no-model"},
+	} {
+		if _, errMsg := office.IngestEvent(event); errMsg != "" {
+			t.Fatalf("IngestEvent(%v): %s", event, errMsg)
+		}
+	}
+	if s := office.sessions["codex-no-model"]; s.transcriptModelCheckedAt != 0 || s.Model != "" {
+		t.Fatalf("Codex transcript was checked: checkedAt=%d model=%q", s.transcriptModelCheckedAt, s.Model)
+	}
+
+	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "claude-rate-limit", "client": "claude", "transcriptPath": path}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	s := office.sessions["claude-rate-limit"]
+	if s.transcriptModelCheckedAt == 0 {
+		t.Fatal("Claude transcript check timestamp was not recorded")
+	}
+	modelRow := `{"type":"assistant","message":{"model":"claude-sonnet-4-5"}}` + "\n"
+	if err := os.WriteFile(path, []byte(modelRow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errMsg := office.IngestEvent(map[string]any{"type": "agent_working", "sessionId": "claude-rate-limit"}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	if s.Model != "" {
+		t.Fatalf("Claude transcript reread before cooldown: model=%q", s.Model)
+	}
+	s.transcriptModelCheckedAt = time.Now().Add(-31 * time.Second).UnixMilli()
+	if _, errMsg := office.IngestEvent(map[string]any{"type": "agent_working", "sessionId": "claude-rate-limit"}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	if s.Model != "claude-sonnet-4-5" {
+		t.Fatalf("Claude model after cooldown = %q", s.Model)
+	}
+}
+
+func TestInspectWorkerPrivacyCountsParentAndReportedTranscript(t *testing.T) {
+	root := t.TempDir()
+	sessionPath := filepath.Join(root, "session.jsonl")
+	workerPath := filepath.Join(root, "subagents", "worker-transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(workerPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcriptText := `{"type":"assistant","timestamp":"2026-06-01T12:00:00Z","message":{"id":"worker-reply","content":[{"type":"text","text":"Worker finished the fixture"}]}}` + "\n"
+	if err := os.WriteFile(workerPath, []byte(transcriptText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	office := NewOffice(120, nil, nil, nil)
+	office.ConfigureStorage(root, []string{root}, nil, nil)
+	for _, event := range []map[string]any{
+		{"type": "session_started", "sessionId": "worker-session", "client": "claude", "transcriptPath": sessionPath},
+		{"type": "agent_spawned", "sessionId": "worker-session", "agent": map[string]any{"id": "worker-parent", "name": "Parent", "role": "coordinator"}},
+		{"type": "agent_linked", "sessionId": "worker-session", "agentId": "worker-parent", "subagentId": "parent-sub"},
+		{"type": "agent_spawned", "sessionId": "worker-session", "agent": map[string]any{"id": "worker-child", "name": "Child", "role": "coder", "task": "Inspect fixture", "parentSubagentId": "parent-sub"}},
+		{"type": "agent_working", "sessionId": "worker-session", "agentId": "worker-child", "tool": "Bash", "status": "running: echo fixture"},
+		{"type": "agent_working", "sessionId": "worker-session", "agentId": "worker-child", "tool": "Read", "status": "failed: /tmp/private.txt", "failed": true},
+		{"type": "agent_completed", "sessionId": "worker-session", "agentId": "worker-child", "result": "Private worker result", "agentTranscriptPath": workerPath},
+	} {
+		if _, errMsg := office.IngestEvent(event); errMsg != "" {
+			t.Fatalf("IngestEvent(%v): %s", event, errMsg)
+		}
+	}
+
+	private, ok := office.InspectAgent("worker-child", false)
+	if !ok {
+		t.Fatal("private worker inspection missing")
+	}
+	agent := private["agent"].(Agent)
+	if agent.Result != "" || agent.Status != "" || agent.LastStatus != "" || agent.Task != "Inspect fixture" {
+		t.Fatalf("private agent = %+v, want text fields cleared and task retained", agent)
+	}
+	activity := private["activity"].([]ActivityEntry)
+	for _, entry := range activity {
+		if (entry.Kind == "status" || entry.Kind == "completed") && entry.Text != "" {
+			t.Fatalf("private activity = %+v, want text cleared", entry)
+		}
+	}
+	if len(activity) != 3 || activity[0].Tool != "Bash" || !activity[1].Failed {
+		t.Fatalf("private activity = %+v, want tool metadata retained", activity)
+	}
+	counts := private["toolCounts"].(map[string]int)
+	if counts["Bash"] != 1 || counts["Read"] != 0 {
+		t.Fatalf("worker toolCounts = %v, want Bash: 1 and failed Read excluded", counts)
+	}
+	if private["parent"].(map[string]string)["id"] != "worker-parent" {
+		t.Fatalf("worker parent = %#v, want live parent", private["parent"])
+	}
+	if _, exposed := private["transcript"]; exposed || private["transcriptReason"] != "needs the office token" {
+		t.Fatalf("private transcript fields = %#v", private)
+	}
+
+	public, ok := office.InspectAgent("worker-child", true)
+	if !ok {
+		t.Fatal("public worker inspection missing")
+	}
+	publicAgent := public["agent"].(Agent)
+	if publicAgent.Result != "Private worker result" || publicAgent.TranscriptPath != workerPath {
+		t.Fatalf("public agent = %+v, want result and reported transcript path", publicAgent)
+	}
+	entries, ok := public["transcript"].([]transcript.Entry)
+	if !ok || len(entries) != 1 || entries[0].Text != "Worker finished the fixture" {
+		t.Fatalf("worker transcript = %#v", public["transcript"])
+	}
+}
+
+func TestInferredWorkerTranscriptPathValidatesIDs(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "session.jsonl")
+	want := filepath.Join(filepath.Dir(base), "session-id", "subagents", "agent-worker_id-1.jsonl")
+	if got := inferredAgentTranscriptPath(base, "session-id", "worker_id-1"); got != want {
+		t.Fatalf("inferred path = %q, want %q", got, want)
+	}
+	for _, id := range []string{"../escape", "worker/name", ""} {
+		if got := inferredAgentTranscriptPath(base, "session-id", id); got != "" {
+			t.Fatalf("inferred path for unsafe id %q = %q, want empty", id, got)
+		}
+	}
+	if got := inferredAgentTranscriptPath(base, "../session", "worker"); got != "" {
+		t.Fatalf("inferred path for unsafe session id = %q, want empty", got)
+	}
+
+	root := t.TempDir()
+	sessionPath := filepath.Join(root, "project", "session-id.jsonl")
+	inferredPath := inferredAgentTranscriptPath(sessionPath, "session-id", "worker_id-1")
+	if err := os.MkdirAll(filepath.Dir(inferredPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inferredPath, []byte(`{"type":"assistant","message":{"id":"worker","content":[{"type":"text","text":"Inferred worker transcript"}]}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	office := NewOffice(120, nil, nil, nil)
+	office.ConfigureStorage(root, []string{root}, nil, nil)
+	for _, event := range []map[string]any{
+		{"type": "session_started", "sessionId": "session-id", "client": "claude", "transcriptPath": sessionPath},
+		{"type": "agent_started", "sessionId": "session-id", "subagentId": "worker_id-1", "agentType": "coder"},
+	} {
+		if _, errMsg := office.IngestEvent(event); errMsg != "" {
+			t.Fatalf("IngestEvent(%v): %s", event, errMsg)
+		}
+	}
+	inspection, ok := office.InspectAgent("worker_id-1", true)
+	if !ok {
+		t.Fatal("inferred worker inspection missing")
+	}
+	entries, ok := inspection["transcript"].([]transcript.Entry)
+	if !ok || len(entries) != 1 || entries[0].Text != "Inferred worker transcript" {
+		t.Fatalf("inferred worker transcript = %#v", inspection["transcript"])
+	}
+}
+
+func TestSubagentLifecycleReusesSpawnedAgent(t *testing.T) {
+	tests := []struct {
+		name   string
+		events []map[string]any
+	}{
+		{
+			name: "background linked after start",
+			events: []map[string]any{
+				{"type": "session_started", "sessionId": "s"},
+				{"type": "agent_spawned", "sessionId": "s", "agent": map[string]any{"id": "agent-tool-1", "name": "Explore", "role": "Explore", "agentType": "Explore"}},
+				{"type": "agent_started", "sessionId": "s", "subagentId": "sub-1", "agentType": "Explore"},
+				{"type": "agent_linked", "sessionId": "s", "agentId": "agent-tool-1", "subagentId": "sub-1"},
+				{"type": "agent_working", "sessionId": "s", "agentId": "sub-1", "status": "reading"},
+				{"type": "agent_completed", "sessionId": "s", "agentId": "sub-1", "result": "done"},
+			},
+		},
+		{
+			name: "foreground post tool completion",
+			events: []map[string]any{
+				{"type": "session_started", "sessionId": "s"},
+				{"type": "agent_spawned", "sessionId": "s", "agent": map[string]any{"id": "agent-tool-2", "name": "Explore", "role": "Explore", "agentType": "Explore"}},
+				{"type": "agent_started", "sessionId": "s", "subagentId": "sub-2", "agentType": "Explore"},
+				{"type": "agent_working", "sessionId": "s", "agentId": "sub-2", "status": "reading"},
+				{"type": "agent_completed", "sessionId": "s", "agentId": "sub-2", "result": "done"},
+				{"type": "agent_completed", "sessionId": "s", "agentId": "agent-tool-2", "result": "done"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := NewOffice(120, nil, nil, nil)
+			for _, ev := range tt.events {
+				if _, msg := o.IngestEvent(ev); msg != "" {
+					t.Fatalf("IngestEvent(%v): %s", ev, msg)
+				}
+			}
+			if len(o.LiveAgents()) != 0 {
+				t.Fatalf("live agents after completion: %+v", o.LiveAgents())
+			}
+			if len(o.agents) != 1 {
+				t.Fatalf("agents = %d, want one", len(o.agents))
+			}
+			for id, ag := range o.agents {
+				if ag.State != "completed" || ag.SubagentID == "" || o.subagentMap[ag.SubagentID] != id {
+					t.Fatalf("agent/map mismatch: agent=%+v map=%v", ag, o.subagentMap)
+				}
+			}
+		})
+	}
+}
+
+func TestSubagentStartWithoutSpawnedCreatesAgent(t *testing.T) {
+	o := NewOffice(120, nil, nil, nil)
+	if _, msg := o.IngestEvent(map[string]any{"type": "agent_started", "sessionId": "s", "subagentId": "orphan-1", "agentType": "coder"}); msg != "" {
+		t.Fatalf("agent_started: %s", msg)
+	}
+	if len(o.agents) != 1 || o.agents["orphan-1"] == nil {
+		t.Fatalf("expected fallback agent, got %+v", o.agents)
+	}
+}
+
+func TestMainActivityTracksToolNamesCountsAndFailures(t *testing.T) {
+	office := NewOffice(120, nil, nil, nil)
+	for _, event := range []map[string]any{
+		{"type": "session_started", "sessionId": "tools-s1"},
+		{"type": "agent_spawned", "sessionId": "tools-s1", "agent": map[string]any{
+			"id": "worker-tools-1", "name": "Worker", "role": "coder",
+		}},
+		{"type": "agent_working", "sessionId": "tools-s1", "tool": "Bash", "status": "Bash: echo hello"},
+		{"type": "agent_working", "sessionId": "tools-s1", "tool": "Bash", "status": "Bash: printf ready"},
+		{"type": "agent_working", "sessionId": "tools-s1", "tool": "Edit", "status": "Edit: /tmp/fake.txt"},
+		{"type": "agent_working", "sessionId": "tools-s1", "tool": "Edit", "status": "Edit failed: /tmp/fake.txt", "failed": true},
+		{"type": "agent_working", "sessionId": "tools-s1", "status": "idle status without tool"},
+		{"type": "agent_working", "sessionId": "tools-s1", "agentId": "worker-tools-1", "tool": "Read", "status": "Read: /tmp/demo", "failed": true},
+	} {
+		if _, errMsg := office.IngestEvent(event); errMsg != "" {
+			t.Fatalf("IngestEvent(%v): %s", event, errMsg)
+		}
+	}
+
+	mainRaw, ok := office.InspectAgent("main:tools-s1", true)
+	if !ok {
+		t.Fatal("main inspection missing")
+	}
+	counts, ok := mainRaw["toolCounts"].(map[string]int)
+	if !ok {
+		t.Fatalf("toolCounts has type %T, want map[string]int", mainRaw["toolCounts"])
+	}
+	if counts["Bash"] != 2 || counts["Edit"] != 1 || len(counts) != 2 {
+		t.Fatalf("toolCounts = %v, want Bash: 2 and Edit: 1 (failed duplicate and tool-less status must not count)", counts)
+	}
+	mainActivity, ok := mainRaw["activity"].([]ActivityEntry)
+	if !ok {
+		t.Fatalf("activity has type %T, want []ActivityEntry", mainRaw["activity"])
+	}
+	var mainTools int
+	for _, entry := range mainActivity {
+		if entry.Kind == "status" && entry.Tool == "Bash" {
+			mainTools++
+		}
+	}
+	if mainTools != 2 {
+		t.Fatalf("main status entries with tool Bash = %d, want 2", mainTools)
+	}
+	privateRaw, ok := office.InspectAgent("main:tools-s1", false)
+	if !ok {
+		t.Fatal("main inspection without text missing")
+	}
+	privateActivity := privateRaw["activity"].([]ActivityEntry)
+	for _, entry := range privateActivity {
+		if entry.Kind == "status" && entry.Tool != "" && entry.Text != "" {
+			t.Fatalf("private status = %+v, want empty text and retained tool", entry)
+		}
+	}
+	privateMain := privateRaw["main"].(SessionMain)
+	if privateMain.LastStatus != "" {
+		t.Fatalf("private main lastStatus = %q, want empty", privateMain.LastStatus)
+	}
+	publicActivity := mainRaw["activity"].([]ActivityEntry)
+	for _, entry := range publicActivity {
+		if entry.Kind == "status" && entry.Text == "" {
+			t.Fatalf("text-enabled status lost its text: %+v", entry)
+		}
+	}
+
+	workerRaw, ok := office.InspectAgent("worker-tools-1", true)
+	if !ok {
+		t.Fatal("worker inspection missing")
+	}
+	workerActivity, ok := workerRaw["activity"].([]ActivityEntry)
+	if !ok || len(workerActivity) != 1 {
+		t.Fatalf("worker activity = %#v, want one tool status", workerRaw["activity"])
+	}
+	if workerActivity[0].Tool != "Read" || !workerActivity[0].Failed {
+		t.Fatalf("worker activity = %+v, want Read failure", workerActivity[0])
+	}
+	if workerRaw["toolCounts"].(map[string]int)["Read"] != 0 {
+		t.Fatalf("worker toolCounts = %#v, want failed Read excluded", workerRaw["toolCounts"])
+	}
+}
+
+func TestOfficeReducerRecapSignalsAndStatus(t *testing.T) {
+	home := t.TempDir()
+	db, err := chat.OpenDB(home)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer db.Close()
+
+	recap, err := NewRecap(db.Raw())
+	if err != nil {
+		t.Fatalf("NewRecap: %v", err)
+	}
+
+	var broadcasts []any
+	office := NewOffice(120, nil, recap, func(ev any) {
+		broadcasts = append(broadcasts, ev)
+	})
+	office.Health = NewHealth("1.3.0-go", true, func() (int, int, int) {
+		a, s := office.Counts()
+		return a, 0, s
+	}, nil)
+
+	// 1. SessionStart
+	resp, errMsg := office.IngestEvent(map[string]any{
+		"type":      "session_started",
+		"sessionId": "sess-1",
+		"cwd":       "/tmp/my-app",
+		"source":    "startup",
+	})
+	if errMsg != "" || resp["ok"] != true {
+		t.Fatalf("session_started failed: %v %s", resp, errMsg)
+	}
+
+	// 2. SubagentStart + agent_working + agent_completed
+	_, errMsg = office.IngestEvent(map[string]any{
+		"type":       "agent_started",
+		"sessionId":  "sess-1",
+		"subagentId": "sub-1",
+		"agentType":  "code-reviewer",
+	})
+	if errMsg != "" {
+		t.Fatalf("agent_started failed: %s", errMsg)
+	}
+	if len(office.LiveAgents()) != 1 {
+		t.Fatalf("expected 1 live agent, got %d", len(office.LiveAgents()))
+	}
+
+	_, errMsg = office.IngestEvent(map[string]any{
+		"type":      "agent_working",
+		"sessionId": "sess-1",
+		"agentId":   "sub-1",
+		"status":    "Running tests",
+		"signals": []any{
+			map[string]any{"kind": "test_failed", "target": "unit", "command": "go test ./...", "exitCode": 1},
+		},
+	})
+	if errMsg != "" {
+		t.Fatalf("agent_working failed: %s", errMsg)
+	}
+
+	_, errMsg = office.IngestEvent(map[string]any{
+		"type":      "agent_completed",
+		"sessionId": "sess-1",
+		"agentId":   "sub-1",
+		"result":    "done",
+	})
+	if errMsg != "" {
+		t.Fatalf("agent_completed failed: %s", errMsg)
+	}
+	if len(office.LiveAgents()) != 0 {
+		t.Fatalf("expected 0 live agents after completion")
+	}
+
+	// 3. Status ingestion + payroll recap
+	if msg := ValidateStatus(map[string]any{"type": "session_status", "sessionId": "sess-1", "cost": 0.42}); msg != "" {
+		t.Fatalf("ValidateStatus: %s", msg)
+	}
+	office.Status.Ingest(map[string]any{
+		"type":      "session_status",
+		"sessionId": "sess-1",
+		"cost":      0.42,
+		"context":   map[string]any{"used": 1000.0, "size": 200000.0, "input": 800.0, "output": 200.0},
+	})
+
+	today := recap.Today()
+	if today.Sessions != 1 || today.AgentsSpawned != 1 || today.AgentsCompleted != 1 || today.TestsFailed != 1 || today.CostUSD != 0.42 {
+		t.Fatalf("unexpected recap stats: %+v", today)
+	}
+
+	// 4. Signal ring redaction
+	publicSigs := office.Signals.List(0, "", false)
+	if len(publicSigs) != 1 || publicSigs[0].Command != "" {
+		t.Fatalf("expected command stripped for non-token signal read, got %+v", publicSigs)
+	}
+	fullSigs := office.Signals.List(0, "", true)
+	if len(fullSigs) != 1 || fullSigs[0].Command != "go test ./..." {
+		t.Fatalf("expected command preserved for token signal read, got %+v", fullSigs)
+	}
+
+	// 5. agy -c resume after exited
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_ended",
+		"sessionId": "antigravity:conv-1",
+		"reason":    "exited",
+	})
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_started",
+		"sessionId": "antigravity:conv-1",
+		"source":    "startup",
+	})
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_ended",
+		"sessionId": "antigravity:conv-1",
+		"reason":    "exited",
+	})
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_prompt",
+		"sessionId": "antigravity:conv-1",
+		"text":      "continue",
+	})
+	found := false
+	for _, s := range office.SessionsList(true) {
+		if s.ID == "antigravity:conv-1" && s.State == "active" && s.Source == "resume" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected agy -c session to revive with source=resume")
+	}
+
+	// 6. Stale sweep
+	office.staleAfter = 1 * time.Millisecond
+	time.Sleep(5 * time.Millisecond)
+	office.SweepStale()
+	if _, sessCount := office.Counts(); sessCount != 0 {
+		t.Fatalf("expected 0 active sessions after stale sweep, got %d", sessCount)
+	}
+	if len(broadcasts) == 0 {
+		t.Fatalf("expected broadcasts to be emitted")
+	}
+}
+
+func TestPermissionReleaseFiltering(t *testing.T) {
+	office := NewOffice(120, nil, nil, nil)
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_started",
+		"sessionId": "s-perm",
+		"source":    "startup",
+	})
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_needs_you",
+		"sessionId": "s-perm",
+		"kind":      "permission",
+		"toolName":  "Bash",
+	})
+	permID, _, ok := office.OpenPermissionWait(map[string]any{
+		"type":       "session_needs_you",
+		"sessionId":  "s-perm",
+		"kind":       "permission",
+		"answerable": true,
+		"toolName":   "Bash",
+		"callKey":    "ck-bash",
+		"nonce":      "0123456789abcdef0123456789abcdef",
+	}, 0)
+	if !ok || permID == "" {
+		t.Fatalf("expected OpenPermissionWait to succeed")
+	}
+
+	// session_tool_done for Read must NOT resolve Bash permission.
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_tool_done",
+		"sessionId": "s-perm",
+		"toolName":  "Read",
+		"callKey":   "ck-read",
+	})
+	rec, exists := office.Perms.Get(permID)
+	if !exists || rec.Status != "pending" {
+		t.Fatalf("expected Bash permission to remain pending after Read, got %+v", rec)
+	}
+
+	// session_tool_done for Bash with matching callKey MUST resolve it.
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_tool_done",
+		"sessionId": "s-perm",
+		"toolName":  "Bash",
+		"callKey":   "ck-bash",
+	})
+	rec, exists = office.Perms.Get(permID)
+	if !exists || rec.Status != "resolved_elsewhere" {
+		t.Fatalf("expected Bash permission to be resolved_elsewhere, got %+v", rec)
+	}
+}
+
+func TestHandleAgyLogEntrySurfacingAndResolved(t *testing.T) {
+	office := NewOffice(120, nil, nil, nil)
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "session_started",
+		"sessionId": "antigravity:c-log",
+		"client":    "antigravity",
+		"source":    "startup",
+	})
+	_, _ = office.IngestEvent(map[string]any{
+		"type":      "agent_working",
+		"sessionId": "antigravity:c-log",
+		"client":    "antigravity",
+		"status":    "running: ls",
+		"tool":      "run_command",
+		"step":      42,
+		"summary":   "ls -la",
+	})
+
+	// Surfacing raises non-answerable permission hand (no Perms record).
+	office.HandleAgyLogEntry(agy.LogEntry{Kind: "surfacing", Step: 42})
+	if len(office.Perms.Pending()) != 0 {
+		t.Fatalf("surfacing must not create an answerable permission")
+	}
+	sess := office.SessionsList(true)[0]
+	if sess.Main.State != "needs-you" || sess.Main.NeedsYou == nil || sess.Main.NeedsYou.Kind != "permission" {
+		t.Fatalf("expected non-answerable permission hand, got %+v", sess.Main)
+	}
+
+	// Resolved lowers permission hand and deletes open step.
+	office.HandleAgyLogEntry(agy.LogEntry{Kind: "resolved", ConversationID: "c-log", Step: 42})
+	sess = office.SessionsList(true)[0]
+	if sess.Main.State != "working" || sess.Main.NeedsYou != nil {
+		t.Fatalf("expected working state after resolved, got %+v", sess.Main)
+	}
+}

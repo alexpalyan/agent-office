@@ -1,0 +1,129 @@
+package transcript
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestReadTailSecurityAndFolding(t *testing.T) {
+	root := t.TempDir()
+	projDir := filepath.Join(root, "proj")
+	if err := os.MkdirAll(projDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	jsonlPath := filepath.Join(projDir, "sess.jsonl")
+	content := "" +
+		`{"type":"user","message":{"content":[{"type":"text","text":"hi"}]}}` + "\n" +
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Checking"}]}}` + "\n" +
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Bash"}]}}` + "\n"
+	if err := os.WriteFile(jsonlPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := ReadTail(jsonlPath, []string{root}, 8)
+	if len(entries) != 1 || entries[0].Text != "Checking" || entries[0].Kind != "said" {
+		t.Fatalf("unexpected transcript entries: %+v", entries)
+	}
+
+	// File outside allowedRoots must be refused.
+	outside := filepath.Join(t.TempDir(), "secret.jsonl")
+	if err := os.WriteFile(outside, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadTail(outside, []string{root}, 8); got != nil {
+		t.Fatalf("expected outside file to be refused, got %+v", got)
+	}
+}
+
+func TestLastAssistantModelUsesAllowedClaudeTranscript(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "session.jsonl")
+	data := "" +
+		`{"type":"assistant","message":{"model":"claude-sonnet-4-5","content":[]}}` + "\n" +
+		`{"type":"user","message":{"model":"ignored"}}` + "\n" +
+		`{"type":"assistant","message":{"model":"claude-opus-4-5","content":[]}}` + "\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastAssistantModel(path, []string{root}); got != "claude-opus-4-5" {
+		t.Fatalf("LastAssistantModel() = %q, want last assistant model", got)
+	}
+	if got := LastAssistantModel(path, []string{t.TempDir()}); got != "" {
+		t.Fatalf("LastAssistantModel() outside allowed root = %q, want empty", got)
+	}
+	synthetic := filepath.Join(root, "synthetic.jsonl")
+	if err := os.WriteFile(synthetic, []byte(`{"type":"assistant","message":{"model":"<synthetic>"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastAssistantModel(synthetic, []string{root}); got != "" {
+		t.Fatalf("LastAssistantModel() = %q, want synthetic model ignored", got)
+	}
+}
+
+func TestReadTailForSupportsClaudeCodexAndAgy(t *testing.T) {
+	root := t.TempDir()
+	tests := []struct {
+		name, client, content string
+		want                  []Entry
+	}{
+		{
+			name: "Claude folds blocks and summarizes tool input", client: "claude",
+			content: "" +
+				`{"type":"assistant","timestamp":"2026-06-01T12:00:00Z","message":{"id":"m1","content":[{"type":"text","text":"Checking files"}]}}` + "\n" +
+				`{"type":"assistant","timestamp":"2026-06-01T12:00:00Z","message":{"id":"m1","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls /tmp"}}]}}` + "\n",
+			want: []Entry{{ID: "m1", At: int64Ptr(1780315200000), Kind: "said", Text: "Checking files"}},
+		},
+		{
+			name: "Codex function call", client: "codex",
+			content: `{"timestamp":"2026-06-01T12:00:01Z","type":"response_item","payload":{"type":"function_call","name":"Bash","arguments":"{\"command\":\"printf hello\"}"}}` + "\n",
+			want:    []Entry{},
+		},
+		{
+			name: "agy thought and tool call", client: "antigravity",
+			content: `{"type":"PLANNER_RESPONSE","created_at":"2026-06-01T12:00:02Z","thinking":"Inspect the fixture","tool_calls":[{"name":"Read","args":{"file_path":"/tmp/fake.go"}}],"content":"Reading fixture"}` + "\n",
+			want: []Entry{
+				{At: int64Ptr(1780315202000), Kind: "thought", Text: "Inspect the fixture"},
+				{At: int64Ptr(1780315202000), Kind: "said", Text: "Reading fixture"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(root, strings.ReplaceAll(tt.client, "/", "_")+".jsonl")
+			if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got := ReadTailFor(path, []string{root}, tt.client, 8)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("ReadTailFor() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReadTailForFiltersToolsBeforeEntryLimit(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "session.jsonl")
+	var lines []string
+	for i := 0; i < 10; i++ {
+		lines = append(lines, `{"type":"assistant","message":{"id":"tool-`+strconv.Itoa(i)+`","content":[{"type":"tool_use","name":"Bash","input":{"command":"echo tool"}}]}}`)
+	}
+	lines = append(lines,
+		`{"type":"assistant","message":{"id":"reply-1","content":[{"type":"text","text":"First reply"}]}}`,
+		`{"type":"assistant","message":{"id":"reply-2","content":[{"type":"text","text":"Second reply"}]}}`,
+	)
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadTailFor(path, []string{root}, "claude", DefaultMaxEntries)
+	if len(got) != 2 || got[0].Text != "First reply" || got[1].Text != "Second reply" {
+		t.Fatalf("ReadTailFor() = %#v, want both replies after filtering tools", got)
+	}
+}
+
+func int64Ptr(value int64) *int64 { return &value }

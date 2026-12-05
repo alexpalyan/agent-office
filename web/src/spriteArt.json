@@ -1,0 +1,66 @@
+{
+  "walk": {
+    "Claude-1": {
+      "front-left": {
+        "from": "front-right",
+        "mirror": true
+      }
+    },
+    "dev-2": {
+      "front-left": {
+        "from": "front-right",
+        "mirror": true
+      }
+    },
+    "employee-3": {
+      "front-left": {
+        "from": "front-right",
+        "mirror": true
+      }
+    },
+    "agy-hydrogen-1": {
+      "front-right": {
+        "from": "front-left",
+        "mirror": true
+      }
+    },
+    "agy-carbon-1": {
+      "rear-left": {
+        "from": "rear-left",
+        "mirror": true
+      },
+      "rear-right": {
+        "from": "rear-left",
+        "mirror": false
+      }
+    },
+    "employee-1": {
+      "rear-left": {
+        "from": "rear-left",
+        "mirror": true
+      },
+      "rear-right": {
+        "from": "rear-left",
+        "mirror": false
+      }
+    },
+    "explore-1": {
+      "rear-left": {
+        "from": "rear-left",
+        "mirror": true
+      },
+      "rear-right": {
+        "from": "rear-left",
+        "mirror": false
+      }
+    }
+  },
+  "stand": {
+    "agy-hydrogen-1": {
+      "front-right": {
+        "from": "front-left",
+        "mirror": true
+      }
+    }
+  }
+}

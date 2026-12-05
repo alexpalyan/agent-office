@@ -1,0 +1,228 @@
+package hook
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/chat"
+	"github.com/alexpalyan/agent-office/internal/tools"
+)
+
+const (
+	agyAsk   = `{"decision": "ask"}`
+	agyAllow = `{"decision": "allow"}`
+	agyDeny  = `{"decision": "deny"}`
+)
+
+// RunRelay forwards a hook payload for codex, antigravity, or gemini to POST /hook/<tool>.
+// Always leaves the tool unblocked on errors and never panics.
+func RunRelay(c *Client, tool, event string, stdin io.Reader, stdout io.Writer) {
+	defer func() { _ = recover() }()
+	if c == nil {
+		return
+	}
+	switch tool {
+	case "codex", "antigravity", "gemini":
+	default:
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(stdin, MaxStdinBytes))
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var payload map[string]any
+	if json.Unmarshal(raw, &payload) != nil || payload == nil {
+		return
+	}
+	safeEv := safeEventName(event)
+	name := safeEv
+	if name == "" {
+		name = safeEventName(tools.Short(payload["hook_event_name"], 60))
+	}
+
+	reply := relayStaticReply(tool, name)
+	if reply == agyAsk && agySkipsPermissions(os.Getppid(), psLookup) {
+		reply = agyAllow
+	} else if reply == agyAsk && safeEv != "" {
+		toolCall, _ := payload["toolCall"].(map[string]any)
+		tName := tools.Short(toolCall["name"], 80)
+		if c.Token != "" && agyOfficeMayAnswer(c.HomeDir, tName) {
+			if nonce, err := auth.RandomHex(16); err == nil {
+				path := "/hook/" + tool + "?event=" + safeEv + "&nonce=" + nonce
+				if status, data, err := c.DoSigned(http.MethodPost, path, raw, DefaultTimeout); err == nil && status == http.StatusOK {
+					var openResp struct {
+						PermissionID string `json:"permissionId"`
+					}
+					if json.Unmarshal(data, &openResp) == nil && openResp.PermissionID != "" {
+						if dec, ok := c.PollPermission(openResp.PermissionID, nonce, 570*time.Second); ok {
+							if dec == "deny" {
+								_, _ = fmt.Fprint(stdout, agyDeny)
+							} else {
+								_, _ = fmt.Fprint(stdout, agyAllow)
+							}
+							return
+						}
+					}
+				}
+			}
+			_, _ = fmt.Fprint(stdout, agyAsk)
+			return
+		}
+	}
+
+	if reply != "" {
+		_, _ = fmt.Fprint(stdout, reply)
+	}
+	if os.Getenv("AGENT_OFFICE_RUN") == "1" || c.Token == "" {
+		return
+	}
+	if tool == "codex" && name == "Stop" {
+		if rawSid := tools.Short(payload["session_id"], 200); rawSid != "" && (c.IsClient || hasPromptMarker(c.HomeDir, "codex:"+rawSid)) {
+			if claimNonce, err := auth.RandomHex(16); err == nil {
+				path := "/hook/codex?event=Stop&nonce=" + claimNonce + "&claim=1"
+				if status, respBytes, err := c.DoSigned(http.MethodPost, path, raw, c.requestTimeout()); err == nil && status == http.StatusOK {
+					writeStopPromptDecision(stdout, c.Token, claimNonce, respBytes)
+				}
+				return
+			}
+		}
+	}
+	path := "/hook/" + tool
+	if safeEv != "" {
+		path += "?event=" + safeEv
+	}
+	_, _, _ = c.DoSigned(http.MethodPost, path, raw, DefaultTimeout)
+}
+
+func hasPromptMarker(homeDir, sessionID string) bool {
+	if homeDir == "" {
+		return false
+	}
+	marker, ok := chat.MarkerPath(filepath.Join(homeDir, chat.MarkerDirName), sessionID)
+	if !ok {
+		return false
+	}
+	_, err := os.Stat(marker)
+	return err == nil
+}
+
+func writeStopPromptDecision(stdout io.Writer, token, claimNonce string, respBytes []byte) {
+	if token == "" || claimNonce == "" || len(respBytes) == 0 {
+		return
+	}
+	var reply struct {
+		Prompt *struct {
+			ID    string `json:"id"`
+			Text  string `json:"text"`
+			Proof string `json:"proof"`
+		} `json:"prompt"`
+	}
+	if json.Unmarshal(respBytes, &reply) != nil || reply.Prompt == nil {
+		return
+	}
+	text := tools.Short(reply.Prompt.Text, chat.MaxPromptLen)
+	if text == "" || !VerifyPromptProof(token, claimNonce, reply.Prompt.ID, text, reply.Prompt.Proof) {
+		return
+	}
+	reason := "The user queued this prompt for this session in the Claude Office chat while you were working. Treat it as their next message:\n\n" + text
+	out, err := json.Marshal(map[string]any{
+		"decision": "block",
+		"reason":   reason,
+	})
+	if err == nil {
+		_, _ = fmt.Fprintln(stdout, string(out))
+	}
+}
+
+func relayStaticReply(tool, event string) string {
+	switch tool {
+	case "gemini":
+		return "{}"
+	case "antigravity":
+		switch event {
+		case "PreToolUse":
+			return agyAsk
+		case "PostToolUse", "Stop":
+			return "{}"
+		}
+	}
+	return ""
+}
+
+func agyOfficeMayAnswer(homeDir, toolName string) bool {
+	if os.Getenv("AGENT_OFFICE_RUN") == "1" {
+		return false
+	}
+	// Shared tool lists from internal/tools (no copies).
+	if tools.AgyPassThroughTools[toolName] || tools.AgyFileWriteTools[toolName] || tools.AgyQuestionTools[toolName] {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(homeDir, "answer-permissions")); err != nil {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(homeDir, "answer-agy-permissions")); err != nil {
+		return false
+	}
+	return true
+}
+
+func agySkipsPermissions(pid int, ps func(int) string) bool {
+	for i := 0; i < 8 && pid > 1; i++ {
+		out := strings.TrimSpace(ps(pid))
+		if out == "" {
+			return false
+		}
+		fields := strings.Fields(out)
+		if len(fields) < 2 {
+			return false
+		}
+		ppid, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return false
+		}
+		if filepath.Base(fields[1]) == "agy" {
+			for _, arg := range fields[2:] {
+				if arg == "--dangerously-skip-permissions" {
+					return true
+				}
+			}
+			return false
+		}
+		pid = ppid
+	}
+	return false
+}
+
+func psLookup(pid int) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/bin/ps", "-o", "ppid=", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+func safeEventName(name string) string {
+	if name == "" || len(name) > 60 {
+		return ""
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlnum && c != '.' && c != '_' {
+			return ""
+		}
+	}
+	return name
+}

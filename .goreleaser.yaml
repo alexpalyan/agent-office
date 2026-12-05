@@ -1,0 +1,42 @@
+version: 2
+
+project_name: agent-office
+
+before:
+  hooks:
+    - sh -c 'cd web && npm ci && npm run build'
+
+builds:
+  - id: agent-office
+    main: ./cmd/agent-office
+    binary: agent-office
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - arm64
+      - amd64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/alexpalyan/agent-office/internal/config.Version={{.Version}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE.md
+      - THIRD_PARTY_NOTICES.md
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+release:
+  disable: true

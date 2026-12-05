@@ -1,0 +1,470 @@
+package transcript
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	TailBytes         = 256 * 1024
+	CodexTailBytes    = 512 * 1024
+	DefaultMaxEntries = 8
+	DefaultMaxChars   = 200
+	InputMaxChars     = 120
+)
+
+// Source abstracts reading assistant transcript entries (local files or client satellite).
+type Source interface {
+	ReadTail(path string, allowedRoots []string, maxEntries int) []Entry
+}
+
+// ClientSource reads a transcript using the source CLI's JSONL format.
+type ClientSource interface {
+	ReadTailFor(path string, allowedRoots []string, client string, maxEntries int) []Entry
+}
+
+// LocalSource reads transcript JSONL files from the local filesystem.
+type LocalSource struct{}
+
+func (LocalSource) ReadTail(path string, allowedRoots []string, maxEntries int) []Entry {
+	return ReadTail(path, allowedRoots, maxEntries)
+}
+
+func (LocalSource) ReadTailFor(path string, allowedRoots []string, client string, maxEntries int) []Entry {
+	return ReadTailFor(path, allowedRoots, client, maxEntries)
+}
+
+// Entry is a line in the main agent's transcript section.
+type Entry struct {
+	ID    string   `json:"id,omitempty"`
+	At    *int64   `json:"at"`
+	Kind  string   `json:"kind,omitempty"`
+	Text  string   `json:"text,omitempty"`
+	Tool  string   `json:"tool,omitempty"`
+	Tools []string `json:"tools,omitempty"`
+	Input string   `json:"input,omitempty"`
+}
+
+// ReadTail reads Claude-formatted assistant entries for callers that do not
+// identify the source CLI.
+func ReadTail(path string, allowedRoots []string, maxEntries int) []Entry {
+	return ReadTailFor(path, allowedRoots, "claude", maxEntries)
+}
+
+// ReadTailFor parses a bounded transcript tail in the selected CLI's format.
+// The transcript must resolve to a regular file under one of allowedRoots.
+func ReadTailFor(path string, allowedRoots []string, client string, maxEntries int) []Entry {
+	if maxEntries <= 0 {
+		maxEntries = DefaultMaxEntries
+	}
+	limit := TailBytes
+	if client == "codex" {
+		limit = CodexTailBytes
+	}
+	raw, ok := readAllowedTail(path, allowedRoots, limit)
+	if !ok {
+		return nil
+	}
+	var entries []Entry
+	switch client {
+	case "codex":
+		entries = scanCodex(string(raw))
+	case "antigravity":
+		entries = scanAgy(string(raw))
+	default:
+		entries = scanClaude(string(raw))
+	}
+	// Keep assistant-authored content only. Some CLIs attach text to a tool
+	// call message; retain that text as a normal spoken line.
+	content := entries[:0]
+	for _, entry := range entries {
+		if entry.Kind == "tool" {
+			if strings.TrimSpace(entry.Text) != "" {
+				entry.Kind = "said"
+				entry.Tool, entry.Input, entry.Tools = "", "", nil
+				content = append(content, entry)
+			}
+			continue
+		}
+		if entry.Kind == "said" || entry.Kind == "thought" {
+			content = append(content, entry)
+		}
+	}
+	entries = content
+	if len(entries) > maxEntries {
+		entries = entries[len(entries)-maxEntries:]
+	}
+	return entries
+}
+
+// Exists reports whether a transcript is a readable regular file under an allowed root.
+func Exists(path string, allowedRoots []string) bool {
+	if path == "" || !strings.HasSuffix(path, ".jsonl") || !isUnderAnyRoot(path, allowedRoots) {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
+// LastAssistantModel returns the model on the last Claude assistant message
+// in the allowed transcript tail. It never reads outside allowedRoots.
+func LastAssistantModel(transcriptPath string, allowedRoots []string) string {
+	raw, ok := readAllowedTail(transcriptPath, allowedRoots, TailBytes)
+	if !ok {
+		return ""
+	}
+	model := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		var row struct {
+			Type    string `json:"type"`
+			Message struct {
+				Model string `json:"model"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &row) == nil && row.Type == "assistant" && row.Message.Model != "" && row.Message.Model != "<synthetic>" {
+			model = clampLine(row.Message.Model, 80)
+		}
+	}
+	return model
+}
+
+func readAllowedTail(path string, roots []string, maxBytes int) ([]byte, bool) {
+	if path == "" || !strings.HasSuffix(path, ".jsonl") || !isUnderAnyRoot(path, roots) {
+		return nil, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, false
+	}
+	offset := int64(0)
+	if st.Size() > int64(maxBytes) {
+		offset = st.Size() - int64(maxBytes)
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1024))
+	if err != nil {
+		return nil, false
+	}
+	if offset > 0 {
+		if i := strings.IndexByte(string(raw), '\n'); i >= 0 {
+			raw = raw[i+1:]
+		} else {
+			raw = nil
+		}
+	}
+	return raw, true
+}
+
+func scanClaude(raw string) []Entry {
+	type block struct {
+		Type  string          `json:"type"`
+		Text  string          `json:"text"`
+		Name  string          `json:"name"`
+		Input json.RawMessage `json:"input"`
+	}
+	type row struct {
+		Type      string `json:"type"`
+		Timestamp any    `json:"timestamp"`
+		UUID      string `json:"uuid"`
+		Message   struct {
+			ID      string  `json:"id"`
+			Content []block `json:"content"`
+		} `json:"message"`
+	}
+	var order []string
+	byID := map[string]*Entry{}
+	for i, line := range strings.Split(raw, "\n") {
+		var rec row
+		if json.Unmarshal([]byte(line), &rec) != nil || rec.Type != "assistant" || rec.Message.ID == "" && len(rec.Message.Content) == 0 {
+			continue
+		}
+		id := rec.Message.ID
+		if id == "" {
+			id = rec.UUID
+		}
+		if id == "" {
+			id = "line-" + itoa(i)
+		}
+		entry := byID[id]
+		if entry == nil {
+			entry = &Entry{ID: rec.Message.ID, At: parseTime(rec.Timestamp)}
+			byID[id] = entry
+			order = append(order, id)
+		}
+		for _, b := range rec.Message.Content {
+			switch b.Type {
+			case "text":
+				appendText(entry, b.Text)
+			case "tool_use":
+				if b.Name != "" {
+					entry.Tools = append(entry.Tools, b.Name)
+					if entry.Tool == "" {
+						entry.Tool = b.Name
+						entry.Input = clampLine(summariseInput(b.Name, decodeJSON(b.Input)), InputMaxChars)
+					}
+					entry.Kind = "tool"
+				}
+			}
+		}
+	}
+	var entries []Entry
+	for _, id := range order {
+		e := *byID[id]
+		if len(e.Tools) > 0 {
+			e.Text = clampLine(e.Text, DefaultMaxChars)
+			entries = append(entries, e)
+		} else if e.Text != "" {
+			e.Kind = "said"
+			e.Text = clampLine(e.Text, DefaultMaxChars)
+			entries = append(entries, e)
+		}
+	}
+	return entries
+}
+
+func scanCodex(raw string) []Entry {
+	var entries []Entry
+	for _, line := range strings.Split(raw, "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		payload, _ := rec["payload"].(map[string]any)
+		if payload == nil || rec["type"] != "response_item" {
+			continue
+		}
+		at := parseTime(rec["timestamp"])
+		switch payload["type"] {
+		case "message":
+			if payload["role"] != "assistant" {
+				continue
+			}
+			content, _ := payload["content"].([]any)
+			var texts []string
+			for _, rawBlock := range content {
+				b, _ := rawBlock.(map[string]any)
+				if b["type"] == "output_text" {
+					if s, _ := b["text"].(string); strings.TrimSpace(s) != "" {
+						texts = append(texts, s)
+					}
+				}
+			}
+			if len(texts) > 0 {
+				entries = append(entries, Entry{At: at, Kind: "said", Text: clampLine(strings.Join(texts, " "), DefaultMaxChars)})
+			}
+		case "function_call", "custom_tool_call":
+			name, _ := payload["name"].(string)
+			if name == "" {
+				continue
+			}
+			arg := payload["arguments"]
+			if payload["type"] == "custom_tool_call" {
+				arg = payload["input"]
+			}
+			input := ""
+			if s, ok := arg.(string); ok {
+				var decoded any
+				if json.Unmarshal([]byte(s), &decoded) == nil {
+					input = summariseInput(name, decoded)
+				} else {
+					input = s
+				}
+			} else {
+				input = summariseInput(name, arg)
+			}
+			entries = append(entries, Entry{At: at, Kind: "tool", Tool: name, Tools: []string{name}, Input: clampLine(input, InputMaxChars)})
+		}
+	}
+	return entries
+}
+
+func scanAgy(raw string) []Entry {
+	type toolCall struct {
+		Name string `json:"name"`
+		Args any    `json:"args"`
+	}
+	var entries []Entry
+	for _, line := range strings.Split(raw, "\n") {
+		var rec struct {
+			Type      string     `json:"type"`
+			CreatedAt any        `json:"created_at"`
+			Thinking  string     `json:"thinking"`
+			Content   string     `json:"content"`
+			ToolCalls []toolCall `json:"tool_calls"`
+		}
+		if json.Unmarshal([]byte(line), &rec) != nil || rec.Type != "PLANNER_RESPONSE" {
+			continue
+		}
+		at := parseTime(rec.CreatedAt)
+		if strings.TrimSpace(rec.Thinking) != "" {
+			entries = append(entries, Entry{At: at, Kind: "thought", Text: clampLine(rec.Thinking, DefaultMaxChars)})
+		}
+		content := clampLine(rec.Content, DefaultMaxChars)
+		if len(rec.ToolCalls) > 0 {
+			tools := make([]string, 0, len(rec.ToolCalls))
+			input := ""
+			for _, call := range rec.ToolCalls {
+				if call.Name == "" {
+					continue
+				}
+				tools = append(tools, call.Name)
+				if input == "" {
+					input = clampLine(summariseInput(call.Name, call.Args), InputMaxChars)
+				}
+			}
+			if len(tools) > 0 {
+				entry := Entry{At: at, Kind: "tool", Tool: tools[0], Tools: tools, Input: input, Text: content}
+				entries = append(entries, entry)
+			}
+		} else if content != "" {
+			entries = append(entries, Entry{At: at, Kind: "said", Text: content})
+		}
+	}
+	return entries
+}
+
+func appendText(entry *Entry, text string) {
+	if text = strings.TrimSpace(text); text != "" {
+		if entry.Text != "" {
+			entry.Text += " "
+		}
+		entry.Text += text
+	}
+}
+
+func decodeJSON(raw json.RawMessage) any {
+	var value any
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+		return nil
+	}
+	return value
+}
+
+func summariseInput(name string, input any) string {
+	m, _ := input.(map[string]any)
+	if m == nil {
+		if s, ok := input.(string); ok {
+			return s
+		}
+		return ""
+	}
+	keys := map[string][]string{
+		"Read": {"file_path", "notebook_path"}, "Write": {"file_path", "notebook_path"}, "Edit": {"file_path", "notebook_path"},
+		"MultiEdit": {"file_path", "notebook_path"}, "NotebookEdit": {"file_path", "notebook_path"},
+		"Bash": {"command", "description"}, "Grep": {"pattern"}, "Glob": {"pattern"},
+		"Agent": {"description", "prompt"}, "Task": {"description", "prompt"},
+		"WebFetch": {"url", "query"}, "WebSearch": {"url", "query"}, "Skill": {"skill"},
+	}
+	ordered := keys[name]
+	if len(ordered) == 0 {
+		ordered = []string{"CommandLine", "commandLine", "command", "cmd", "TargetFile", "targetFile", "AbsolutePath", "absolutePath", "file_path", "filePath", "path", "Path", "Url", "url", "Query", "query", "pattern", "SearchPath"}
+	}
+	for _, key := range ordered {
+		if value, ok := m[key]; ok {
+			if text := valueString(value); text != "" {
+				return text
+			}
+		}
+	}
+	for _, value := range m {
+		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+			return text
+		}
+	}
+	if len(m) > 0 {
+		if raw, err := json.Marshal(m); err == nil {
+			return string(raw)
+		}
+	}
+	return ""
+}
+
+func valueString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case nil:
+		return ""
+	default:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+}
+
+func parseTime(value any) *int64 {
+	var ms int64
+	switch v := value.(type) {
+	case float64:
+		ms = int64(v)
+	case string:
+		parsed, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return nil
+		}
+		ms = parsed.UnixMilli()
+	default:
+		return nil
+	}
+	return &ms
+}
+
+func clampLine(text string, max int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) > max {
+		return string(runes[:max-1]) + "…"
+	}
+	return text
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [24]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
+
+func isUnderAnyRoot(candidate string, roots []string) bool {
+	realCand, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return false
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		realRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(realRoot, realCand)
+		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}

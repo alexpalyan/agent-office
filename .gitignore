@@ -1,0 +1,10 @@
+# Build outputs
+/agent-office
+/dist/
+web/dist/*
+!web/dist/.gitkeep
+web/node_modules/
+
+# OS / editor
+.DS_Store
+*.swp

@@ -1,0 +1,43 @@
+/* ===== INCIDENT MODE ("Prod Is Down") =====
+   Scene overlays (.room-tint, .incident-*, .days-sign, .char-prop) are drawn
+   in PixiJS (src/scene/FxLayer.ts, src/scene/CharacterLayer.ts).
+   This file keeps the DOM container glow and chat incident banner. */
+
+.room-container.incident {
+  box-shadow: inset 0 0 40px rgba(255, 40, 40, 0.35);
+}
+
+/* Chat: incident banner under the channel header, with the live timer */
+.slack-incident-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  background: rgba(255, 50, 50, 0.12);
+  border-bottom: 1px solid rgba(255, 50, 50, 0.35);
+  color: #ff6b6b;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.slack-incident-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ff3b3b;
+  box-shadow: 0 0 6px #ff3b3b;
+  animation: incidentDot 1s ease-in-out infinite;
+}
+@keyframes incidentDot {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slack-incident-dot {
+    animation: none;
+  }
+}

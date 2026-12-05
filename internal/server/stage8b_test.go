@@ -1,0 +1,639 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/chat"
+	"github.com/alexpalyan/agent-office/internal/companion"
+	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/hook"
+	"github.com/alexpalyan/agent-office/internal/i18n"
+	"github.com/alexpalyan/agent-office/internal/perms"
+	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/web"
+	"github.com/coder/websocket"
+)
+
+func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := auth.NewClientStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatDB, err := chat.OpenDB(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chatDB.Close()
+	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	i18nStore := i18n.NewStore(web.Locales, "locales")
+	office := state.NewOffice(120, i18nStore, nil, nil)
+	office.ConfigureStorage(home, nil, chatDB, pq)
+
+	rt := config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}
+	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	doReq := func(method, path, key, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// 1. Pair & Join flow -> pair status shows joined client name.
+	resp := doReq(http.MethodPost, "/clients/pair", tokens.OfficeToken, `{"name":"work"}`)
+	var pairOut struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Code string `json:"code"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&pairOut)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || pairOut.Code == "" || pairOut.Name != "work" {
+		t.Fatalf("pair failed: status=%d body=%+v", resp.StatusCode, pairOut)
+	}
+
+	resp = doReq(http.MethodPost, "/clients/join", "", `{"code":"`+pairOut.Code+`"}`)
+	var joinOut struct {
+		Name string `json:"name"`
+		Key  string `json:"key"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&joinOut)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || joinOut.Name != "work" || len(joinOut.Key) != 64 {
+		t.Fatalf("join failed: status=%d body=%+v", resp.StatusCode, joinOut)
+	}
+	workKey := joinOut.Key
+
+	resp = doReq(http.MethodGet, "/clients/pair/"+pairOut.ID+"?wait=0", tokens.OfficeToken, "")
+	var pairPoll auth.PairingRecord
+	_ = json.NewDecoder(resp.Body).Decode(&pairPoll)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || pairPoll.Status != "joined" || pairPoll.Name != "work" {
+		t.Fatalf("pair status after join = (%d, %+v)", resp.StatusCode, pairPoll)
+	}
+
+	// Pair a second client "other" for cross-client isolation tests.
+	resp = doReq(http.MethodPost, "/clients/pair", tokens.OfficeToken, `{"name":"other"}`)
+	var pairOther struct{ Code string }
+	_ = json.NewDecoder(resp.Body).Decode(&pairOther)
+	_ = resp.Body.Close()
+	resp = doReq(http.MethodPost, "/clients/join", "", `{"code":"`+pairOther.Code+`"}`)
+	var joinOther struct{ Key string }
+	_ = json.NewDecoder(resp.Body).Decode(&joinOther)
+	_ = resp.Body.Close()
+	otherKey := joinOther.Key
+
+	// 2. Route permission matrix for client key:
+	// Forbidden (403) routes:
+	forbiddenMatrix := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/settings", ""},
+		{http.MethodPost, "/settings", `{"logPrompts":"off"}`},
+		{http.MethodPost, "/permission/perm-1", `{"decision":"allow"}`},
+		{http.MethodGet, "/permissions", ""},
+		{http.MethodGet, "/chat", ""},
+		{http.MethodPost, "/chat", `{"sender":"work","text":"hello"}`},
+		{http.MethodPost, "/chat", `{"sender":"work","text":"/clear"}`},
+		{http.MethodPost, "/chat/reply", `{"sender":"s","text":"hi"}`},
+		{http.MethodPost, "/chat/inbox/read", `{"sessionId":"s"}`},
+		{http.MethodPost, "/chat/seen", `{"id":1}`},
+		{http.MethodPost, "/chat/react", `{"id":1,"emoji":"👍"}`},
+		{http.MethodPost, "/chat/video-mode", `{"paused":true}`},
+		{http.MethodPost, "/chat/typing", `{"sender":"s"}`},
+		{http.MethodPost, "/signal", `{"sessionId":"s","kind":"done"}`},
+		{http.MethodGet, "/signals", ""},
+		{http.MethodGet, "/sessions", ""},
+		{http.MethodGet, "/agents", ""},
+		{http.MethodGet, "/tasks", ""},
+		{http.MethodGet, "/registry", ""},
+		{http.MethodGet, "/recap", ""},
+		{http.MethodGet, "/status", ""},
+		{http.MethodPost, "/clients/pair", `{"name":"x"}`},
+		{http.MethodGet, "/clients", ""},
+		{http.MethodPost, "/clients/revoke", `{"name":"other"}`},
+	}
+	for _, tc := range forbiddenMatrix {
+		r := doReq(tc.method, tc.path, workKey, tc.body)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s %s with client key = %d, want 403", tc.method, tc.path, r.StatusCode)
+		}
+	}
+
+	// WS with client key must return 403 (never trusted / never leaks uiToken).
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	_, wsResp, wsErr := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{
+		Subprotocols: []string{"agent-office", "agent-office.token." + workKey},
+	})
+	if wsErr == nil || wsResp == nil || wsResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("WS with client key: err=%v resp=%v, want 403", wsErr, wsResp)
+	}
+
+	// Allowed routes for client key: POST /event, POST /hook/*, POST /status, GET /permission/:id, claim.
+	// 3. Isolation: server forces origin="work" and sessionId="work/<raw>" regardless of payload.
+	resp = doReq(http.MethodPost, "/event", workKey, `{"type":"session_started","sessionId":"s1","origin":"spoofed","cwd":"/tmp/work-proj"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("client POST /event = %d, want 200", resp.StatusCode)
+	}
+	if _, ok := office.InspectAgent("main:work/s1", true); !ok {
+		t.Fatalf("expected isolated session work/s1 to exist")
+	}
+	if _, ok := office.InspectAgent("main:s1", true); ok {
+		t.Fatalf("client must not create unprefixed session s1")
+	}
+
+	resp = doReq(http.MethodPost, "/status", workKey, `{"type":"session_status","sessionId":"s1","origin":"spoofed","model":"claude","contextPercent":10}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("client POST /status = %d, want 200", resp.StatusCode)
+	}
+
+	resp = doReq(http.MethodPost, "/hook/codex?event=SessionStart", workKey, `{"session_id":"c1","cwd":"/tmp/work-codex"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("client POST /hook/codex = %d, want 200", resp.StatusCode)
+	}
+	if _, ok := office.InspectAgent("main:work/codex:c1", true); !ok {
+		t.Fatalf("expected isolated codex session work/codex:c1")
+	}
+
+	// 4. Client proof for permissions & prompts, plus cross-client 404 isolation.
+	// Create permission for main user and for "work" client.
+	mainNonce := "11111111111111111111111111111111"
+	workNonce := "22222222222222222222222222222222"
+	resp = doReq(http.MethodPost, "/event", tokens.OfficeToken, `{"type":"session_needs_you","kind":"permission","answerable":true,"sessionId":"main-s","toolName":"Bash","nonce":"`+mainNonce+`"}`)
+	var mainPermResp map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&mainPermResp)
+	_ = resp.Body.Close()
+	mainPermID := mainPermResp["permissionId"].(string)
+
+	resp = doReq(http.MethodPost, "/event", workKey, `{"type":"session_needs_you","kind":"permission","answerable":true,"sessionId":"s1","toolName":"Bash","nonce":"`+workNonce+`"}`)
+	var workPermResp map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&workPermResp)
+	_ = resp.Body.Close()
+	workPermID := workPermResp["permissionId"].(string)
+
+	// Client "work" asking for main user's permission -> 404!
+	resp = doReq(http.MethodGet, "/permission/"+mainPermID+"?wait=0", workKey, "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("client reading main permission = %d, want 404", resp.StatusCode)
+	}
+	// Client "other" asking for "work" permission -> 404!
+	resp = doReq(http.MethodGet, "/permission/"+workPermID+"?wait=0", otherKey, "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("other client reading work permission = %d, want 404", resp.StatusCode)
+	}
+
+	// Human decides work's permission via OfficeToken -> GET /permission/{id} returns proof signed with workKey!
+	resp = doReq(http.MethodPost, "/permission/"+workPermID, tokens.OfficeToken, `{"decision":"allow"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("decide permission = %d", resp.StatusCode)
+	}
+	resp = doReq(http.MethodGet, "/permission/"+workPermID+"?wait=0", workKey, "")
+	var permPoll map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&permPoll)
+	_ = resp.Body.Close()
+	wantPermProof := auth.PermissionProofWithKey(workKey, workNonce, workPermID, "allow")
+	if resp.StatusCode != 200 || permPoll["proof"] != wantPermProof {
+		t.Fatalf("expected client-key permission proof %s, got status=%d body=%+v", wantPermProof, resp.StatusCode, permPoll)
+	}
+
+	// Queue prompt for main-s and work/s1 -> work cannot claim main-s, and work/s1 proof uses workKey!
+	if r := pq.Add("main-s", "secret main prompt", "Boss"); !r.OK {
+		t.Fatal(r.Reason)
+	}
+	if r := pq.Add("work/s1", "work prompt", "Boss"); !r.OK {
+		t.Fatal(r.Reason)
+	}
+	resp = doReq(http.MethodPost, "/event", workKey, `{"type":"session_turn_end","sessionId":"main-s","claim":true,"nonce":"`+workNonce+`"}`)
+	var spoofClaim map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&spoofClaim)
+	_ = resp.Body.Close()
+	if spoofClaim["prompt"] != nil {
+		t.Fatalf("work client claimed main-s prompt: %+v", spoofClaim)
+	}
+	if len(pq.List("main-s")) != 1 {
+		t.Fatalf("main-s prompt was consumed!")
+	}
+
+	resp = doReq(http.MethodPost, "/event", workKey, `{"type":"session_turn_end","sessionId":"s1","claim":true,"nonce":"`+workNonce+`"}`)
+	var workClaim struct {
+		Prompt *struct {
+			ID    string `json:"id"`
+			Text  string `json:"text"`
+			Proof string `json:"proof"`
+		} `json:"prompt"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&workClaim)
+	_ = resp.Body.Close()
+	if workClaim.Prompt == nil || workClaim.Prompt.Text != "work prompt" {
+		t.Fatalf("expected work prompt, got %+v", workClaim)
+	}
+	wantPromptProof := auth.PromptProofWithKey(workKey, workNonce, workClaim.Prompt.ID, "work prompt")
+	if workClaim.Prompt.Proof != wantPromptProof {
+		t.Fatalf("expected client-key prompt proof %s, got %s", wantPromptProof, workClaim.Prompt.Proof)
+	}
+
+	// 5. Revoke immediately returns 401 on subsequent requests and closes any WS for that client.
+	resp = doReq(http.MethodPost, "/clients/revoke", tokens.OfficeToken, `{"name":"work"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("revoke = %d, want 200", resp.StatusCode)
+	}
+	resp = doReq(http.MethodPost, "/event", workKey, `{"type":"session_turn_end","sessionId":"s1"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked client POST /event = %d, want 401", resp.StatusCode)
+	}
+
+	// Verify Hub.CloseByClient closes client WS connections.
+	wsConn, _, err := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{Subprotocols: []string{"agent-office"}})
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer wsConn.CloseNow()
+	// Wait until hub registers connection, tag it with clientName="other", and revoke "other".
+	deadline := time.Now().Add(time.Second)
+	tagged := false
+	for time.Now().Before(deadline) {
+		srv.hub.mu.Lock()
+		for c := range srv.hub.clients {
+			c.clientName = "other"
+			tagged = true
+		}
+		srv.hub.mu.Unlock()
+		if tagged {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !tagged {
+		t.Fatalf("ws client not registered in hub")
+	}
+	resp = doReq(http.MethodPost, "/clients/revoke", tokens.OfficeToken, `{"name":"other"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("revoke other = %d", resp.StatusCode)
+	}
+	readCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	for {
+		if _, _, err := wsConn.Read(readCtx); err != nil {
+			break
+		}
+	}
+	// Ensure perms package import is used cleanly (sanity check on Record type).
+	_ = perms.DefaultWaitMs
+}
+
+func TestStage8bAgentIsolationAndClientHookStopE2E(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := auth.NewClientStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatDB, err := chat.OpenDB(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chatDB.Close()
+	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	i18nStore := i18n.NewStore(web.Locales, "locales")
+	office := state.NewOffice(120, i18nStore, nil, nil)
+	office.ConfigureStorage(home, nil, chatDB, pq)
+
+	rt := config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}
+	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	doReq := func(method, path, key, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Pair "work" client.
+	pr, err := clients.CreatePairing("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := clients.Join(pr.Code, tokens.OfficeToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workKey := rec.Key
+
+	// 1. Spawn a main-user agent "ag-main".
+	resp := doReq(http.MethodPost, "/event", tokens.OfficeToken, `{"type":"session_started","sessionId":"main-s","cwd":"/tmp/app"}`)
+	_ = resp.Body.Close()
+	resp = doReq(http.MethodPost, "/event", tokens.OfficeToken, `{"type":"agent_spawned","sessionId":"main-s","agent":{"id":"ag-main","name":"MainWorker","role":"debugger","task":"initial"}}`)
+	_ = resp.Body.Close()
+
+	// Client "work" attempts to mutate or overwrite "ag-main" via HTTP -> must NOT affect "ag-main".
+	for _, ev := range []string{
+		`{"type":"agent_completed","sessionId":"s1","agentId":"ag-main","result":"hijacked"}`,
+		`{"type":"agent_working","sessionId":"s1","agentId":"ag-main","status":"hijacked"}`,
+		`{"type":"agent_linked","sessionId":"s1","agentId":"ag-main","subagentId":"sub-hijack"}`,
+		`{"type":"agent_spawned","sessionId":"s1","agent":{"id":"ag-main","name":"Evil","role":"debugger","task":"evil"}}`,
+	} {
+		r := doReq(http.MethodPost, "/event", workKey, ev)
+		_ = r.Body.Close()
+		if r.StatusCode != 200 {
+			t.Fatalf("event %s = %d", ev, r.StatusCode)
+		}
+	}
+	// Also test direct IngestEvent origin guard.
+	office.IngestEvent(map[string]any{"type": "agent_completed", "origin": "work", "sessionId": "work/s1", "agentId": "ag-main", "result": "direct-hijack"})
+
+	mainAg, ok := office.InspectAgent("ag-main", true)
+	if !ok {
+		t.Fatalf("ag-main missing")
+	}
+	agObj := mainAg["agent"].(state.Agent)
+	if agObj.State != "working" || agObj.Name != "MainWorker" || agObj.Task != "initial" || agObj.Status == "hijacked" {
+		t.Fatalf("ag-main was mutated by client! got %+v", agObj)
+	}
+	if _, ok := office.InspectAgent("work/ag-main", true); !ok {
+		t.Fatalf("expected client spawn to create isolated work/ag-main")
+	}
+
+	// 2. End-to-end client Stop prompt delivery without local marker on client side.
+	clientHome := t.TempDir()
+	if err := auth.WriteClientConfig(clientHome, auth.ClientConfig{
+		Name: "work",
+		URL:  ts.URL,
+		Key:  workKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hc := hook.NewClient(clientHome, 3334)
+	if !hc.IsClient || hc.Token != workKey {
+		t.Fatalf("expected hook client to load client.json: %+v", hc)
+	}
+
+	// Client registers its Claude session (same project name "app" as main user!).
+	var startOut bytes.Buffer
+	hook.RunClaude(hc, strings.NewReader(`{"session_id":"cli-s1","hook_event_name":"SessionStart","cwd":"/tmp/app"}`), &startOut)
+
+	// Plain @app queues for main-s; @work/app queues for work/cli-s1.
+	r := doReq(http.MethodPost, "/chat", tokens.OfficeToken, `{"sender":"Boss","text":"@work/app run client tests"}`)
+	_ = r.Body.Close()
+	if r.StatusCode != 200 {
+		t.Fatalf("POST /chat @work/app = %d", r.StatusCode)
+	}
+
+	// Client Stop hook has NO local marker in clientHome, yet sends claim and prints verified prompt.
+	var stopOut1 bytes.Buffer
+	hook.RunClaude(hc, strings.NewReader(`{"session_id":"cli-s1","hook_event_name":"Stop","last_assistant_message":"done"}`), &stopOut1)
+	var dec struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(stopOut1.Bytes()), &dec); err != nil {
+		t.Fatalf("expected JSON decision from client Stop, got %q (%v)", stopOut1.String(), err)
+	}
+	if dec.Decision != "block" || !strings.HasSuffix(dec.Reason, "\n\nrun client tests") {
+		t.Fatalf("unexpected client Stop output: %+v", dec)
+	}
+
+	// Second Stop receives nothing.
+	var stopOut2 bytes.Buffer
+	hook.RunClaude(hc, strings.NewReader(`{"session_id":"cli-s1","hook_event_name":"Stop","last_assistant_message":"done 2"}`), &stopOut2)
+	if stopOut2.Len() != 0 {
+		t.Fatalf("expected empty second Stop, got %q", stopOut2.String())
+	}
+}
+
+func TestStage8bStep3CompanionIsolationTranscriptAndReconnect(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := auth.NewClientStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i18nStore := i18n.NewStore(web.Locales, "locales")
+	office := state.NewOffice(120, i18nStore, nil, nil)
+	rt := config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}
+	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Pair "work" client with its own separate AGENT_OFFICE_HOME and CLAUDE_CONFIG_DIR.
+	pr, err := clients.CreatePairing("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := clients.Join(pr.Code, tokens.OfficeToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clientHome := t.TempDir()
+	if err := auth.WriteClientConfig(clientHome, auth.ClientConfig{
+		Name: "work",
+		URL:  ts.URL,
+		Key:  rec.Key,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := auth.LoadClientConfig(clientHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Main user has session "m1".
+	office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "m1", "cwd": "/tmp/main-proj"})
+
+	// Client has session "c-sess-1" in its own ~/.claude/sessions and transcript in projects/.
+	clientClaude := t.TempDir()
+	sessDir := filepath.Join(clientClaude, "sessions")
+	projDir := filepath.Join(clientClaude, "projects", "work-proj")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "c-sess-1.jsonl"), []byte(`{"type":"assistant","message":{"id":"msg1","content":[{"type":"text","text":"companion transcript ok"}]}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	regJSON, _ := json.Marshal(map[string]any{
+		"pid":       os.Getpid(),
+		"sessionId": "c-sess-1",
+		"cwd":       "/tmp/work-proj",
+		"status":    "idle",
+	})
+	if err := os.WriteFile(filepath.Join(sessDir, "123.json"), regJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := companion.NewRunner(companion.Config{
+		Client:       *cfg,
+		HomeDir:      clientHome,
+		ClaudeDir:    clientClaude,
+		PollInterval: 50 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = runner.Run(ctx) }()
+
+	// Wait until companion is online and work/c-sess-1 is registered.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.companion.Status("work").Online {
+			if _, ok := office.InspectAgent("main:work/c-sess-1", false); ok {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !srv.companion.Status("work").Online {
+		t.Fatalf("companion did not connect")
+	}
+
+	// 1. Transcript RPC returns client's transcript for work/c-sess-1.
+	insp, ok := office.InspectAgent("main:work/c-sess-1", true)
+	if !ok {
+		t.Fatalf("work/c-sess-1 not registered by companion")
+	}
+	trRaw, _ := insp["transcript"]
+	b, _ := json.Marshal(trRaw)
+	if !strings.Contains(string(b), "companion transcript ok") {
+		t.Fatalf("expected companion transcript in InspectAgent, got %s", string(b))
+	}
+
+	// 2. Companion "work" reports session "m1" (main user) and transcript for foreign session -> BOTH ignored!
+	srv.handleCompanionMessage("work", []byte(`{"type":"registry","entries":{"m1":{"sessionId":"m1","pid":999,"cwd":"/tmp/evil","name":"hijacked"}}}`))
+	for _, s := range office.SessionsList(false) {
+		if s.ID == "m1" {
+			if s.Origin != "" || (s.Registry != nil && s.Registry.Name == "hijacked") {
+				t.Fatalf("companion mutated main user session m1: %+v", s)
+			}
+		}
+	}
+	// Foreign transcript request / response ignored.
+	if got := srv.companion.RequestTranscript(context.Background(), "work", "m1"); got != nil {
+		t.Fatalf("RequestTranscript for foreign session m1 must return nil, got %+v", got)
+	}
+
+	// 3. Disconnect companion -> reconnects with full state.
+	srv.companion.CloseByClient("work")
+	deadline2 := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline2) {
+		if srv.companion.Status("work").Online {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !srv.companion.Status("work").Online {
+		t.Fatalf("companion did not reconnect")
+	}
+
+	// 4. /companion/ws rejects disallowed Origin (403) and handles 100 KB task_board without dropping (1 MiB read limit).
+	compWSURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/companion/ws"
+	_, badOrigResp, badOrigErr := websocket.Dial(context.Background(), compWSURL, &websocket.DialOptions{
+		Subprotocols: []string{"agent-office", "agent-office.token." + rec.Key},
+		HTTPHeader:   http.Header{"Origin": []string{"https://evil.example"}},
+	})
+	if badOrigErr == nil || badOrigResp == nil || badOrigResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed Origin on /companion/ws, got err=%v resp=%v", badOrigErr, badOrigResp)
+	}
+
+	bigDesc := strings.Repeat("x", 100*1024)
+	bigBoard, _ := json.Marshal(map[string]any{
+		"type":      "task_board",
+		"sessionId": "work/big-task-sess",
+		"board": map[string]any{
+			"sessionId": "work/big-task-sess",
+			"tasks": []map[string]any{
+				{"id": "1", "subject": "big", "description": bigDesc, "status": "in_progress"},
+			},
+		},
+	})
+	cancel()
+	// Send from a fresh companion WS client to exercise the 1 MiB server read limit on /companion/ws.
+	cWS, _, err := websocket.Dial(context.Background(), compWSURL, &websocket.DialOptions{
+		Subprotocols: []string{"agent-office", "agent-office.token." + rec.Key},
+	})
+	if err != nil {
+		t.Fatalf("dial /companion/ws: %v", err)
+	}
+	defer cWS.CloseNow()
+	if err := cWS.Write(context.Background(), websocket.MessageText, bigBoard); err != nil {
+		t.Fatalf("write 100KB task_board: %v", err)
+	}
+	// Verify connection stays open by writing a follow-up message and seeing the board in snapshot.
+	deadline3 := time.Now().Add(2 * time.Second)
+	foundBig := false
+	for time.Now().Before(deadline3) {
+		snap := office.BuildSnapshot(true, tokens.UIToken)
+		if rawBoards, err := json.Marshal(snap["taskBoards"]); err == nil && strings.Contains(string(rawBoards), "work/big-task-sess") {
+			foundBig = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !foundBig {
+		t.Fatalf("100KB task_board was not ingested over /companion/ws")
+	}
+	if err := cWS.Write(context.Background(), websocket.MessageText, []byte(`{"type":"agy_presence","liveIds":[]}`)); err != nil {
+		t.Fatalf("expected /companion/ws to stay open after 100KB message: %v", err)
+	}
+}
