@@ -1,5 +1,7 @@
 # Agent Office
 
+[![CI](https://github.com/alexpalyan/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/alexpalyan/agent-office/actions/workflows/ci.yml)
+
 Agent Office is a local office view and hook server for Claude Code, Codex, Antigravity, and Gemini CLI. It turns their activity into an office scene with a live chat and status panels.
 
 ![Agent Office with simulated agents](docs/images/office.png)
@@ -7,6 +9,8 @@ Agent Office is a local office view and hook server for Claude Code, Codex, Anti
 ## Install a release
 
 Choose the archive matching your system and CPU: macOS (`darwin_arm64` for Apple silicon or `darwin_amd64` for Intel) or Linux (`linux_arm64` or `linux_amd64`). For example, to download a macOS Apple silicon release:
+
+See the [latest release](https://github.com/alexpalyan/agent-office/releases/latest) for the current version and all available archives.
 
 ```sh
 curl -LO https://github.com/alexpalyan/agent-office/releases/download/vX.Y.Z/agent-office_X.Y.Z_darwin_arm64.tar.gz
@@ -16,6 +20,14 @@ tar -xzf agent-office_X.Y.Z_darwin_arm64.tar.gz
 ```
 
 Replace `X.Y.Z` with the release version. On macOS, downloading the archive with `curl` avoids the quarantine attribute added by browsers. If you downloaded it in a browser and Gatekeeper blocks it, remove that attribute with `xattr -d com.apple.quarantine ./agent-office`.
+
+To optionally verify the downloaded archive against the published checksums and provenance:
+
+```sh
+curl -LO https://github.com/alexpalyan/agent-office/releases/download/vX.Y.Z/checksums.txt
+grep -F 'agent-office_X.Y.Z_darwin_arm64.tar.gz' checksums.txt | shasum -a 256 -c
+gh attestation verify agent-office_X.Y.Z_darwin_arm64.tar.gz --repo alexpalyan/agent-office
+```
 
 ## Build from source
 
@@ -59,6 +71,8 @@ cd web && npm run dev
 ```
 
 The Vite dev server uses port 3333 and proxies office WebSocket traffic to `AGENT_OFFICE_PORT` (default `3334`). `make test` runs the Go tests; `npm test` in `web/` runs the web tests. Regenerate the dependency notice after changing dependencies or the production bundle inventory with `node scripts/generate-third-party-notices.mjs`.
+
+To publish a release, push a version tag such as `git tag vX.Y.Z && git push origin vX.Y.Z`; CI runs the checks and publishes the GitHub Release.
 
 ## Credits
 

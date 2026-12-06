@@ -18,7 +18,7 @@ const (
 )
 
 // Version is overridden at release build time via -ldflags "-X github.com/alexpalyan/agent-office/internal/config.Version=...".
-var Version = "1.3.0-go"
+var Version = "dev"
 
 // Boss represents the boss character configuration.
 type Boss struct {

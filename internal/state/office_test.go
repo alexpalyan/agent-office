@@ -403,7 +403,7 @@ func TestOfficeReducerRecapSignalsAndStatus(t *testing.T) {
 	office := NewOffice(120, nil, recap, func(ev any) {
 		broadcasts = append(broadcasts, ev)
 	})
-	office.Health = NewHealth("1.3.0-go", true, func() (int, int, int) {
+	office.Health = NewHealth("test", true, func() (int, int, int) {
 		a, s := office.Counts()
 		return a, 0, s
 	}, nil)

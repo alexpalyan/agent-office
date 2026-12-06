@@ -205,10 +205,10 @@ func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 
 	// 6. claim=1 on /hook/gemini and /hook/antigravity must NEVER deliver queued prompts.
 	for _, tc := range []struct {
-		tool  string
-		sid   string
-		path  string
-		body  string
+		tool string
+		sid  string
+		path string
+		body string
 	}{
 		{
 			tool: "antigravity",

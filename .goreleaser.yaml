@@ -39,4 +39,17 @@ checksum:
   algorithm: sha256
 
 release:
-  disable: true
+  github:
+    owner: alexpalyan
+    name: agent-office
+  draft: false
+  prerelease: auto
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^chore:'
+      - '^test:'
