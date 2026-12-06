@@ -109,7 +109,7 @@ func TestStage3EventPipelineAndWebSocket(t *testing.T) {
 	hub := NewHub()
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, i18nStore, recap, hub.Broadcast)
-	office.Health = state.NewHealth("1.3.0-go", true, func() (int, int, int) {
+	office.Health = state.NewHealth("test", true, func() (int, int, int) {
 		a, s := office.Counts()
 		return a, hub.Count(), s
 	}, hub.Broadcast)
