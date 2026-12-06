@@ -122,7 +122,7 @@ func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer)
 				"linesAdded":    numOrZero(cost["total_lines_added"]),
 				"linesRemoved":  numOrZero(cost["total_lines_removed"]),
 				"context":       ctxObj,
-				"exceeds200k":    d["exceeds_200k_tokens"] == true,
+				"exceeds200k":   d["exceeds_200k_tokens"] == true,
 			}
 			eventBody, _ = json.Marshal(ev)
 		}

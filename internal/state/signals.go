@@ -88,12 +88,12 @@ func SanitiseSignals(raw []map[string]any) []SignalInput {
 			continue
 		}
 		item := SignalInput{
-			Kind:   kind,
-			Target: clampStr(s["target"], 80),
+			Kind:    kind,
+			Target:  clampStr(s["target"], 80),
 			Command: clampStr(s["command"], 160),
-			Error:  clampStr(s["error"], 200),
-			Detail: clampStr(s["detail"], 120),
-			Branch: clampStr(s["branch"], 120),
+			Error:   clampStr(s["error"], 200),
+			Detail:  clampStr(s["detail"], 120),
+			Branch:  clampStr(s["branch"], 120),
 		}
 		if ec, ok := toInt(s["exitCode"]); ok && ec >= 0 && ec <= 255 {
 			item.ExitCode = &ec
@@ -111,10 +111,10 @@ func SanitiseSignals(raw []map[string]any) []SignalInput {
 
 // SignalStore keeps the global and per-session signal rings.
 type SignalStore struct {
-	mu      sync.Mutex
-	ring    []SignalRecord
-	bySess  map[string][]SignalRecord
-	seq     int64
+	mu     sync.Mutex
+	ring   []SignalRecord
+	bySess map[string][]SignalRecord
+	seq    int64
 }
 
 // NewSignalStore creates a SignalStore.

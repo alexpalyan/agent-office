@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	wsTokenPrefix     = "agent-office.token."
-	maxInteractBytes  = 256
-	interactionGap    = 1 * time.Second
+	wsTokenPrefix    = "agent-office.token."
+	maxInteractBytes = 256
+	interactionGap   = 1 * time.Second
 )
 
 var sharedInteractions = map[string]bool{
