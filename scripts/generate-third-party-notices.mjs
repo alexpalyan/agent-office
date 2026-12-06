@@ -74,18 +74,14 @@ for (const { name, version } of parseGoModules(goMod)) {
   }
 }
 
-const goVersion = execFileSync('go', ['env', 'GOVERSION'], { encoding: 'utf8' }).trim()
 const goRoot = execFileSync('go', ['env', 'GOROOT'], { encoding: 'utf8' }).trim()
 const goLicensePath = [join(goRoot, 'LICENSE'), join(goRoot, '..', 'LICENSE')].find(existsSync)
 if (!goLicensePath) throw new Error(`No Go standard library license found in ${goRoot} or its parent`)
 const goStandardLicense = readFileSync(goLicensePath, 'utf8').trim()
-const goLicenseSource = goLicensePath === join(goRoot, 'LICENSE')
-  ? '$(go env GOROOT)/LICENSE'
-  : '$(dirname "$(go env GOROOT)")/LICENSE'
 sections.push(
-  `## Go standard library ${goVersion} — BSD-3-Clause`,
+  '## Go standard library — BSD-3-Clause',
   '',
-  `License source: \`${goLicenseSource}\`.`,
+  'License source: Go distribution LICENSE file.',
   '',
   fenced(goStandardLicense),
   '',

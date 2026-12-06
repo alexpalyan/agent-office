@@ -2262,9 +2262,9 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ---
 ```
 
-## Go standard library go1.27.4 — BSD-3-Clause
+## Go standard library — BSD-3-Clause
 
-License source: `$(dirname "$(go env GOROOT)")/LICENSE`.
+License source: Go distribution LICENSE file.
 
 ```text
 Copyright 2009 The Go Authors.
