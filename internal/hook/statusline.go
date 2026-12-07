@@ -16,16 +16,27 @@ import (
 	"github.com/alexpalyan/agent-office/internal/tools"
 )
 
-// RunStatusLine processes Claude Code's statusLine JSON from stdin, prints the status line
-// to stdout, and dispatches POST /status asynchronously without blocking output.
-func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer) {
-	defer func() { _ = recover() }()
+// RunStatusLine processes Claude Code's status line JSON from stdin. The normal
+// status line prints immediately and dispatches POST /status in the background;
+// the subagent mode synchronously posts its snapshot and returns a process status.
+func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer) (exitCode int) {
+	defer func() {
+		if recover() != nil && subagents {
+			exitCode = 1
+		}
+	}()
 	raw, err := io.ReadAll(io.LimitReader(stdin, MaxStdinBytes))
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-		return
+		if subagents {
+			return 1
+		}
+		return 0
 	}
 	var d map[string]any
 	if json.Unmarshal(raw, &d) != nil || d == nil {
+		if subagents {
+			return 1
+		}
 		d = map[string]any{}
 	}
 
@@ -34,8 +45,11 @@ func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer)
 	var defaultLine string
 
 	if subagents {
-		tasks, _ := d["tasks"].([]any)
-		var agents []map[string]any
+		tasks, ok := d["tasks"].([]any)
+		if !ok {
+			return 1
+		}
+		agents := make([]map[string]any, 0, len(tasks))
 		for _, item := range tasks {
 			if len(agents) >= 32 {
 				break
@@ -63,13 +77,17 @@ func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer)
 			}
 			agents = append(agents, a)
 		}
-		if sid != "" && len(agents) > 0 {
-			eventBody, _ = json.Marshal(map[string]any{
-				"type":      "agent_status",
-				"sessionId": sid,
-				"agents":    agents,
-			})
+		if sid == "" {
+			return 1
 		}
+		if c == nil || c.Token == "" {
+			return 1
+		}
+		eventBody, _ = json.Marshal(map[string]any{
+			"type":      "agent_status",
+			"sessionId": sid,
+			"agents":    agents,
+		})
 	} else {
 		model, _ := d["model"].(map[string]any)
 		cost, _ := d["cost"].(map[string]any)
@@ -128,6 +146,15 @@ func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer)
 		}
 	}
 
+	// The subagent mod uses the exit status to decide whether to retry its snapshot.
+	if subagents {
+		status, _, err := c.DoSigned(http.MethodPost, "/status", eventBody, 1*time.Second)
+		if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
+			return 1
+		}
+		return 0
+	}
+
 	// Non-blocking POST /status: print status line immediately and fire POST in background.
 	var done chan struct{}
 	if c != nil && c.Token != "" && len(eventBody) > 0 {
@@ -139,12 +166,7 @@ func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer)
 	}
 
 	prevFile := "statusline-prev"
-	prevCmd := ""
-	if subagents {
-		prevFile = "subagent-statusline-prev"
-	} else {
-		prevCmd = os.Getenv("AGENT_OFFICE_PREV_STATUSLINE")
-	}
+	prevCmd := os.Getenv("AGENT_OFFICE_PREV_STATUSLINE")
 	if prevCmd == "" && c != nil && c.HomeDir != "" {
 		if b, err := os.ReadFile(filepath.Join(c.HomeDir, prevFile)); err == nil {
 			prevCmd = strings.TrimSpace(string(b))
@@ -177,6 +199,7 @@ func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer)
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
+	return 0
 }
 
 func finiteNum(v any) (float64, bool) {

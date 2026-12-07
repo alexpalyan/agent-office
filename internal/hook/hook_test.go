@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -223,14 +224,129 @@ func TestClassifyBashSignalsAndStatusLine(t *testing.T) {
 	// StatusLine format matches status-line.sh.
 	c := &Client{HomeDir: t.TempDir()}
 	var out bytes.Buffer
-	RunStatusLine(c, false, strings.NewReader(`{
+	if code := RunStatusLine(c, false, strings.NewReader(`{
 		"session_id":"s1",
 		"model":{"display_name":"Claude Sonnet"},
 		"context_window":{"used_percentage":42.4},
 		"cost":{"total_cost_usd":1.234}
-	}`), &out)
+	}`), &out); code != 0 {
+		t.Fatalf("regular status-line returned exit code %d", code)
+	}
 	if strings.TrimSpace(out.String()) != "Claude Sonnet · ctx 42% · $1.23" {
 		t.Fatalf("unexpected status-line output: %q", out.String())
+	}
+}
+
+func TestSubagentStatusLineSendsEmptyAndReturnsPostStatus(t *testing.T) {
+	var requests int
+	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/status" {
+			t.Errorf("unexpected request path %s", r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode status body: %v", err)
+			return
+		}
+		agents, ok := body["agents"].([]any)
+		if !ok || len(agents) != 0 || body["sessionId"] != "session-empty" {
+			t.Errorf("unexpected empty agent status body: %#v", body)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+
+	prevPath := filepath.Join(home, "subagent-statusline-prev")
+	if err := os.WriteFile(prevPath, []byte("printf should-not-run\\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	input := `{"session_id":"session-empty","tasks":[]}`
+	if code := RunStatusLine(c, true, strings.NewReader(input), &output); code != 0 {
+		t.Fatalf("empty subagent snapshot failed with code %d", code)
+	}
+	if requests != 1 || output.Len() != 0 {
+		t.Fatalf("expected one POST and no stdout; requests=%d stdout=%q", requests, output.String())
+	}
+
+	requests = 0
+	output.Reset()
+	if code := RunStatusLine(c, true, strings.NewReader(`{"session_id":"session-empty"}`), &output); code == 0 {
+		t.Fatal("missing tasks should fail")
+	}
+	if requests != 0 || output.Len() != 0 {
+		t.Fatalf("malformed input should not POST or print; requests=%d stdout=%q", requests, output.String())
+	}
+}
+
+func TestSubagentStatusLineFailsOnUnavailableOrUnsuccessfulPost(t *testing.T) {
+	input := `{"session_id":"session-1","tasks":[]}`
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		noToken bool
+	}{
+		{"no_token", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), true},
+		{"http_500", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, ts := setupTestClient(t, tc.handler)
+			defer ts.Close()
+			if tc.noToken {
+				c.Token = ""
+			}
+			var output bytes.Buffer
+			if code := RunStatusLine(c, true, strings.NewReader(input), &output); code == 0 {
+				t.Fatal("expected nonzero exit code")
+			}
+			if output.Len() != 0 {
+				t.Fatalf("unexpected stdout: %q", output.String())
+			}
+		})
+	}
+}
+
+func TestSubagentStatusLineUsesClientKeyAfterJoin(t *testing.T) {
+	home := t.TempDir()
+	clientKey := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := auth.WriteClientConfig(home, auth.ClientConfig{
+		Name: "joined-workstation",
+		URL:  "http://127.0.0.1:3334",
+		Key:  clientKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var requests int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		ts := r.Header.Get("X-Office-Timestamp")
+		got := r.Header.Get("X-Office-Signature")
+		want := SignBytes(clientKey, http.MethodPost, "/status", ts, body)
+		if got == "" || !hmac.Equal([]byte(got), []byte(want)) {
+			t.Errorf("request was not signed with client.json key: got %q want %q", got, want)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+	c := NewClient(home, 3334)
+	c.BaseURL = ts.URL
+	if !c.IsClient || c.Token != clientKey {
+		t.Fatalf("client config was not loaded: %+v", c)
+	}
+	var output bytes.Buffer
+	input := `{"session_id":"client-session","tasks":[]}`
+	if code := RunStatusLine(c, true, strings.NewReader(input), &output); code != 0 {
+		t.Fatalf("client subagent status failed with exit code %d", code)
+	}
+	if requests != 1 || output.Len() != 0 {
+		t.Fatalf("expected one signed POST and no output; requests=%d stdout=%q", requests, output.String())
 	}
 }
 

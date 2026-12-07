@@ -118,7 +118,9 @@ func runStatusLine(args []string) {
 		}
 	}
 	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
-	hook.RunStatusLine(c, subagents, os.Stdin, os.Stdout)
+	if code := hook.RunStatusLine(c, subagents, os.Stdin, os.Stdout); code != 0 {
+		os.Exit(code)
+	}
 }
 
 func runRotateToken(args []string) {
