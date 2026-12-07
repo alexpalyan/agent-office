@@ -54,7 +54,11 @@ make build
 
 `install-hooks` registers hooks for Claude Code, Codex, Antigravity, and Gemini CLI. `start` launches the local office; `doctor` checks the setup. `uninstall-hooks` removes Agent Office hook entries and restores a matching backup when possible.
 
+The Claude Code subagent meters use a plugin mod and require Claude Code **2.1.332 or newer**. `install-hooks` installs or updates the local Agent Office marketplace plugin and configures its binary path; run `install-hooks` again after updating Agent Office to update the mod. `uninstall-hooks` removes the plugin and its private marketplace. For older Claude Code versions, use Agent Office `v0.1.0`, which uses the legacy status-line integration.
+
 Agent Office stores its data in `~/.agent-office` by default. It adds hook entries to `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/settings.json`, and `~/.gemini/config/hooks.json`. For Claude Code it also sets `statusLine` in `~/.claude/settings.json`; `uninstall-hooks` removes the Agent Office status line and restores the previous value when available. Before changing an existing config, it creates a neighboring `.agent-office.bak` backup. Keep that file if you may need to restore the previous config manually. `AGENT_OFFICE_HOME` can point the app data to another directory.
+
+With Claude Code selected, `install-hooks --tool claude --status-line-only` installs the status line and mod without hooks. `install-hooks --tool claude --no-status-line` skips both. The installer migrates the previous `subagentStatusLine` setting and restores a saved user command when one exists.
 
 Hooks use the `agent-office` executable on `PATH` when available. Otherwise, the installer copies it to `~/.agent-office/bin/agent-office`; `--copy` forces this copy, and `--bin-path <path>` selects an explicit executable without copying. `uninstall-hooks` leaves the binary in place so other registrations or services can continue using it.
 
