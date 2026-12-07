@@ -69,6 +69,9 @@ func TestClaudeInstallMigrateIdempotentAndUninstall(t *testing.T) {
 	if strings.Contains(text, "agent-tracker.sh") {
 		t.Fatalf("legacy agent-tracker.sh was not migrated: %s", text)
 	}
+	if strings.Contains(text, `"subagentStatusLine"`) {
+		t.Fatalf("install must not write the deprecated subagentStatusLine setting: %s", text)
+	}
 	if !strings.Contains(text, "/usr/local/bin/my-other-hook") || !strings.Contains(text, "keep-me") {
 		t.Fatalf("foreign hook/key was lost: %s", text)
 	}
@@ -102,6 +105,156 @@ func TestClaudeInstallMigrateIdempotentAndUninstall(t *testing.T) {
 	}
 	if !strings.Contains(string(restored), "my-custom-statusline") || !strings.Contains(string(restored), "/usr/local/bin/my-other-hook") {
 		t.Fatalf("original statusLine/foreign hook not restored: %s", restored)
+	}
+}
+
+func TestClaudeInstallRestoresLegacySubagentStatusLine(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.ClaudeSettings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.OfficeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"subagentStatusLine":{"type":"command","command":"/old/agent-office status-line --subagents"}}`
+	if err := os.WriteFile(paths.ClaudeSettings, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prevPath := filepath.Join(paths.OfficeHome, "subagent-statusline-prev")
+	if err := os.WriteFile(prevPath, []byte("my-custom-subagent-line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallClaude(paths, Options{BinPath: "/tmp/agent-office", StatusLineOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(paths.ClaudeSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if strings.Contains(text, "/old/agent-office") || !strings.Contains(text, "my-custom-subagent-line") {
+		t.Fatalf("legacy command was not restored: %s", text)
+	}
+	if !strings.Contains(text, `"statusLine"`) || strings.Contains(text, `"hooks"`) {
+		t.Fatalf("--status-line-only must set only the main status line and no hooks: %s", text)
+	}
+	if _, err := os.Stat(prevPath); !os.IsNotExist(err) {
+		t.Fatalf("legacy backup was not removed: %v", err)
+	}
+}
+
+func TestClaudeInstallRestoresOrphanedLegacyBackup(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.ClaudeSettings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.OfficeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ClaudeSettings, []byte(`{"user":"keep"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prevPath := filepath.Join(paths.OfficeHome, "subagent-statusline-prev")
+	if err := os.WriteFile(prevPath, []byte("custom-line"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallClaude(paths, Options{BinPath: "/tmp/agent-office", NoStatusLine: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(paths.ClaudeSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "custom-line") || strings.Contains(string(data), `"statusLine": {`) {
+		t.Fatalf("orphaned previous command was not restored without setting the new main status line: %s", data)
+	}
+	if _, err := os.Stat(prevPath); !os.IsNotExist(err) {
+		t.Fatalf("orphaned backup was not removed: %v", err)
+	}
+}
+
+func TestClaudeInstallRemovesEmptyOrphanedLegacyBackupOnNoop(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.ClaudeSettings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.OfficeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := `{"user":"keep"}`
+	if err := os.WriteFile(paths.ClaudeSettings, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prevPath := filepath.Join(paths.OfficeHome, "subagent-statusline-prev")
+	if err := os.WriteFile(prevPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := InstallClaude(paths, Options{BinPath: "/tmp/agent-office", NoStatusLine: true, StatusLineOnly: true})
+	if err != nil || !res.Changed {
+		t.Fatalf("result=%+v err=%v", res, err)
+	}
+	data, err := os.ReadFile(paths.ClaudeSettings)
+	if err != nil || strings.TrimSpace(string(data)) != original {
+		t.Fatalf("settings changed: %q err=%v", data, err)
+	}
+	if _, err := os.Stat(prevPath); !os.IsNotExist(err) {
+		t.Fatalf("empty backup remains: %v", err)
+	}
+}
+
+func TestClaudeUninstallRestoresPreviousSubagentStatusLine(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.ClaudeSettings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.OfficeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"subagentStatusLine":{"type":"command","command":"/old/agent-office status-line --subagents"}}`
+	if err := os.WriteFile(paths.ClaudeSettings, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prevPath := filepath.Join(paths.OfficeHome, "subagent-statusline-prev")
+	if err := os.WriteFile(prevPath, []byte("custom-subagent-command"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UninstallClaude(paths, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(paths.ClaudeSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "custom-subagent-command") || strings.Contains(string(data), "/old/agent-office") {
+		t.Fatalf("legacy user command was not restored: %s", data)
+	}
+	if _, err := os.Stat(prevPath); !os.IsNotExist(err) {
+		t.Fatalf("legacy backup was not removed: %v", err)
+	}
+}
+
+func TestClaudeUninstallRemovesEmptyBackupWhenSettingsAreMissing(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(paths.OfficeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prevPath := filepath.Join(paths.OfficeHome, "subagent-statusline-prev")
+	if err := os.WriteFile(prevPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := UninstallClaude(paths, Options{})
+	if err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if !res.Changed {
+		t.Fatalf("expected stale backup cleanup to be reported: %+v", res)
+	}
+	if _, err := os.Stat(paths.ClaudeSettings); !os.IsNotExist(err) {
+		t.Fatalf("settings.json should remain absent, stat error=%v", err)
+	}
+	if _, err := os.Stat(prevPath); !os.IsNotExist(err) {
+		t.Fatalf("empty backup should be removed, stat error=%v", err)
 	}
 }
 
