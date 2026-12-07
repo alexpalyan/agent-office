@@ -68,12 +68,18 @@ func TestRecordFromEnvValidatesRequiredMetadata(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_TOKEN", testToken)
 	t.Setenv("ZENTTY_INSTANCE_SOCKET", filepath.Join(home, "ipc", "zentty.sock"))
 	t.Setenv("ZENTTY_CLI_BIN", filepath.Join(home, "zentty"))
+	t.Setenv("ZENTTY_WORKLANE_ID", "wl_12345678-1234-1234-1234-123456789abc")
 	if err := RecordFromEnv(home, "claude-session", "claude"); err != nil {
 		t.Fatal(err)
 	}
 	name, _ := SessionFileName("claude-session")
-	if _, err := os.Stat(filepath.Join(home, DirName, name)); err != nil {
+	path := filepath.Join(home, DirName, name)
+	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
+	}
+	stored, err := readPane(path)
+	if err != nil || stored.WorklaneID != "wl_12345678-1234-1234-1234-123456789abc" {
+		t.Fatalf("stored worklane ID=%q err=%v", stored.WorklaneID, err)
 	}
 
 	for _, tc := range []struct {
@@ -83,6 +89,7 @@ func TestRecordFromEnvValidatesRequiredMetadata(t *testing.T) {
 		{"ZENTTY_PANE_TOKEN", "short"},
 		{"ZENTTY_INSTANCE_SOCKET", "/tmp/../zentty.sock"},
 		{"ZENTTY_CLI_BIN", "relative/zentty"},
+		{"ZENTTY_WORKLANE_ID", "worklane-invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			badHome := t.TempDir()
@@ -141,6 +148,12 @@ func TestLivePanesGroupsSocketAndCleansOldMissingPane(t *testing.T) {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(home, "ipc", "zentty.sock")
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cli := filepath.Join(home, "zentty")
 	callLog := filepath.Join(home, "calls")
 	t.Setenv("ZENTTY_PANE_TOKEN", testToken)
@@ -164,6 +177,31 @@ func TestLivePanesGroupsSocketAndCleansOldMissingPane(t *testing.T) {
 	calls, err := os.ReadFile(callLog)
 	if err != nil || strings.TrimSpace(string(calls)) != "token=unset pane=unset socket="+socket {
 		t.Fatalf("socket probe calls=%q err=%v, want one call", calls, err)
+	}
+}
+
+func TestLivePanesCleansStaleRecordWhenSocketIsMissing(t *testing.T) {
+	home := t.TempDir()
+	panesDir := filepath.Join(home, DirName)
+	if err := os.Mkdir(panesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	callLog := filepath.Join(home, "calls")
+	cli := filepath.Join(home, "zentty")
+	if err := os.WriteFile(cli, []byte(fmt.Sprintf("#!/bin/sh\nprintf called >> %q\n", callLog)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := testRecord("antigravity:old-session", testPane1, filepath.Join(home, "gone", "zentty.sock"), cli)
+	old.UpdatedAt = time.Now().Add(-25 * time.Hour)
+	writeTestPane(t, panesDir, old)
+	if got := LivePanes(context.Background(), panesDir); len(got) != 0 {
+		t.Fatalf("missing socket returned sessions: %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(panesDir, mustSessionFileName(t, old.SessionID))); !os.IsNotExist(err) {
+		t.Fatalf("stale missing-socket record was not removed: %v", err)
+	}
+	if _, err := os.Stat(callLog); !os.IsNotExist(err) {
+		t.Fatalf("CLI was called despite missing socket: %v", err)
 	}
 }
 

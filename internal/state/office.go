@@ -1543,6 +1543,8 @@ func (o *Office) MentionTargets() []chat.MentionTarget {
 			Client:       s.Client,
 			Origin:       s.Origin,
 			Hooked:       s.Hooked,
+			MainState:    s.Main.State,
+			Controllable: s.Controllable,
 			RegistryName: regName,
 			Title:        s.Title,
 			Project:      s.Project,
@@ -1560,6 +1562,12 @@ func (o *Office) DeliverQueuedPrompt(sessionID string) *chat.QueuedPrompt {
 	if item == nil {
 		return nil
 	}
+	o.NotePromptDelivered(sessionID, *item)
+	return item
+}
+
+// NotePromptDelivered updates session state and emits the receipt after an external delivery succeeds.
+func (o *Office) NotePromptDelivered(sessionID string, item chat.QueuedPrompt) {
 	nowMs := time.Now().UnixMilli()
 	name := sessionID
 	o.mu.Lock()
@@ -1580,14 +1588,16 @@ func (o *Office) DeliverQueuedPrompt(sessionID string) *chat.QueuedPrompt {
 		o.mu.Unlock()
 	}
 	if o.i18n != nil {
-		left := len(o.PromptQueue.List(sessionID))
+		left := 0
+		if o.PromptQueue != nil {
+			left = len(o.PromptQueue.List(sessionID))
+		}
 		if left > 0 {
 			o.SystemLine(o.i18n.T("server.system.pickedUpMore", map[string]any{"name": name, "count": left}))
 		} else {
 			o.SystemLine(o.i18n.T("server.system.pickedUp", map[string]any{"name": name}))
 		}
 	}
-	return item
 }
 
 // SystemLine persists and broadcasts a system chat message.

@@ -28,6 +28,12 @@ func TestZenttyPanesLoopSendsOnlySessionIDsInitially(t *testing.T) {
 		Socket:    filepath.Join(home, "ipc", "zentty.sock"),
 		CLI:       cli,
 	}
+	if err := os.MkdirAll(filepath.Dir(record.Socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record.Socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := zentty.WritePane(home, record); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +70,7 @@ func TestDeliverPromptRejectsForeignToolAndScopedSession(t *testing.T) {
 	runner := NewRunner(Config{Client: auth.ClientConfig{Name: "work"}})
 	runner.sendCh = make(chan []byte, 2)
 	for _, input := range []string{
-		`{"type":"deliver_prompt","requestId":"r1","sessionId":"codex:thread","tool":"antigravity","text":"must not run"}`,
+		`{"type":"deliver_prompt","requestId":"r1","sessionId":"codex:thread","tool":"gemini","text":"must not run"}`,
 		`{"type":"deliver_prompt","requestId":"r2","sessionId":"other/codex:thread","tool":"codex","text":"must not run"}`,
 	} {
 		runner.handleServerMessage([]byte(input))
@@ -116,5 +122,53 @@ func TestDeliverPromptDoesNotBlockWebSocketMessageHandler(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("delivery result was not sent")
+	}
+}
+
+func TestDeliverPromptSupportsAntigravityIdlePane(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	cli := filepath.Join(home, "zentty")
+	list := filepath.Join(home, "list.json")
+	sent := filepath.Join(home, "sent")
+	if err := os.WriteFile(list, []byte(`[{"id":"pn_12345678-1234-1234-1234-123456789abc","agentTool":"Antigravity","agentStatus":"idle"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nif [ \"$1 $2\" = 'pane list' ]; then cat \"$LIST_JSON\"; elif [ \"$1 $2\" = 'pane send' ]; then touch \"$SENT\"; else exit 8; fi\n"
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LIST_JSON", list)
+	t.Setenv("SENT", sent)
+	if err := zentty.WritePane(home, zentty.PaneRecord{
+		SessionID: "antigravity:conversation-2", Tool: "antigravity",
+		PaneID:     "pn_12345678-1234-1234-1234-123456789abc",
+		Token:      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Socket:     filepath.Join(home, "ipc", "zentty.sock"),
+		WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", CLI: cli,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewRunner(Config{Client: auth.ClientConfig{Name: "work"}})
+	runner.sendCh = make(chan []byte, 1)
+	runner.handleServerMessage([]byte(`{"type":"deliver_prompt","requestId":"agy-1","sessionId":"antigravity:conversation-2","tool":"antigravity","text":"test"}`))
+	select {
+	case raw := <-runner.sendCh:
+		var result struct {
+			Type      string `json:"type"`
+			RequestID string `json:"requestId"`
+			OK        bool   `json:"ok"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Type != "deliver_result" || result.RequestID != "agy-1" || !result.OK {
+			t.Fatalf("deliver_result = %s", raw)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("companion did not return delivery result")
+	}
+	if _, err := os.Stat(sent); err != nil {
+		t.Fatalf("companion did not send to the idle test pane: %v", err)
 	}
 }

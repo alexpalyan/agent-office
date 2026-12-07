@@ -23,7 +23,7 @@ type Task = {
   description?: string
 }
 
-type RunResult = { exitCode: number }
+type RunResult = { exitCode: number; stdout?: string }
 type AgentOfficeAPI = {
   agent: { list(): Promise<AgentInfo[]> }
   session: { id(): Promise<string> }
@@ -31,6 +31,7 @@ type AgentOfficeAPI = {
   process: {
     run(argv: string[], options: { stdin: string; timeoutMs: number }): Promise<RunResult>
   }
+  prompt: { submit(input: { text: string }): Promise<void> }
   ui: { log(message: string, options: { to: 'debug' }): void }
 }
 type Hook = (api: AgentOfficeAPI, event: unknown, next: (event: unknown) => unknown) => unknown
@@ -64,6 +65,8 @@ export function register(on: RegisterHook, options: { binPath?: string }): void 
     let lastSuccessfulSnapshot: string | undefined
     let lastFailure: string | undefined
     let inFlight = false
+    let promptInFlight = false
+    let lastPromptFailure: string | undefined
 
     const fail = (message: string) => {
       if (lastFailure === message) return
@@ -74,6 +77,17 @@ export function register(on: RegisterHook, options: { binPath?: string }): void 
       if (lastFailure !== undefined) {
         $.ui.log('[agent-office] subagent status reporting recovered', { to: 'debug' })
         lastFailure = undefined
+      }
+    }
+    const failPrompt = (message: string) => {
+      if (lastPromptFailure === message) return
+      lastPromptFailure = message
+      $.ui.log(`[agent-office] ${message}`, { to: 'debug' })
+    }
+    const recoverPrompt = () => {
+      if (lastPromptFailure !== undefined) {
+        $.ui.log('[agent-office] prompt delivery recovered', { to: 'debug' })
+        lastPromptFailure = undefined
       }
     }
 
@@ -119,8 +133,48 @@ export function register(on: RegisterHook, options: { binPath?: string }): void 
       }
     }
 
+    const claimPrompt = async () => {
+      if (promptInFlight) return
+      promptInFlight = true
+      try {
+        const sessionId = await $.session.id()
+        if (!sessionId) return
+        const binPath = options.binPath?.trim()
+        if (!binPath) {
+          failPrompt('binPath is not configured; skipping prompt delivery')
+          return
+        }
+        const result = await $.process.run(
+          [binPath, 'prompt-claim'],
+          { stdin: JSON.stringify({ session_id: sessionId }), timeoutMs: 3000 },
+        )
+        if (result.exitCode !== 0) {
+          failPrompt(`prompt-claim exited with code ${result.exitCode}`)
+          return
+        }
+        const raw = result.stdout?.trim() ?? ''
+        if (raw === '') {
+          recoverPrompt()
+          return
+        }
+        const response = JSON.parse(raw) as { text?: unknown }
+        if (typeof response.text !== 'string' || response.text.trim() === '') {
+          recoverPrompt()
+          return
+        }
+        await $.prompt.submit({ text: response.text })
+        recoverPrompt()
+      } catch {
+        failPrompt('failed to check for queued prompts')
+      } finally {
+        promptInFlight = false
+      }
+    }
+
     $.clock.every(5000, () => { void tick() })
+    $.clock.every(2000, () => { void claimPrompt() })
     void tick()
+    void claimPrompt()
     return next(event)
   })
 }

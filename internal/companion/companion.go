@@ -340,7 +340,7 @@ func (r *Runner) handleServerMessage(data []byte) {
 			result := control.Result{Reason: "bad-session"}
 			if strings.Contains(msg.SessionID, "/") {
 				result = control.Result{Reason: "bad-session"}
-			} else if msg.Tool != "codex" {
+			} else if msg.Tool != "codex" && msg.Tool != "antigravity" {
 				result = control.Result{Reason: "unsupported-tool"}
 			} else {
 				result = control.Deliver(context.Background(), control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text})

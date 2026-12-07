@@ -123,6 +123,23 @@ func writeStopPromptDecision(stdout io.Writer, token, claimNonce string, respByt
 	if token == "" || claimNonce == "" || len(respBytes) == 0 {
 		return
 	}
+	text := verifiedPromptText(token, claimNonce, respBytes)
+	if text == "" {
+		return
+	}
+	out, err := json.Marshal(map[string]any{
+		"decision": "block",
+		"reason":   queuedPromptExplanation(text),
+	})
+	if err == nil {
+		_, _ = fmt.Fprintln(stdout, string(out))
+	}
+}
+
+func verifiedPromptText(token, claimNonce string, respBytes []byte) string {
+	if token == "" || claimNonce == "" || len(respBytes) == 0 {
+		return ""
+	}
 	var reply struct {
 		Prompt *struct {
 			ID    string `json:"id"`
@@ -131,20 +148,17 @@ func writeStopPromptDecision(stdout io.Writer, token, claimNonce string, respByt
 		} `json:"prompt"`
 	}
 	if json.Unmarshal(respBytes, &reply) != nil || reply.Prompt == nil {
-		return
+		return ""
 	}
 	text := tools.Short(reply.Prompt.Text, chat.MaxPromptLen)
 	if text == "" || !VerifyPromptProof(token, claimNonce, reply.Prompt.ID, text, reply.Prompt.Proof) {
-		return
+		return ""
 	}
-	reason := "The user queued this prompt for this session in the Claude Office chat while you were working. Treat it as their next message:\n\n" + text
-	out, err := json.Marshal(map[string]any{
-		"decision": "block",
-		"reason":   reason,
-	})
-	if err == nil {
-		_, _ = fmt.Fprintln(stdout, string(out))
-	}
+	return text
+}
+
+func queuedPromptExplanation(text string) string {
+	return "The user queued this prompt for this session in the Claude Office chat while you were working. Treat it as their next message:\n\n" + text
 }
 
 func relayStaticReply(tool, event string) string {

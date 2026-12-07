@@ -21,6 +21,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/perms"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/alexpalyan/agent-office/web"
 	"github.com/coder/websocket"
 )
@@ -353,7 +354,7 @@ func TestCodexPromptDeliveryFailureRequeuesAndSuccessClaims(t *testing.T) {
 			if !added.OK {
 				t.Fatal("could not queue test prompt")
 			}
-			srv.deliverCodexPrompt(chat.MentionTarget{ID: "codex:thread-abc", Client: "codex"}, *added.Item)
+			srv.deliverPrompt(chat.MentionTarget{ID: "codex:thread-abc", Client: "codex"}, *added.Item)
 			items := pq.List("codex:thread-abc")
 			if gotQueued := len(items) != 0; gotQueued != tc.wantQueued {
 				t.Fatalf("queue after delivery = %+v, wantQueued=%t", items, tc.wantQueued)
@@ -480,6 +481,180 @@ func TestPromptDeliveryLocksArePerSession(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("waiting delivery for session-a did not resume")
 	}
+}
+
+func TestAntigravityPromptDispatchRequiresIdleControllablePane(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		status        string
+		controllable  bool
+		wantImmediate bool
+	}{
+		{name: "idle controllable", status: "idle", controllable: true, wantImmediate: true},
+		{name: "running pane", status: "running", controllable: true},
+		{name: "not controllable", status: "idle", controllable: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("AGENT_OFFICE_HOME", home)
+			db, err := chat.OpenDB(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			paneID := "pn_12345678-1234-1234-1234-123456789abc"
+			paneToken := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+			socket := filepath.Join(home, "ipc", "zentty.sock")
+			cli := writeServerFakeZentty(t, home, tc.status)
+			if err := zentty.WritePane(home, zentty.PaneRecord{
+				SessionID: "antigravity:conversation-1", Tool: "antigravity", PaneID: paneID,
+				Token: paneToken, Socket: socket, WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", CLI: cli,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+			office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
+			office.ConfigureStorage(home, nil, db, pq)
+			if tc.controllable {
+				office.SetLocalControllableSessions(map[string]string{"antigravity:conversation-1": paneID})
+			}
+			if _, errMsg := office.IngestEvent(map[string]any{
+				"type": "session_started", "sessionId": "antigravity:conversation-1", "client": "antigravity", "title": "agy-test",
+			}); errMsg != "" {
+				t.Fatal(errMsg)
+			}
+			tokens, err := auth.NewTokens()
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
+			body := []byte(`{"sender":"boss","text":"@agy-test - run the temporary check"}`)
+			req := httptest.NewRequest(http.MethodPost, "/chat", bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+tokens.UIToken)
+			rr := httptest.NewRecorder()
+			srv.handlePostChat(rr, req, body)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("POST /chat = %d %s", rr.Code, rr.Body.String())
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				_, sendErr := os.Stat(filepath.Join(home, "send.args"))
+				queue := pq.List("antigravity:conversation-1")
+				if tc.wantImmediate && sendErr == nil && len(queue) == 0 {
+					break
+				}
+				if !tc.wantImmediate && tc.controllable && len(queue) == 1 && paneListCalled(home) {
+					break
+				}
+				if !tc.controllable {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			queue := pq.List("antigravity:conversation-1")
+			_, sendErr := os.Stat(filepath.Join(home, "send.args"))
+			if tc.wantImmediate && (len(queue) != 0 || sendErr != nil) {
+				t.Fatalf("idle controllable prompt was not delivered: queue=%+v sendErr=%v", queue, sendErr)
+			}
+			if !tc.wantImmediate && (len(queue) != 1 || sendErr == nil) {
+				t.Fatalf("unsafe prompt should remain queued without send: queue=%+v sendErr=%v", queue, sendErr)
+			}
+			if tc.controllable && !tc.wantImmediate {
+				msgs, err := db.GetMessages(chat.GetMessagesOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, msg := range msgs {
+					if msg.IsSystem != 0 && (strings.Contains(msg.Text, "picked up") || strings.Contains(msg.Text, "забрав")) {
+						t.Fatalf("not-idle rejection emitted a false pickup line: %+v", msg)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPromptClaimEndpointReturnsSignedQueueItem(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := chat.OpenDB(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	store := i18n.NewStore(web.Locales, "locales")
+	office := state.NewOffice(120, store, nil, nil)
+	office.ConfigureStorage(home, nil, db, pq)
+	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "claude-prompt-1", "client": "claude"}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	added := pq.Add("claude-prompt-1", "continue this work", "boss")
+	if !added.OK {
+		t.Fatal("could not enqueue test prompt")
+	}
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	nonce := "0123456789abcdef0123456789abcdef"
+	body := []byte(`{"session_id":"claude-prompt-1","nonce":"` + nonce + `"}`)
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/prompt-claim", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tokens.OfficeToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got struct {
+		Prompt *struct {
+			ID    string `json:"id"`
+			Text  string `json:"text"`
+			Proof string `json:"proof"`
+		} `json:"prompt"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || got.Prompt == nil || got.Prompt.ID != added.Item.ID || got.Prompt.Text != added.Item.Text {
+		t.Fatalf("prompt-claim response=%d %+v", resp.StatusCode, got)
+	}
+	if !hook.VerifyPromptProof(tokens.OfficeToken, nonce, got.Prompt.ID, got.Prompt.Text, got.Prompt.Proof) {
+		t.Fatal("prompt-claim proof was invalid")
+	}
+	if len(pq.List("claude-prompt-1")) != 0 {
+		t.Fatal("prompt-claim did not atomically remove the prompt")
+	}
+}
+
+func writeServerFakeZentty(t *testing.T, home, status string) string {
+	t.Helper()
+	cli := filepath.Join(home, "zentty")
+	jsonPath := filepath.Join(home, "pane-list.json")
+	listLog := filepath.Join(home, "pane-list.called")
+	sendLog := filepath.Join(home, "send.args")
+	data, _ := json.Marshal([]map[string]string{{"id": "pn_12345678-1234-1234-1234-123456789abc", "agentTool": "Antigravity", "agentStatus": status}})
+	if err := os.WriteFile(jsonPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nif [ \"$1 $2\" = 'pane list' ]; then touch \"$LIST_CALLED\"; cat \"$LIST_JSON\"; elif [ \"$1 $2\" = 'pane send' ]; then printf '%s\\0' \"$@\" > \"$SEND_ARGS\"; else exit 8; fi\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LIST_JSON", jsonPath)
+	t.Setenv("LIST_CALLED", listLog)
+	t.Setenv("SEND_ARGS", sendLog)
+	return cli
+}
+
+func paneListCalled(home string) bool {
+	_, err := os.Stat(filepath.Join(home, "pane-list.called"))
+	return err == nil
 }
 
 func TestStage8bAgentIsolationAndClientHookStopE2E(t *testing.T) {

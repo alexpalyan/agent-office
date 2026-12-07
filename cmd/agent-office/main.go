@@ -70,6 +70,8 @@ func main() {
 		runHook(os.Args[2:])
 	case "status-line":
 		runStatusLine(os.Args[2:])
+	case "prompt-claim":
+		runPromptClaim(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -91,6 +93,7 @@ func printUsage() {
 	fmt.Println("  agent-office uninstall-hooks [--tool all|claude|codex|antigravity|gemini] [--dry-run]")
 	fmt.Println("  agent-office hook <claude|codex|antigravity|gemini> [<Event>]")
 	fmt.Println("  agent-office status-line [--subagents]")
+	fmt.Println("  agent-office prompt-claim")
 	fmt.Println("  agent-office --version")
 }
 
@@ -122,6 +125,14 @@ func runStatusLine(args []string) {
 	if code := hook.RunStatusLine(c, subagents, os.Stdin, os.Stdout); code != 0 {
 		os.Exit(code)
 	}
+}
+
+func runPromptClaim(args []string) {
+	if len(args) != 0 {
+		return
+	}
+	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
+	hook.RunPromptClaim(c, os.Stdin, os.Stdout)
 }
 
 func runRotateToken(args []string) {

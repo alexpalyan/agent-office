@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 
 	if s.office != nil {
 		mux.HandleFunc("POST /event", s.requireToken(maxEventBodyBytes, s.handleEvent))
+		mux.HandleFunc("POST /prompt-claim", s.requireToken(maxJSONBodyBytes, s.handlePromptClaim))
 		mux.HandleFunc("POST /hook/{tool}", s.requireToken(maxToolBodyBytes, s.handleHookTool))
 		mux.HandleFunc("POST /signal", s.requireToken(maxJSONBodyBytes, s.handleSignal))
 		mux.HandleFunc("GET /signals", s.handleGetSignals)
@@ -243,6 +244,51 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request, rawBody []b
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handlePromptClaim(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	var body struct {
+		SessionID string `json:"session_id"`
+		Nonce     string `json:"nonce"`
+	}
+	if json.Unmarshal(rawBody, &body) != nil || body.SessionID == "" || len(body.Nonce) != 32 || !isHexString(body.Nonce) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
+		return
+	}
+	ar := authFromRequest(r)
+	sessionID := body.SessionID
+	if ar.kind == authClient {
+		if strings.Contains(sessionID, "/") || ar.clientName == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
+			return
+		}
+		sessionID = scopeClientSessionID(ar.clientName, sessionID)
+	} else if strings.Contains(sessionID, "/") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
+		return
+	}
+	if !chat.SessionIDPattern.MatchString(sessionID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
+		return
+	}
+	item := s.office.DeliverQueuedPrompt(sessionID)
+	if item == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"prompt": nil})
+		return
+	}
+	key := s.proofKey(ar)
+	if key == "" {
+		s.office.PromptQueue.Requeue(sessionID, *item)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"prompt": map[string]string{
+			"id":    item.ID,
+			"text":  item.Text,
+			"proof": auth.PromptProofWithKey(key, body.Nonce, item.ID, item.Text),
+		},
+	})
 }
 
 func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody []byte) {
@@ -699,15 +745,16 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 				}
 			}
 			immediateCodex := added.Position == 1 && isOwnedCodexSession(*res.Session)
+			immediateAgy := added.Position == 1 && isOwnedAntigravitySession(*res.Session) && res.Session.MainState != "working" && res.Session.Controllable
 			if added.Position > 1 {
 				s.office.SystemLine(s.office.T("server.system.queuedInLine", map[string]any{"name": name, "position": added.Position, "when": when}))
-			} else if !immediateCodex {
+			} else if !immediateCodex && !immediateAgy {
 				s.office.SystemLine(s.office.T("server.system.queued", map[string]any{"name": name, "when": when}))
 			}
-			if immediateCodex {
+			if immediateCodex || immediateAgy {
 				target := *res.Session
 				item := *added.Item
-				go s.deliverCodexPrompt(target, item)
+				go s.deliverPrompt(target, item)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": true,
@@ -740,13 +787,22 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) deliverCodexPrompt(session chat.MentionTarget, item chat.QueuedPrompt) {
-	if !isOwnedCodexSession(session) {
+func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPrompt) {
+	if !isOwnedCodexSession(session) && !isOwnedAntigravitySession(session) {
 		return
 	}
 	unlock := s.lockPromptSession(session.ID)
 	defer unlock()
-	claimed := s.office.DeliverQueuedPrompt(session.ID)
+	claim := func() *chat.QueuedPrompt {
+		if session.Client == "antigravity" {
+			if s.office.PromptQueue == nil {
+				return nil
+			}
+			return s.office.PromptQueue.Claim(session.ID)
+		}
+		return s.office.DeliverQueuedPrompt(session.ID)
+	}
+	claimed := claim()
 	if claimed == nil {
 		return // Another delivery path won the atomic claim.
 	}
@@ -757,18 +813,25 @@ func (s *Server) deliverCodexPrompt(session chat.MentionTarget, item chat.Queued
 	for claimed != nil {
 		var result control.Result
 		if session.Origin != "" {
-			result = s.companion.DeliverPrompt(context.Background(), session.Origin, session.ID, "codex", claimed.Text)
-		} else {
+			result = s.companion.DeliverPrompt(context.Background(), session.Origin, session.ID, session.Client, claimed.Text)
+		} else if session.Client == "codex" {
 			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "codex", Text: claimed.Text})
+		} else {
+			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "antigravity", Text: claimed.Text})
 		}
 		if !result.OK {
 			if s.office.PromptQueue != nil {
 				s.office.PromptQueue.Requeue(session.ID, *claimed)
 			}
-			s.office.SystemLine(s.office.T("server.system.immediateDeliveryFailed", map[string]any{"name": chat.MentionName(session)}))
+			if result.Reason != "not-idle" {
+				s.office.SystemLine(s.office.T("server.system.immediateDeliveryFailed", map[string]any{"name": chat.MentionName(session)}))
+			}
 			return
 		}
-		claimed = s.office.DeliverQueuedPrompt(session.ID)
+		if session.Client == "antigravity" {
+			s.office.NotePromptDelivered(session.ID, *claimed)
+		}
+		claimed = claim()
 	}
 }
 
@@ -802,6 +865,17 @@ func isOwnedCodexSession(session chat.MentionTarget) bool {
 	}
 	if session.Origin == "" {
 		return strings.HasPrefix(session.ID, "codex:") && !strings.Contains(session.ID, "/")
+	}
+	prefix := session.Origin + "/"
+	return strings.HasPrefix(session.ID, prefix) && !strings.Contains(strings.TrimPrefix(session.ID, prefix), "/")
+}
+
+func isOwnedAntigravitySession(session chat.MentionTarget) bool {
+	if session.Client != "antigravity" {
+		return false
+	}
+	if session.Origin == "" {
+		return strings.HasPrefix(session.ID, "antigravity:") && !strings.Contains(session.ID, "/")
 	}
 	prefix := session.Origin + "/"
 	return strings.HasPrefix(session.ID, prefix) && !strings.Contains(strings.TrimPrefix(session.ID, prefix), "/")

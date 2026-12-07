@@ -26,21 +26,23 @@ const (
 )
 
 var (
-	paneIDPattern  = regexp.MustCompile(`^pn_[0-9a-f-]{36}$`)
-	tokenPattern   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	sessionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_-]{0,199}$`)
+	paneIDPattern   = regexp.MustCompile(`^pn_[0-9a-f-]{36}$`)
+	tokenPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	worklanePattern = regexp.MustCompile(`^wl_[0-9a-f-]{36}$`)
+	sessionPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_-]{0,199}$`)
 )
 
 // PaneRecord is private local metadata. Token must never be sent to the server
 // or logged; LivePanes only returns session ID -> pane ID.
 type PaneRecord struct {
-	SessionID string    `json:"sessionId"`
-	Tool      string    `json:"tool"`
-	PaneID    string    `json:"paneId"`
-	Token     string    `json:"token"`
-	Socket    string    `json:"socket"`
-	CLI       string    `json:"cli,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	SessionID  string    `json:"sessionId"`
+	Tool       string    `json:"tool"`
+	PaneID     string    `json:"paneId"`
+	Token      string    `json:"token"`
+	Socket     string    `json:"socket"`
+	WorklaneID string    `json:"worklaneId,omitempty"`
+	CLI        string    `json:"cli,omitempty"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 // SessionFileName returns the sole canonical filename mapping used by writers
@@ -111,17 +113,41 @@ func RemovePane(officeHome, sessionID string) error {
 // validation, and filesystem errors are intentionally left for callers to ignore.
 func RecordFromEnv(officeHome, sessionID, tool string) error {
 	record := PaneRecord{
-		SessionID: sessionID,
-		Tool:      tool,
-		PaneID:    os.Getenv("ZENTTY_PANE_ID"),
-		Token:     os.Getenv("ZENTTY_PANE_TOKEN"),
-		Socket:    os.Getenv("ZENTTY_INSTANCE_SOCKET"),
-		CLI:       os.Getenv("ZENTTY_CLI_BIN"),
+		SessionID:  sessionID,
+		Tool:       tool,
+		PaneID:     os.Getenv("ZENTTY_PANE_ID"),
+		Token:      os.Getenv("ZENTTY_PANE_TOKEN"),
+		Socket:     os.Getenv("ZENTTY_INSTANCE_SOCKET"),
+		WorklaneID: os.Getenv("ZENTTY_WORKLANE_ID"),
+		CLI:        os.Getenv("ZENTTY_CLI_BIN"),
 	}
 	if err := validateRecord(record); err != nil {
 		return err
 	}
 	return WritePane(officeHome, record)
+}
+
+// FindPaneRecord returns validated private metadata for the named local session.
+func FindPaneRecord(officeHome, sessionID string) (PaneRecord, bool) {
+	name, err := SessionFileName(sessionID)
+	if err != nil || rejectSymlink(officeHome) != nil {
+		return PaneRecord{}, false
+	}
+	dir := filepath.Join(officeHome, DirName)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return PaneRecord{}, false
+	}
+	if runtime.GOOS != "windows" {
+		if sys, ok := info.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+			return PaneRecord{}, false
+		}
+	}
+	record, err := readPane(filepath.Join(dir, name))
+	if err != nil || record.SessionID != sessionID || validateRecord(record) != nil {
+		return PaneRecord{}, false
+	}
+	return record, true
 }
 
 // LivePanes returns local sessions whose recorded pane is still present. Each
@@ -182,6 +208,14 @@ func LivePanes(ctx context.Context, panesDir string) map[string]string {
 		group.records = append(group.records, record)
 	}
 	for socket, group := range groups {
+		if _, err := os.Stat(socket); errors.Is(err, os.ErrNotExist) {
+			for _, record := range group.records {
+				if time.Since(record.UpdatedAt) > StaleAfter {
+					_ = RemovePane(filepath.Dir(panesDir), record.SessionID)
+				}
+			}
+			continue
+		}
 		panes, ok := listPanes(ctx, group.cli, socket)
 		if !ok {
 			continue
@@ -206,7 +240,7 @@ func listPanes(parent context.Context, cli, socket string) (map[string]bool, boo
 	ctx, cancel := context.WithTimeout(parent, ProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cli, "list", "panes", "--json")
-	cmd.Env = envWithSocket(os.Environ(), socket)
+	cmd.Env = CommandEnv(socket)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, false
@@ -238,6 +272,9 @@ func envWithSocket(env []string, socket string) []string {
 	return append(result, "ZENTTY_INSTANCE_SOCKET="+socket)
 }
 
+// CommandEnv returns a copy of the current environment pinned to socket without pane secrets.
+func CommandEnv(socket string) []string { return envWithSocket(os.Environ(), socket) }
+
 func validateRecord(record PaneRecord) error {
 	if _, err := SessionFileName(record.SessionID); err != nil {
 		return err
@@ -247,6 +284,9 @@ func validateRecord(record PaneRecord) error {
 	}
 	if !paneIDPattern.MatchString(record.PaneID) || !tokenPattern.MatchString(record.Token) {
 		return errors.New("invalid Zentty pane credentials")
+	}
+	if record.WorklaneID != "" && !worklanePattern.MatchString(record.WorklaneID) {
+		return errors.New("invalid Zentty worklane id")
 	}
 	if !filepath.IsAbs(record.Socket) || filepath.Base(record.Socket) != "zentty.sock" || hasDotDot(record.Socket) {
 		return errors.New("invalid Zentty socket path")
@@ -267,7 +307,7 @@ func hasDotDot(path string) bool {
 }
 
 func sameMapping(a, b PaneRecord) bool {
-	return a.SessionID == b.SessionID && a.Tool == b.Tool && a.PaneID == b.PaneID && a.Token == b.Token && a.Socket == b.Socket && a.CLI == b.CLI
+	return a.SessionID == b.SessionID && a.Tool == b.Tool && a.PaneID == b.PaneID && a.Token == b.Token && a.Socket == b.Socket && a.WorklaneID == b.WorklaneID && a.CLI == b.CLI
 }
 
 func readPane(path string) (PaneRecord, error) {
