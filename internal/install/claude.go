@@ -28,7 +28,6 @@ func InstallClaude(paths Paths, opts Options) (Result, error) {
 	}
 	hookCmd := quoted + " hook claude"
 	statusCmd := quoted + " status-line"
-	subStatusCmd := quoted + " status-line --subagents"
 
 	origBytes, existed, err := readFileOptional(paths.ClaudeSettings)
 	if err != nil {
@@ -112,11 +111,19 @@ func InstallClaude(paths Paths, opts Options) (Result, error) {
 	}
 
 	var prevWrites [][2]string
+	var prevToRemove []string
+	changes, prevPath, err := migrateSubagentStatusLine(cfg, paths)
+	if err != nil {
+		return res, err
+	}
+	if len(changes) > 0 {
+		res.Changes = append(res.Changes, changes...)
+		if prevPath != "" {
+			prevToRemove = append(prevToRemove, prevPath)
+		}
+	}
 	if !opts.NoStatusLine {
-		for _, pair := range [][3]string{
-			{"statusLine", "statusline-prev", statusCmd},
-			{"subagentStatusLine", "subagent-statusline-prev", subStatusCmd},
-		} {
+		for _, pair := range [][3]string{{"statusLine", "statusline-prev", statusCmd}} {
 			key, prevName, cmdVal := pair[0], pair[1], pair[2]
 			rawCur, _ := cfg.Get(key)
 			cur, _ := rawCur.(*OrderedObject)
@@ -154,7 +161,17 @@ func InstallClaude(paths Paths, opts Options) (Result, error) {
 	}
 
 	if orderedEqual(cfg, origObj) && existed {
-		res.Changes = nil
+		if len(prevToRemove) == 0 {
+			res.Changes = nil
+			return res, nil
+		}
+		res.Changed = true
+		if opts.DryRun {
+			return res, nil
+		}
+		for _, p := range prevToRemove {
+			_ = os.Remove(p)
+		}
 		return res, nil
 	}
 	nextBytes, err := FormatOrdered(cfg)
@@ -181,15 +198,73 @@ func InstallClaude(paths Paths, opts Options) (Result, error) {
 	if err := writeAtomic(paths.ClaudeSettings, nextBytes); err != nil {
 		return res, err
 	}
+	for _, p := range prevToRemove {
+		_ = os.Remove(p)
+	}
 	return res, nil
+}
+
+// migrateSubagentStatusLine removes Agent Office's deprecated setting and restores
+// the user's previous command when it was saved by an earlier install.
+func migrateSubagentStatusLine(cfg *OrderedObject, paths Paths) ([]string, string, error) {
+	const key, prevName = "subagentStatusLine", "subagent-statusline-prev"
+	prevPath := filepath.Join(paths.OfficeHome, prevName)
+	prevBytes, prevExists, err := readFileOptional(prevPath)
+	if err != nil {
+		return nil, "", err
+	}
+	prevCmd := ""
+	prevCmd = strings.TrimSpace(string(prevBytes))
+	raw, exists := cfg.Get(key)
+	current, _ := raw.(*OrderedObject)
+	currentCmd := ""
+	if current != nil {
+		value, _ := current.Get("command")
+		currentCmd, _ = value.(string)
+	}
+
+	if currentCmd != "" && !IsOurStatusCommand(currentCmd) {
+		return nil, "", nil
+	}
+	if !exists && !prevExists {
+		return nil, "", nil
+	}
+	if prevCmd != "" {
+		if current == nil {
+			current = NewOrderedObject()
+			current.Set("type", "command")
+		}
+		current.Set("command", prevCmd)
+		current.Set("type", "command")
+		cfg.Set(key, current)
+		return []string{"restore subagentStatusLine"}, prevPath, nil
+	}
+	if exists {
+		cfg.Delete(key)
+		if prevExists {
+			return []string{"remove subagentStatusLine"}, prevPath, nil
+		}
+		return []string{"remove subagentStatusLine"}, "", nil
+	}
+	if prevExists {
+		return []string{"remove stale subagentStatusLine backup"}, prevPath, nil
+	}
+	return nil, "", nil
 }
 
 // UninstallClaude removes Agent Office hooks and restores any previous statusLine in Claude's settings.json.
 func UninstallClaude(paths Paths, opts Options) (Result, error) {
 	res := Result{Tool: "claude", File: paths.ClaudeSettings}
 	origBytes, existed, err := readFileOptional(paths.ClaudeSettings)
-	if err != nil || !existed {
+	if err != nil {
 		return res, err
+	}
+	if !existed {
+		if _, prevExists, prevErr := readFileOptional(filepath.Join(paths.OfficeHome, "subagent-statusline-prev")); prevErr != nil {
+			return res, prevErr
+		} else if !prevExists {
+			return res, nil
+		}
 	}
 	cfg, err := ParseOrderedObject(origBytes, paths.ClaudeSettings)
 	if err != nil {
@@ -252,10 +327,7 @@ func UninstallClaude(paths Paths, opts Options) (Result, error) {
 
 	var prevToRemove []string
 	if !opts.NoStatusLine {
-		for _, pair := range [][2]string{
-			{"statusLine", "statusline-prev"},
-			{"subagentStatusLine", "subagent-statusline-prev"},
-		} {
+		for _, pair := range [][2]string{{"statusLine", "statusline-prev"}} {
 			key, prevName := pair[0], pair[1]
 			rawCur, ok := cfg.Get(key)
 			if !ok {
@@ -285,8 +357,16 @@ func UninstallClaude(paths Paths, opts Options) (Result, error) {
 			prevToRemove = append(prevToRemove, prevPath)
 		}
 	}
+	changes, prevPath, err := migrateSubagentStatusLine(cfg, paths)
+	if err != nil {
+		return res, err
+	}
+	res.Changes = append(res.Changes, changes...)
+	if prevPath != "" {
+		prevToRemove = append(prevToRemove, prevPath)
+	}
 
-	if orderedEqual(cfg, origObj) {
+	if orderedEqual(cfg, origObj) && len(prevToRemove) == 0 {
 		res.Changes = nil
 		return res, nil
 	}
@@ -294,23 +374,37 @@ func UninstallClaude(paths Paths, opts Options) (Result, error) {
 	if opts.DryRun {
 		return res, nil
 	}
-	for _, p := range prevToRemove {
-		_ = os.Remove(p)
-	}
 	bakBytes, _, _ := readFileOptional(paths.ClaudeSettings + BackupSuffix)
 	if bakBytes != nil {
 		if bakObj, err := ParseOrderedObject(bakBytes, paths.ClaudeSettings); err == nil && orderedEqual(cfg, bakObj) {
-			return res, writeAtomic(paths.ClaudeSettings, bakBytes)
+			if err := writeAtomic(paths.ClaudeSettings, bakBytes); err != nil {
+				return res, err
+			}
+			for _, p := range prevToRemove {
+				_ = os.Remove(p)
+			}
+			return res, nil
 		}
 	}
 	if cfg.Len() == 0 && bakBytes == nil {
-		return res, os.Remove(paths.ClaudeSettings)
+		if existed {
+			if err := os.Remove(paths.ClaudeSettings); err != nil {
+				return res, err
+			}
+		}
+	} else {
+		nextBytes, err := FormatOrdered(cfg)
+		if err != nil {
+			return res, err
+		}
+		if err := writeAtomic(paths.ClaudeSettings, nextBytes); err != nil {
+			return res, err
+		}
 	}
-	nextBytes, err := FormatOrdered(cfg)
-	if err != nil {
-		return res, err
+	for _, p := range prevToRemove {
+		_ = os.Remove(p)
 	}
-	return res, writeAtomic(paths.ClaudeSettings, nextBytes)
+	return res, nil
 }
 
 func normalizeOrderedGroups(v any) []any {

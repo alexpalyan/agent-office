@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alexpalyan/agent-office/claude-plugin"
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hook"
@@ -181,6 +182,17 @@ func execDoctor(
 	healthFn func(string, int) healthCheckResult,
 	out io.Writer,
 ) {
+	execDoctorWithClaude(rt, paths, healthFn, out, exec.LookPath, runClaudeCommand)
+}
+
+func execDoctorWithClaude(
+	rt config.Runtime,
+	paths install.Paths,
+	healthFn func(string, int) healthCheckResult,
+	out io.Writer,
+	lookPath lookPathFunc,
+	run claudeRunFunc,
+) {
 	binPath, _ := os.Executable()
 	_, _ = fmt.Fprintf(out, "Binary: %s\n", binPath)
 	if runtime.GOOS != "darwin" {
@@ -237,6 +249,7 @@ func execDoctor(
 
 	var validBins []string
 	validBins = append(validBins, checkConfigHooks(out, "claude", paths.ClaudeSettings)...)
+	checkClaudePlugin(out, lookPath, run)
 	validBins = append(validBins, checkConfigHooks(out, "codex", paths.CodexHooks)...)
 	validBins = append(validBins, checkConfigHooks(out, "antigravity", paths.AgyHooks)...)
 	validBins = append(validBins, checkConfigHooks(out, "gemini", paths.GeminiSettings)...)
@@ -283,6 +296,47 @@ func execDoctor(
 			}
 		}
 	}
+}
+
+type lookPathFunc func(string) (string, error)
+type claudeRunFunc func(string, ...string) ([]byte, error)
+
+func checkClaudePlugin(out io.Writer, lookPath lookPathFunc, run claudeRunFunc) {
+	claudePath, err := lookPath("claude")
+	if err != nil {
+		_, _ = fmt.Fprintln(out, "Claude Code mod: unknown (claude CLI not found)")
+		return
+	}
+	data, err := run(claudePath, "plugin", "list", "--json")
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "Claude Code mod: check failed (%v)\n", err)
+		return
+	}
+	var plugins []struct {
+		ID      string `json:"id"`
+		Version string `json:"version"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := json.Unmarshal(data, &plugins); err != nil {
+		_, _ = fmt.Fprintf(out, "Claude Code mod: check failed (invalid plugin list: %v)\n", err)
+		return
+	}
+	for _, plugin := range plugins {
+		if plugin.ID == install.ClaudePluginID {
+			state := "installed"
+			if !plugin.Enabled {
+				state = "disabled"
+			}
+			_, _ = fmt.Fprintf(out, "Claude Code mod: %s (%s v%s)\n", state, plugin.ID, plugin.Version)
+			return
+		}
+	}
+	_, _ = fmt.Fprintln(out, "Claude Code mod: not installed")
+}
+
+func runClaudeCommand(name string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	return cmd.CombinedOutput()
 }
 
 func checkConfigHooks(out io.Writer, tool, file string) []string {
@@ -344,6 +398,43 @@ func runInstallHooks(args []string, uninstall bool) {
 	}
 
 	paths := install.ResolvePaths()
+	var claudePath string
+	var claudeErr error
+	if *toolFlag == "all" || *toolFlag == "claude" {
+		claudePath, claudeErr = exec.LookPath("claude")
+		if !uninstall {
+			var claudeVersion string
+			if claudeErr == nil {
+				claudeVersion, claudeErr = install.CheckClaudeVersion(claudePath, runClaudeCommand)
+			} else {
+				claudeVersion, claudeErr = install.CheckClaudeVersion("", runClaudeCommand)
+			}
+			if *dryRun {
+				reportClaudeVersionCheck(os.Stdout, claudeVersion, claudeErr)
+			}
+			if claudeErr != nil {
+				fmt.Fprintf(os.Stderr, "[claude] error: %v\n", claudeErr)
+			}
+		}
+	}
+	var targets []string
+	if *toolFlag == "all" {
+		targets = []string{"claude", "codex", "antigravity", "gemini"}
+	} else {
+		targets = []string{*toolFlag}
+	}
+	if claudeErr != nil && !uninstall {
+		filtered := targets[:0]
+		for _, target := range targets {
+			if target != "claude" {
+				filtered = append(filtered, target)
+			}
+		}
+		targets = filtered
+	}
+	if len(targets) == 0 && claudeErr != nil {
+		os.Exit(1)
+	}
 	hookBinPath := exePath
 	if !uninstall {
 		resolvedPath, reason, needCopy, resErr := install.ResolveHookBinary(install.ResolveBinaryOptions{
@@ -384,16 +475,21 @@ func runInstallHooks(args []string, uninstall bool) {
 		StatusLineOnly: *statusOnly,
 	}
 
-	var targets []string
-	if *toolFlag == "all" {
-		targets = []string{"claude", "codex", "antigravity", "gemini"}
-	} else {
-		targets = []string{*toolFlag}
-	}
-
+	failed := claudeErr != nil && !uninstall
 	for _, t := range targets {
 		var res install.Result
 		var opErr error
+		var modChanges []string
+		if t == "claude" && (uninstall || *noStatus) {
+			modChanges, opErr = install.UninstallClaudeMod(paths.OfficeHome, claudePath, *dryRun, runClaudeCommand)
+			if opErr != nil {
+				fmt.Fprintf(os.Stderr, "[claude] error: %v\n", opErr)
+				failed = true
+				if !uninstall {
+					continue
+				}
+			}
+		}
 		if t == "claude" {
 			if uninstall {
 				res, opErr = install.UninstallClaude(paths, opts)
@@ -409,7 +505,22 @@ func runInstallHooks(args []string, uninstall bool) {
 		}
 		if opErr != nil {
 			fmt.Fprintf(os.Stderr, "[%s] error: %v\n", t, opErr)
-			os.Exit(1)
+			failed = true
+			continue
+		}
+		if t == "claude" {
+			if !uninstall && !*noStatus {
+				modChanges, opErr = install.InstallClaudeMod(paths.OfficeHome, paths.ClaudeSettings, claudePath, hookBinPath, config.Version, claudeplugin.Files, *dryRun, runClaudeCommand)
+			}
+			if opErr != nil {
+				fmt.Fprintf(os.Stderr, "[claude] error: %v\n", opErr)
+				failed = true
+				continue
+			}
+			res.Changes = append(res.Changes, modChanges...)
+			if len(modChanges) > 0 {
+				res.Changed = true
+			}
 		}
 		action := "unchanged"
 		if res.Changed {
@@ -438,4 +549,19 @@ func runInstallHooks(args []string, uninstall bool) {
 			fmt.Println("[companion] removed LaunchAgent")
 		}
 	}
+	if failed {
+		os.Exit(1)
+	}
+}
+
+func reportClaudeVersionCheck(out io.Writer, version string, err error) {
+	if err == nil {
+		fmt.Fprintf(out, "[claude] version check: %s (minimum %s) supported\n", version, install.MinClaudeCodeVersion)
+		return
+	}
+	if version != "" {
+		fmt.Fprintf(out, "[claude] version check: %s (minimum %s) unsupported: %v\n", version, install.MinClaudeCodeVersion, err)
+		return
+	}
+	fmt.Fprintf(out, "[claude] version check unavailable (minimum %s): %v\n", install.MinClaudeCodeVersion, err)
 }

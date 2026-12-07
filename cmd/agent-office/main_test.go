@@ -14,6 +14,66 @@ import (
 	"github.com/alexpalyan/agent-office/internal/install"
 )
 
+func execDoctorTest(rt config.Runtime, paths install.Paths, healthFn func(string, int) healthCheckResult, out *bytes.Buffer) {
+	execDoctorWithClaude(rt, paths, healthFn, out,
+		func(string) (string, error) { return "/fake/claude", nil },
+		func(string, ...string) ([]byte, error) { return []byte("[]"), nil },
+	)
+}
+
+func TestCheckClaudePluginReportsInstalledAndMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, want string
+		lookErr            bool
+		runErr             bool
+	}{
+		{name: "installed", output: `[{"id":"agent-office@agent-office","version":"1.2.3","enabled":true}]`, want: "installed (agent-office@agent-office v1.2.3)"},
+		{name: "disabled", output: `[{"id":"agent-office@agent-office","version":"1.2.3","enabled":false}]`, want: "disabled (agent-office@agent-office v1.2.3)"},
+		{name: "missing", output: `[]`, want: "not installed"},
+		{name: "cli missing", want: "unknown (claude CLI not found)", lookErr: true},
+		{name: "cli error", want: "check failed", runErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			checkClaudePlugin(&out,
+				func(string) (string, error) {
+					if tc.lookErr {
+						return "", os.ErrNotExist
+					}
+					return "/fake/claude", nil
+				},
+				func(string, ...string) ([]byte, error) {
+					if tc.runErr {
+						return []byte("permission denied"), os.ErrPermission
+					}
+					return []byte(tc.output), nil
+				},
+			)
+			if !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("output = %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestReportClaudeVersionCheckAlwaysReportsDryRunResult(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		err     error
+		want    string
+	}{
+		{version: "2.1.332", want: "supported"},
+		{version: "2.1.100", err: os.ErrInvalid, want: "unsupported"},
+		{err: os.ErrNotExist, want: "unavailable"},
+	} {
+		var out bytes.Buffer
+		reportClaudeVersionCheck(&out, tc.version, tc.err)
+		if !strings.Contains(out.String(), tc.want) || !strings.Contains(out.String(), install.MinClaudeCodeVersion) {
+			t.Fatalf("report=%q, want status %q and minimum version", out.String(), tc.want)
+		}
+	}
+}
+
 func TestOpenOfficeInBrowserRedirectFile(t *testing.T) {
 	home := t.TempDir()
 	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -117,7 +177,7 @@ func TestStopRefusesUnprovenAndDoctorNeverPrintsToken(t *testing.T) {
 
 	// Doctor never prints the token.
 	var docOut bytes.Buffer
-	execDoctor(
+	execDoctorTest(
 		config.Runtime{HomeDir: home, Port: 3334},
 		install.Paths{HomeDir: home, OfficeHome: home},
 		func(string, int) healthCheckResult { return healthCheckResult{} },
@@ -158,7 +218,7 @@ func TestDoctorChecksBinaryAndCodexWarning(t *testing.T) {
 
 	// 1. Hooks on PATH file without copy -> ok, no Stable: line.
 	var docOut bytes.Buffer
-	execDoctor(
+	execDoctorTest(
 		config.Runtime{HomeDir: home, Port: 3334},
 		paths,
 		func(string, int) healthCheckResult { return healthCheckResult{} },
@@ -181,7 +241,7 @@ func TestDoctorChecksBinaryAndCodexWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	var docOut2 bytes.Buffer
-	execDoctor(
+	execDoctorTest(
 		config.Runtime{HomeDir: home, Port: 3334},
 		paths,
 		func(string, int) healthCheckResult { return healthCheckResult{} },
@@ -196,7 +256,7 @@ func TestDoctorChecksBinaryAndCodexWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	var docOut2b bytes.Buffer
-	execDoctor(
+	execDoctorTest(
 		config.Runtime{HomeDir: home, Port: 3334},
 		paths,
 		func(string, int) healthCheckResult { return healthCheckResult{} },
@@ -216,7 +276,7 @@ func TestDoctorChecksBinaryAndCodexWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	var docOut3 bytes.Buffer
-	execDoctor(
+	execDoctorTest(
 		config.Runtime{HomeDir: home, Port: 3334},
 		paths,
 		func(string, int) healthCheckResult { return healthCheckResult{} },
