@@ -152,6 +152,7 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
       <div className="ac-state-row">
         <span className={`ac-state state-${isMain ? (insp.main?.state ?? session?.main?.state ?? 'unknown') : insp.state}`}>{stateText}</span>
         {elapsed && <span className="ac-elapsed" title={done ? tr('ui.agentCard.tookTitle') : tr('ui.agentCard.forTitle')}>{done ? tr('ui.agentCard.took', { elapsed }) : tr('ui.agentCard.for', { elapsed })}</span>}
+        {isMain && session?.controllable && <span className="ac-controllable" title={tr('ui.agentCard.controllable')}>Zentty</span>}
       </div>
 
       {isBoss ? (

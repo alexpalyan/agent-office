@@ -29,6 +29,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/server"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/alexpalyan/agent-office/web"
 )
 
@@ -300,6 +301,19 @@ func runStart(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			office.SetLocalControllableSessions(zentty.LivePanes(ctx, filepath.Join(rt.HomeDir, zentty.DirName)))
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 
 	// Stale sweep & agy presence ticker.
 	go func() {

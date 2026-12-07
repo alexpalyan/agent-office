@@ -605,6 +605,7 @@
       "close": "Закрити",
       "closeTitle": "Закрити (Esc)",
       "roleMain": "сесія {tool}",
+      "controllable": "Цим агентом можна керувати з офісу",
       "tookTitle": "скільки часу це зайняло",
       "forTitle": "скільки часу вже працює",
       "took": "зайняло {elapsed}",

@@ -572,6 +572,7 @@
       "close": "Close",
       "closeTitle": "Close (Esc)",
       "roleMain": "session {tool}",
+      "controllable": "This agent can be controlled from the office",
       "tookTitle": "how long it took",
       "forTitle": "how long it has been at it",
       "took": "took {elapsed}",

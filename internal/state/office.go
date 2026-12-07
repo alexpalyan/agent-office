@@ -105,6 +105,7 @@ type Session struct {
 	Title                    string         `json:"title,omitempty"`
 	Client                   string         `json:"client,omitempty"`
 	Origin                   string         `json:"origin,omitempty"`
+	Controllable             bool           `json:"controllable,omitempty"`
 	TranscriptPath           string         `json:"transcriptPath,omitempty"`
 	StartedAt                int64          `json:"startedAt"`
 	LastActivityAt           int64          `json:"lastActivityAt"`
@@ -170,33 +171,35 @@ type agyOpenStep struct {
 
 // Office coordinates sessions, agents, signals, status, recap, and broadcasts.
 type Office struct {
-	mu               sync.Mutex
-	homeDir          string
-	transcriptRoots  []string
-	sessions         map[string]*Session
-	agents           map[string]*Agent
-	subagentMap      map[string]string // subagentId -> officeAgentId
-	agyOpenSteps     map[string]agyOpenStep
-	activity         map[string][]ActivityEntry
-	toolCounts       map[string]map[string]int
-	agentSeq         int64
-	staleAfter       time.Duration
-	settings         Settings
-	broadcast        func(any)
-	i18n             *i18n.Store
-	Signals          *SignalStore
-	Status           *StatusStore
-	Recap            *Recap
-	Health           *Health
-	Registry         RegistrySource
-	Tasks            TasksSource
-	Transcript       transcript.Source
-	RemoteTranscript func(origin, sessionID, client string) []transcript.Entry
-	companionBoards  map[string]TaskBoard
-	Perms            *perms.Store
-	Notifier         *perms.Notifier
-	ChatDB           *chat.DB
-	PromptQueue      *chat.PromptQueue
+	mu                 sync.Mutex
+	homeDir            string
+	transcriptRoots    []string
+	sessions           map[string]*Session
+	agents             map[string]*Agent
+	subagentMap        map[string]string // subagentId -> officeAgentId
+	agyOpenSteps       map[string]agyOpenStep
+	activity           map[string][]ActivityEntry
+	toolCounts         map[string]map[string]int
+	agentSeq           int64
+	staleAfter         time.Duration
+	settings           Settings
+	broadcast          func(any)
+	i18n               *i18n.Store
+	Signals            *SignalStore
+	Status             *StatusStore
+	Recap              *Recap
+	Health             *Health
+	Registry           RegistrySource
+	Tasks              TasksSource
+	Transcript         transcript.Source
+	RemoteTranscript   func(origin, sessionID, client string) []transcript.Entry
+	companionBoards    map[string]TaskBoard
+	localControllable  map[string]bool
+	remoteControllable map[string]map[string]bool
+	Perms              *perms.Store
+	Notifier           *perms.Notifier
+	ChatDB             *chat.DB
+	PromptQueue        *chat.PromptQueue
 }
 
 // NewOffice creates the central Office state coordinator.
@@ -222,13 +225,15 @@ func NewOffice(
 			AnswerPermissions: true,
 			NotifyPermissions: true,
 		},
-		broadcast:       broadcast,
-		i18n:            i18nStore,
-		Signals:         NewSignalStore(),
-		Recap:           recap,
-		Transcript:      transcript.LocalSource{},
-		companionBoards: make(map[string]TaskBoard),
-		Perms:           perms.NewStore(broadcast),
+		broadcast:          broadcast,
+		i18n:               i18nStore,
+		Signals:            NewSignalStore(),
+		Recap:              recap,
+		Transcript:         transcript.LocalSource{},
+		companionBoards:    make(map[string]TaskBoard),
+		localControllable:  make(map[string]bool),
+		remoteControllable: make(map[string]map[string]bool),
+		Perms:              perms.NewStore(broadcast),
 	}
 	o.Status = NewStatusStore(func(sessionID string, cost float64) {
 		if o.Recap != nil {
@@ -930,6 +935,104 @@ func (o *Office) SessionsList(withText bool) []Session {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt < out[j].StartedAt })
 	return out
+}
+
+// SetLocalControllableSessions replaces the live local Zentty session set.
+func (o *Office) SetLocalControllableSessions(sessions map[string]string) {
+	set := make(map[string]bool, len(sessions))
+	for id := range sessions {
+		if id != "" {
+			set[id] = true
+		}
+	}
+	o.mu.Lock()
+	o.localControllable = set
+	events := o.refreshControllableLocked()
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	for _, event := range events {
+		if broadcast != nil {
+			broadcast(event)
+		}
+	}
+}
+
+// SetRemoteControllableSessions replaces one companion's scoped live session set.
+// IDs without this origin's prefix, or carrying another path component, are ignored.
+func (o *Office) SetRemoteControllableSessions(origin string, sessionIDs []string) {
+	if origin == "" {
+		return
+	}
+	prefix := origin + "/"
+	set := make(map[string]bool, len(sessionIDs))
+	for _, id := range sessionIDs {
+		if strings.HasPrefix(id, prefix) && len(id) > len(prefix) && !strings.Contains(strings.TrimPrefix(id, prefix), "/") {
+			set[id] = true
+		}
+	}
+	o.mu.Lock()
+	o.remoteControllable[origin] = set
+	events := o.refreshControllableLocked()
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	for _, event := range events {
+		if broadcast != nil {
+			broadcast(event)
+		}
+	}
+}
+
+// ClearRemoteControllableSessions removes a disconnected companion's live set.
+func (o *Office) ClearRemoteControllableSessions(origin string) {
+	if origin == "" {
+		return
+	}
+	o.mu.Lock()
+	delete(o.remoteControllable, origin)
+	events := o.refreshControllableLocked()
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	for _, event := range events {
+		if broadcast != nil {
+			broadcast(event)
+		}
+	}
+}
+
+func (o *Office) refreshControllableLocked() []map[string]any {
+	nowMs := time.Now().UnixMilli()
+	var events []map[string]any
+	for id, session := range o.sessions {
+		controllable := o.localControllable[id]
+		if !controllable {
+			for _, remote := range o.remoteControllable {
+				if remote[id] {
+					controllable = true
+					break
+				}
+			}
+		}
+		if session.Controllable == controllable {
+			continue
+		}
+		session.Controllable = controllable
+		event := o.sessionEventLocked(session, "session_registry", nowMs)
+		event["controllable"] = controllable
+		events = append(events, event)
+	}
+	return events
+}
+
+func (o *Office) isControllableLocked(id string) bool {
+	if o.localControllable[id] {
+		return true
+	}
+	for _, remote := range o.remoteControllable {
+		if remote[id] {
+			return true
+		}
+	}
+	return false
 }
 
 // ActiveSessionProjects returns active sessionId -> project map for TasksWatcher.
@@ -2047,6 +2150,7 @@ func (o *Office) createSessionLocked(id string, body map[string]any, nowMs int64
 		StartedAt:      nowMs,
 		LastActivityAt: nowMs,
 		Main:           SessionMain{State: "idle", UpdatedAt: nowMs},
+		Controllable:   o.isControllableLocked(id),
 	}
 	if pid, ok := toInt(body["pid"]); ok && pid > 0 {
 		s.HookPID = pid
@@ -2214,6 +2318,7 @@ func (o *Office) sessionEventLocked(s *Session, typ string, nowMs int64) map[str
 		"title":          s.Title,
 		"client":         s.Client,
 		"origin":         s.Origin,
+		"controllable":   s.Controllable,
 		"startedAt":      s.StartedAt,
 		"lastActivityAt": s.LastActivityAt,
 		"endedAt":        s.EndedAt,

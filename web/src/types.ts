@@ -229,6 +229,8 @@ export interface SessionInfo {
   client?: string
   /** Paired client account name (e.g. "work"), set by the server from the client key */
   origin?: string
+  /** true when the session's live pane is in a local Zentty instance */
+  controllable?: boolean
   state: 'active' | 'ended'
   reason?: string           // why it ended
   startedAt?: number
@@ -397,6 +399,7 @@ export interface OfficeEvent {
   lastStatusAt?: number
   // false while only Claude Code's session registry knows the session (no hook has reported)
   hooked?: boolean
+  controllable?: boolean
   // the session's registry entry; absent once its process has gone
   registry?: SessionRegistry
   // the name a chat @-mention uses for the session (server/prompt-queue.js)

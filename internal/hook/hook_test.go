@@ -17,6 +17,7 @@ import (
 
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *httptest.Server) {
@@ -30,6 +31,62 @@ func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *http
 	c := NewClient(home, 3334)
 	c.BaseURL = ts.URL
 	return c, home, ts
+}
+
+func TestClaudeHookRecordsAndRemovesZenttyPane(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_OFFICE_RUN", "")
+	t.Setenv("ZENTTY_PANE_ID", "pn_12345678-1234-1234-1234-123456789abc")
+	t.Setenv("ZENTTY_PANE_TOKEN", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", filepath.Join(home, "ipc", "zentty.sock"))
+	t.Setenv("ZENTTY_CLI_BIN", filepath.Join(home, "zentty"))
+	c := &Client{HomeDir: home}
+	input := `{"session_id":"claude-s1","hook_event_name":"SessionStart"}`
+	RunClaude(c, strings.NewReader(input), &bytes.Buffer{})
+	name, err := zentty.SessionFileName("claude-s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, zentty.DirName, name)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("pane record missing: %v", err)
+	}
+	before := info.ModTime()
+	RunClaude(c, strings.NewReader(input), &bytes.Buffer{})
+	info, err = os.Stat(path)
+	if err != nil || !info.ModTime().Equal(before) {
+		t.Fatalf("same hook event rewrote pane record: info=%v err=%v", info, err)
+	}
+	// SessionEnd cleanup does not depend on metadata still being present.
+	t.Setenv("ZENTTY_PANE_TOKEN", "")
+	RunClaude(c, strings.NewReader(`{"session_id":"claude-s1","hook_event_name":"SessionEnd"}`), &bytes.Buffer{})
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("pane record remains after SessionEnd: %v", err)
+	}
+}
+
+func TestCodexRelayRecordsNamespacedSessionOnlyWithValidZenttyEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_OFFICE_RUN", "")
+	t.Setenv("ZENTTY_PANE_ID", "pn_12345678-1234-1234-1234-123456789abc")
+	t.Setenv("ZENTTY_PANE_TOKEN", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", filepath.Join(home, "ipc", "zentty.sock"))
+	t.Setenv("ZENTTY_CLI_BIN", "")
+	c := &Client{HomeDir: home}
+	RunRelay(c, "codex", "PostToolUse", strings.NewReader(`{"session_id":"cx1"}`), &bytes.Buffer{})
+	name, _ := zentty.SessionFileName("codex:cx1")
+	if _, err := os.Stat(filepath.Join(home, zentty.DirName, name)); err != nil {
+		t.Fatalf("Codex pane record missing: %v", err)
+	}
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", "relative/zentty.sock")
+	badHome := t.TempDir()
+	c.HomeDir = badHome
+	RunRelay(c, "codex", "PostToolUse", strings.NewReader(`{"session_id":"cx2"}`), &bytes.Buffer{})
+	badName, _ := zentty.SessionFileName("codex:cx2")
+	if _, err := os.Stat(filepath.Join(badHome, zentty.DirName, badName)); !os.IsNotExist(err) {
+		t.Fatalf("invalid socket wrote a pane record: %v", err)
+	}
 }
 
 func makePermProof(token, nonce, id, decision string) string {

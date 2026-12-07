@@ -85,6 +85,50 @@ func TestSessionModelFallsBackToClaudeTranscript(t *testing.T) {
 	}
 }
 
+func TestControllableSessionsTrackLocalRemoteAndDisconnect(t *testing.T) {
+	var broadcasts []map[string]any
+	o := NewOffice(120, nil, nil, func(value any) {
+		if event, ok := value.(map[string]any); ok {
+			broadcasts = append(broadcasts, event)
+		}
+	})
+	o.SetLocalControllableSessions(map[string]string{"local-s1": "pn_12345678-1234-1234-1234-123456789abc"})
+	if _, errMsg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "local-s1"}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	if got := sessionControllable(o.SessionsList(false), "local-s1"); !got {
+		t.Fatal("local Zentty session was not marked controllable")
+	}
+	o.SetLocalControllableSessions(nil)
+	if got := sessionControllable(o.SessionsList(false), "local-s1"); got {
+		t.Fatal("local session remained controllable after pane disappeared")
+	}
+	if len(broadcasts) == 0 || broadcasts[len(broadcasts)-1]["type"] != "session_registry" || broadcasts[len(broadcasts)-1]["controllable"] != false {
+		t.Fatalf("control removal broadcast = %#v", broadcasts)
+	}
+
+	if _, errMsg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "work/codex:remote-1", "origin": "work", "client": "codex"}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	o.SetRemoteControllableSessions("work", []string{"evil/codex:remote-1", "work/other/nested", "work/codex:remote-1"})
+	if got := sessionControllable(o.SessionsList(false), "work/codex:remote-1"); !got {
+		t.Fatal("own-origin companion session was not marked controllable")
+	}
+	o.ClearRemoteControllableSessions("work")
+	if got := sessionControllable(o.SessionsList(false), "work/codex:remote-1"); got {
+		t.Fatal("remote session remained controllable after companion disconnect")
+	}
+}
+
+func sessionControllable(sessions []Session, id string) bool {
+	for _, session := range sessions {
+		if session.ID == id {
+			return session.Controllable
+		}
+	}
+	return false
+}
+
 func TestTranscriptModelFallbackIsClaudeOnlyAndRateLimited(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")

@@ -637,3 +637,30 @@ func TestStage8bStep3CompanionIsolationTranscriptAndReconnect(t *testing.T) {
 		t.Fatalf("expected /companion/ws to stay open after 100KB message: %v", err)
 	}
 }
+
+func TestCompanionZenttyPaneMessageScopesSessionIDsToOrigin(t *testing.T) {
+	office := state.NewOffice(120, nil, nil, nil)
+	if _, errMsg := office.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": "work/codex:thread-1", "origin": "work", "client": "codex",
+	}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	srv := &Server{office: office}
+	srv.handleCompanionMessage("work", []byte(`{"type":"zentty_panes","sessionIds":["codex:thread-1","evil/other","work/foreign/nested"]}`))
+	if !hasControllableSession(office.SessionsList(false), "work/codex:thread-1") {
+		t.Fatal("companion raw ID was not scoped to its authenticated origin")
+	}
+	srv.handleCompanionMessage("work", []byte(`{"type":"zentty_panes","sessionIds":[]}`))
+	if hasControllableSession(office.SessionsList(false), "work/codex:thread-1") {
+		t.Fatal("empty companion presence did not clear control state")
+	}
+}
+
+func hasControllableSession(sessions []state.Session, id string) bool {
+	for _, session := range sessions {
+		if session.ID == id {
+			return session.Controllable
+		}
+	}
+	return false
+}

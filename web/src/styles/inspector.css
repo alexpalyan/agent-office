@@ -121,6 +121,13 @@
 .ac-state.state-error             { color: var(--ac-danger); }
 .ac-state.state-completed         { color: var(--ac-quote); }
 .ac-elapsed { color: var(--ac-dim); font-size: 10px; }
+.ac-controllable {
+  color: var(--ac-ok);
+  font-size: 9px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 1px 4px;
+}
 
 .ac-section {
   padding: 5px 0 4px;

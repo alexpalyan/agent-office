@@ -221,12 +221,17 @@ func (s *Server) handleCompanionWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer func() {
+		cleared := false
 		s.companion.mu.Lock()
 		if s.companion.conns[origin] == cc {
 			delete(s.companion.conns, origin)
 			s.companion.status[origin] = CompanionStatus{Online: false, LastSeenAt: time.Now().UnixMilli()}
+			cleared = true
 		}
 		s.companion.mu.Unlock()
+		if cleared && s.office != nil {
+			s.office.ClearRemoteControllableSessions(origin)
+		}
 		_ = conn.Close(websocket.StatusNormalClosure, "")
 	}()
 
@@ -268,6 +273,7 @@ func (s *Server) handleCompanionMessage(origin string, data []byte) {
 		Type       string                         `json:"type"`
 		Entries    map[string]state.RegistryEntry `json:"entries"`
 		LiveIDs    []string                       `json:"liveIds"`
+		SessionIDs []string                       `json:"sessionIds"`
 		LogEntry   *agy.LogEntry                  `json:"entry"`
 		SessionID  string                         `json:"sessionId"`
 		Board      *state.TaskBoard               `json:"board"`
@@ -290,6 +296,23 @@ func (s *Server) handleCompanionMessage(origin string, data []byte) {
 				live[id] = true
 			}
 			s.office.EndExitedAgySessionsForOrigin(origin, live)
+		}
+	case "zentty_panes":
+		if s.office != nil {
+			prefix := origin + "/"
+			scoped := make([]string, 0, len(msg.SessionIDs))
+			for _, id := range msg.SessionIDs {
+				if strings.HasPrefix(id, prefix) {
+					if len(id) > len(prefix) && !strings.Contains(strings.TrimPrefix(id, prefix), "/") {
+						scoped = append(scoped, id)
+					}
+					continue
+				}
+				if id != "" && !strings.Contains(id, "/") {
+					scoped = append(scoped, prefix+id)
+				}
+			}
+			s.office.SetRemoteControllableSessions(origin, scoped)
 		}
 	case "agy_log":
 		if s.office != nil && msg.LogEntry != nil {

@@ -49,6 +49,9 @@ func RunRelay(c *Client, tool, event string, stdin io.Reader, stdout io.Writer) 
 	if name == "" {
 		name = safeEventName(tools.Short(payload["hook_event_name"], 60))
 	}
+	if os.Getenv("AGENT_OFFICE_RUN") != "1" {
+		updateZenttyPane(c, relaySessionID(tool, payload), tool, name == "SessionEnd")
+	}
 
 	reply := relayStaticReply(tool, name)
 	if reply == agyAsk && agySkipsPermissions(os.Getppid(), psLookup) {

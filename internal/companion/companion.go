@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/transcript"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/coder/websocket"
 )
 
@@ -187,6 +189,9 @@ func (r *Runner) runOnce(ctx context.Context) error {
 	if r.cfg.AgyPresenceDir != "" {
 		go r.presenceLoop(connCtx)
 	}
+	if r.cfg.HomeDir != "" {
+		go r.zenttyPanesLoop(connCtx)
+	}
 
 	go func() {
 		for {
@@ -208,6 +213,31 @@ func (r *Runner) runOnce(ctx context.Context) error {
 			return err
 		}
 		r.handleServerMessage(data)
+	}
+}
+
+func (r *Runner) zenttyPanesLoop(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	var previous string
+	sent := false
+	for {
+		live := zentty.LivePanes(ctx, filepath.Join(r.cfg.HomeDir, zentty.DirName))
+		ids := make([]string, 0, len(live))
+		for id := range live {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		key := strings.Join(ids, "\n")
+		if !sent || key != previous {
+			r.enqueue(map[string]any{"type": "zentty_panes", "sessionIds": ids})
+			previous, sent = key, true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 

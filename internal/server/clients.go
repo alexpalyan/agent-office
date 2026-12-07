@@ -285,5 +285,8 @@ func (s *Server) handlePostClientRevoke(w http.ResponseWriter, _ *http.Request, 
 	if s.companion != nil {
 		s.companion.CloseByClient(name)
 	}
+	if s.office != nil {
+		s.office.ClearRemoteControllableSessions(name)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 }
