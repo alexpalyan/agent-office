@@ -1231,6 +1231,7 @@
       "whenIdle": "it is not working now, so it gets it when its next turn ends (the office cannot start a turn by itself: give it any prompt in its terminal)",
       "queued": "📨 Queued for {name}: {when}",
       "queuedInLine": "📨 Queued for {name} (#{position} in line): {when}",
+      "immediateDeliveryFailed": "⚠️ Immediate delivery to {name} failed; the prompt will arrive at the end of its turn",
       "needsToken": "🔒 {command} needs the office auth token — run {script} from the office checkout, which sends it (see README › Chat)"
     },
     "agents": {

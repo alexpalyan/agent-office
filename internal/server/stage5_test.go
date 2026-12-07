@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
@@ -116,6 +117,11 @@ func TestStage5HookToolRoutes(t *testing.T) {
 
 func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 	home := t.TempDir()
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte("#!/bin/sh\nexit 9\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin)
 	tokens, err := auth.LoadOrInit(home)
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +167,24 @@ func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("authed /chat @mention = %d, want 200", resp.StatusCode)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	readyForStop := false
+	for time.Now().Before(deadline) {
+		delivered := false
+		for _, session := range office.SessionsList(false) {
+			if session.ID == "codex:c-stop-1" && session.Main.LastPromptAt > 0 {
+				delivered = true
+			}
+		}
+		if delivered && len(pq.List("codex:c-stop-1")) == 1 {
+			readyForStop = true
+			break // Immediate delivery failed and restored the prompt before exercising Stop.
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !readyForStop {
+		t.Fatal("immediate Codex failure did not restore prompt for Stop")
 	}
 	markerPath, ok := chat.MarkerPath(filepath.Join(home, chat.MarkerDirName), "codex:c-stop-1")
 	if !ok {

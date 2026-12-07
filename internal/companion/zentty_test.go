@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
@@ -55,6 +56,34 @@ func TestZenttyPanesLoopSendsOnlySessionIDsInitially(t *testing.T) {
 	for _, secret := range []string{record.Token, record.PaneID, record.Socket} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("companion message leaked local pane data: %s", raw)
+		}
+	}
+}
+
+func TestDeliverPromptRejectsForeignToolAndScopedSession(t *testing.T) {
+	runner := NewRunner(Config{Client: auth.ClientConfig{Name: "work"}})
+	runner.sendCh = make(chan []byte, 2)
+	for _, input := range []string{
+		`{"type":"deliver_prompt","requestId":"r1","sessionId":"codex:thread","tool":"antigravity","text":"must not run"}`,
+		`{"type":"deliver_prompt","requestId":"r2","sessionId":"other/codex:thread","tool":"codex","text":"must not run"}`,
+	} {
+		runner.handleServerMessage([]byte(input))
+		select {
+		case raw := <-runner.sendCh:
+			var got struct {
+				Type      string `json:"type"`
+				RequestID string `json:"requestId"`
+				OK        bool   `json:"ok"`
+				Reason    string `json:"reason"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Type != "deliver_result" || got.OK || got.Reason == "" {
+				t.Fatalf("response = %s", raw)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("rejection result was not sent")
 		}
 	}
 }

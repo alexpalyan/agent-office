@@ -16,6 +16,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/companion"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/perms"
@@ -320,6 +321,130 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 	}
 	// Ensure perms package import is used cleanly (sanity check on Record type).
 	_ = perms.DefaultWaitMs
+}
+
+func TestCodexPromptDeliveryFailureRequeuesAndSuccessClaims(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		script     string
+		wantQueued bool
+	}{
+		{name: "success", script: "exit 0", wantQueued: false},
+		{name: "failure", script: "exit 9", wantQueued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fake := filepath.Join(dir, "codex")
+			if err := os.WriteFile(fake, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			home := t.TempDir()
+			db, err := chat.OpenDB(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+			office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
+			office.ConfigureStorage(home, nil, db, pq)
+			srv := New(config.Runtime{HomeDir: home}, nil, Options{Office: office})
+			added := pq.Add("codex:thread-abc", "quoted \"prompt\"\nsecond line", "boss")
+			if !added.OK {
+				t.Fatal("could not queue test prompt")
+			}
+			srv.deliverCodexPrompt(chat.MentionTarget{ID: "codex:thread-abc", Client: "codex"}, *added.Item)
+			items := pq.List("codex:thread-abc")
+			if gotQueued := len(items) != 0; gotQueued != tc.wantQueued {
+				t.Fatalf("queue after delivery = %+v, wantQueued=%t", items, tc.wantQueued)
+			}
+			if tc.wantQueued && (items[0].ID != added.Item.ID || items[0].Text != added.Item.Text) {
+				t.Fatalf("failed delivery did not restore original prompt first: %+v", items)
+			}
+			if !tc.wantQueued {
+				return
+			}
+			msgs, err := db.GetMessages(chat.GetMessagesOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, msg := range msgs {
+				if strings.Contains(msg.Text, "Immediate delivery") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected immediate-delivery fallback system line, got %+v", msgs)
+			}
+		})
+	}
+}
+
+func TestNonCodexPromptRemainsQueuedForStop(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.NewTokens()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := chat.OpenDB(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	store := i18n.NewStore(web.Locales, "locales")
+	office := state.NewOffice(120, store, nil, nil)
+	office.ConfigureStorage(home, nil, db, pq)
+	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "sessionabc", "title": "Session", "hooked": true}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
+	req := httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(`{"sender":"boss","text":"@session prompt for later"}`))
+	req.Header.Set("Authorization", "Bearer "+tokens.UIToken)
+	rr := httptest.NewRecorder()
+	srv.handlePostChat(rr, req, []byte(`{"sender":"boss","text":"@session prompt for later"}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /chat = %d %s", rr.Code, rr.Body.String())
+	}
+	items := pq.List("sessionabc")
+	if len(items) != 1 || items[0].Text != "prompt for later" {
+		t.Fatalf("non-Codex prompt was not left queued for Stop: %+v", items)
+	}
+}
+
+func TestCodexCompanionPromptRPCScopesAndCorrelates(t *testing.T) {
+	h := NewCompanionHub()
+	cc := &companionConn{origin: "work", send: make(chan []byte, 1)}
+	h.conns["work"] = cc
+	done := make(chan control.Result, 1)
+	go func() {
+		done <- h.DeliverPrompt(context.Background(), "work", "work/codex:thread", "codex", "secret text")
+	}()
+	var request map[string]any
+	select {
+	case raw := <-cc.send:
+		if err := json.Unmarshal(raw, &request); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no companion delivery request")
+	}
+	if request["type"] != "deliver_prompt" || request["sessionId"] != "codex:thread" || request["text"] != "secret text" {
+		t.Fatalf("request = %#v", request)
+	}
+	h.deliverResult("work", request["requestId"].(string), control.Result{OK: true})
+	select {
+	case result := <-done:
+		if !result.OK {
+			t.Fatalf("delivery result = %+v", result)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("delivery result did not resolve")
+	}
+	if got := h.DeliverPrompt(context.Background(), "work", "other/codex:thread", "codex", "x"); got.OK || got.Reason != "bad-session" {
+		t.Fatalf("foreign session result = %+v", got)
+	}
 }
 
 func TestStage8bAgentIsolationAndClientHookStopE2E(t *testing.T) {

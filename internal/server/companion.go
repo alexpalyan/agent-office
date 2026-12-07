@@ -10,6 +10,7 @@ import (
 
 	"github.com/alexpalyan/agent-office/internal/agy"
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/coder/websocket"
@@ -33,20 +34,95 @@ type transcriptWaiter struct {
 	ch        chan []transcript.Entry
 }
 
+type deliveryWaiter struct {
+	origin string
+	ch     chan control.Result
+}
+
 // CompanionHub manages authenticated client companion WebSockets and transcript RPCs.
 type CompanionHub struct {
-	mu      sync.Mutex
-	conns   map[string]*companionConn
-	status  map[string]CompanionStatus
-	pending map[string]*transcriptWaiter
+	mu         sync.Mutex
+	conns      map[string]*companionConn
+	status     map[string]CompanionStatus
+	pending    map[string]*transcriptWaiter
+	deliveries map[string]*deliveryWaiter
 }
 
 // NewCompanionHub creates a CompanionHub.
 func NewCompanionHub() *CompanionHub {
 	return &CompanionHub{
-		conns:   make(map[string]*companionConn),
-		status:  make(map[string]CompanionStatus),
-		pending: make(map[string]*transcriptWaiter),
+		conns:      make(map[string]*companionConn),
+		status:     make(map[string]CompanionStatus),
+		pending:    make(map[string]*transcriptWaiter),
+		deliveries: make(map[string]*deliveryWaiter),
+	}
+}
+
+// DeliverPrompt asks the authenticated companion for origin to deliver text to a local session.
+func (h *CompanionHub) DeliverPrompt(ctx context.Context, origin, scopedSessionID, tool, text string) control.Result {
+	prefix := origin + "/"
+	if h == nil || origin == "" || !strings.HasPrefix(scopedSessionID, prefix) {
+		return control.Result{Reason: "bad-session"}
+	}
+	rawID := strings.TrimPrefix(scopedSessionID, prefix)
+	if rawID == "" || strings.Contains(rawID, "/") {
+		return control.Result{Reason: "bad-session"}
+	}
+	h.mu.Lock()
+	cc := h.conns[origin]
+	h.mu.Unlock()
+	if cc == nil {
+		return control.Result{Reason: "companion-offline"}
+	}
+	reqID, err := auth.RandomHex(8)
+	if err != nil {
+		return control.Result{Reason: "request-failed"}
+	}
+	payload, err := json.Marshal(map[string]any{
+		"type": "deliver_prompt", "requestId": reqID, "sessionId": rawID, "tool": tool, "text": text,
+	})
+	if err != nil {
+		return control.Result{Reason: "request-failed"}
+	}
+	w := &deliveryWaiter{origin: origin, ch: make(chan control.Result, 1)}
+	h.mu.Lock()
+	h.deliveries[reqID] = w
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.deliveries, reqID)
+		h.mu.Unlock()
+	}()
+	select {
+	case cc.send <- payload:
+	default:
+		return control.Result{Reason: "companion-unavailable"}
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	select {
+	case result := <-w.ch:
+		return result
+	case <-waitCtx.Done():
+		return control.Result{Reason: "companion-timeout"}
+	}
+}
+
+func (h *CompanionHub) deliverResult(origin, reqID string, result control.Result) {
+	if h == nil || reqID == "" || origin == "" {
+		return
+	}
+	h.mu.Lock()
+	w := h.deliveries[reqID]
+	if w != nil && w.origin != origin {
+		w = nil
+	}
+	h.mu.Unlock()
+	if w != nil {
+		select {
+		case w.ch <- result:
+		default:
+		}
 	}
 }
 
@@ -279,6 +355,8 @@ func (s *Server) handleCompanionMessage(origin string, data []byte) {
 		Board      *state.TaskBoard               `json:"board"`
 		RequestID  string                         `json:"requestId"`
 		Transcript []transcript.Entry             `json:"transcript"`
+		OK         bool                           `json:"ok"`
+		Reason     string                         `json:"reason"`
 	}
 	if json.Unmarshal(data, &msg) != nil {
 		return
@@ -333,6 +411,10 @@ func (s *Server) handleCompanionMessage(origin string, data []byte) {
 	case "transcript_response":
 		if s.companion != nil {
 			s.companion.deliverTranscript(origin, msg.RequestID, msg.SessionID, msg.Transcript)
+		}
+	case "deliver_result":
+		if s.companion != nil {
+			s.companion.deliverResult(origin, msg.RequestID, control.Result{OK: msg.OK, Reason: msg.Reason})
 		}
 	}
 }

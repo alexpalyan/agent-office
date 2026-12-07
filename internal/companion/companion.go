@@ -13,6 +13,7 @@ import (
 
 	"github.com/alexpalyan/agent-office/internal/agy"
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
@@ -325,11 +326,28 @@ func (r *Runner) handleServerMessage(data []byte) {
 		RequestID string `json:"requestId"`
 		SessionID string `json:"sessionId"`
 		Client    string `json:"client"`
+		Tool      string `json:"tool"`
+		Text      string `json:"text"`
 	}
 	if json.Unmarshal(data, &msg) != nil {
 		return
 	}
-	if msg.Type != "transcript_request" || msg.RequestID == "" || msg.SessionID == "" {
+	if msg.RequestID == "" || msg.SessionID == "" {
+		return
+	}
+	if msg.Type == "deliver_prompt" {
+		result := control.Result{Reason: "bad-session"}
+		if strings.Contains(msg.SessionID, "/") {
+			result = control.Result{Reason: "bad-session"}
+		} else if msg.Tool != "codex" {
+			result = control.Result{Reason: "unsupported-tool"}
+		} else {
+			result = control.Deliver(context.Background(), control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text})
+		}
+		r.enqueue(map[string]any{"type": "deliver_result", "requestId": msg.RequestID, "ok": result.OK, "reason": result.Reason})
+		return
+	}
+	if msg.Type != "transcript_request" {
 		return
 	}
 	if !strings.HasPrefix(msg.SessionID, r.cfg.Client.Name+"/") {

@@ -10,11 +10,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/perms"
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/tools"
@@ -29,16 +31,17 @@ const (
 
 // Server serves the embedded Agent Office UI, HTTP API, and /ws stream.
 type Server struct {
-	rt          config.Runtime
-	bootAt      time.Time
-	uiFS        fs.FS
-	boundPort   int
-	tokens      *auth.Tokens
-	clients     *auth.ClientStore
-	office      *state.Office
-	hub         *Hub
-	companion   *CompanionHub
-	videoPaused bool
+	rt               config.Runtime
+	bootAt           time.Time
+	uiFS             fs.FS
+	boundPort        int
+	tokens           *auth.Tokens
+	clients          *auth.ClientStore
+	office           *state.Office
+	hub              *Hub
+	companion        *CompanionHub
+	videoPaused      bool
+	promptDeliveryMu sync.Mutex
 }
 
 // Options configures optional runtime subsystems for Server.
@@ -689,10 +692,16 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 					break
 				}
 			}
+			immediateCodex := added.Position == 1 && isOwnedCodexSession(*res.Session)
 			if added.Position > 1 {
 				s.office.SystemLine(s.office.T("server.system.queuedInLine", map[string]any{"name": name, "position": added.Position, "when": when}))
-			} else {
+			} else if !immediateCodex {
 				s.office.SystemLine(s.office.T("server.system.queued", map[string]any{"name": name, "when": when}))
+			}
+			if immediateCodex {
+				target := *res.Session
+				item := *added.Item
+				go s.deliverCodexPrompt(target, item)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": true,
@@ -723,6 +732,49 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) deliverCodexPrompt(session chat.MentionTarget, item chat.QueuedPrompt) {
+	if !isOwnedCodexSession(session) {
+		return
+	}
+	s.promptDeliveryMu.Lock()
+	defer s.promptDeliveryMu.Unlock()
+	claimed := s.office.DeliverQueuedPrompt(session.ID)
+	if claimed == nil {
+		return // Another delivery path won the atomic claim.
+	}
+	if claimed.ID != item.ID {
+		s.office.PromptQueue.Requeue(session.ID, *claimed)
+		return // A previous delivery worker already claimed this prompt.
+	}
+	for claimed != nil {
+		var result control.Result
+		if session.Origin != "" {
+			result = s.companion.DeliverPrompt(context.Background(), session.Origin, session.ID, "codex", claimed.Text)
+		} else {
+			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "codex", Text: claimed.Text})
+		}
+		if !result.OK {
+			if s.office.PromptQueue != nil {
+				s.office.PromptQueue.Requeue(session.ID, *claimed)
+			}
+			s.office.SystemLine(s.office.T("server.system.immediateDeliveryFailed", map[string]any{"name": chat.MentionName(session)}))
+			return
+		}
+		claimed = s.office.DeliverQueuedPrompt(session.ID)
+	}
+}
+
+func isOwnedCodexSession(session chat.MentionTarget) bool {
+	if session.Client != "codex" {
+		return false
+	}
+	if session.Origin == "" {
+		return strings.HasPrefix(session.ID, "codex:") && !strings.Contains(session.ID, "/")
+	}
+	prefix := session.Origin + "/"
+	return strings.HasPrefix(session.ID, prefix) && !strings.Contains(strings.TrimPrefix(session.ID, prefix), "/")
 }
 
 func (s *Server) handleSlashCommand(cmd string) string {

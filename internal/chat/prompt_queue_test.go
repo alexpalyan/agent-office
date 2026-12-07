@@ -105,3 +105,20 @@ func TestPromptQueueFlow(t *testing.T) {
 		t.Fatalf("expected codex marker to be removed after claim")
 	}
 }
+
+func TestPromptQueueRequeueReturnsClaimedItemToFront(t *testing.T) {
+	q := NewPromptQueue(filepath.Join(t.TempDir(), MarkerDirName))
+	first := q.Add("codex:thread-1", "first", "Boss")
+	second := q.Add("codex:thread-1", "second", "Boss")
+	claimed := q.Claim("codex:thread-1")
+	if claimed == nil || claimed.ID != first.Item.ID {
+		t.Fatalf("Claim() = %+v, want first item", claimed)
+	}
+	if !q.Requeue("codex:thread-1", *claimed) {
+		t.Fatal("Requeue() returned false")
+	}
+	items := q.List("codex:thread-1")
+	if len(items) != 2 || items[0].ID != first.Item.ID || items[1].ID != second.Item.ID {
+		t.Fatalf("List() = %+v, want original FIFO order", items)
+	}
+}
