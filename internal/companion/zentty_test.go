@@ -87,3 +87,34 @@ func TestDeliverPromptRejectsForeignToolAndScopedSession(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliverPromptDoesNotBlockWebSocketMessageHandler(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nexec /bin/sleep 0.3\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	runner := NewRunner(Config{Client: auth.ClientConfig{Name: "work"}})
+	runner.sendCh = make(chan []byte, 1)
+	started := time.Now()
+	runner.handleServerMessage([]byte(`{"type":"deliver_prompt","requestId":"slow","sessionId":"codex:thread","tool":"codex","text":"prompt"}`))
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("handleServerMessage blocked for %s", elapsed)
+	}
+	select {
+	case raw := <-runner.sendCh:
+		var got struct {
+			Type      string `json:"type"`
+			RequestID string `json:"requestId"`
+			OK        bool   `json:"ok"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Type != "deliver_result" || got.RequestID != "slow" || !got.OK {
+			t.Fatalf("response = %s", raw)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("delivery result was not sent")
+	}
+}

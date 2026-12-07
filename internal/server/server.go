@@ -31,17 +31,23 @@ const (
 
 // Server serves the embedded Agent Office UI, HTTP API, and /ws stream.
 type Server struct {
-	rt               config.Runtime
-	bootAt           time.Time
-	uiFS             fs.FS
-	boundPort        int
-	tokens           *auth.Tokens
-	clients          *auth.ClientStore
-	office           *state.Office
-	hub              *Hub
-	companion        *CompanionHub
-	videoPaused      bool
-	promptDeliveryMu sync.Mutex
+	rt            config.Runtime
+	bootAt        time.Time
+	uiFS          fs.FS
+	boundPort     int
+	tokens        *auth.Tokens
+	clients       *auth.ClientStore
+	office        *state.Office
+	hub           *Hub
+	companion     *CompanionHub
+	videoPaused   bool
+	promptLocksMu sync.Mutex
+	promptLocks   map[string]*sessionPromptLock
+}
+
+type sessionPromptLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // Options configures optional runtime subsystems for Server.
@@ -738,8 +744,8 @@ func (s *Server) deliverCodexPrompt(session chat.MentionTarget, item chat.Queued
 	if !isOwnedCodexSession(session) {
 		return
 	}
-	s.promptDeliveryMu.Lock()
-	defer s.promptDeliveryMu.Unlock()
+	unlock := s.lockPromptSession(session.ID)
+	defer unlock()
 	claimed := s.office.DeliverQueuedPrompt(session.ID)
 	if claimed == nil {
 		return // Another delivery path won the atomic claim.
@@ -763,6 +769,30 @@ func (s *Server) deliverCodexPrompt(session chat.MentionTarget, item chat.Queued
 			return
 		}
 		claimed = s.office.DeliverQueuedPrompt(session.ID)
+	}
+}
+
+func (s *Server) lockPromptSession(sessionID string) func() {
+	s.promptLocksMu.Lock()
+	if s.promptLocks == nil {
+		s.promptLocks = make(map[string]*sessionPromptLock)
+	}
+	lock := s.promptLocks[sessionID]
+	if lock == nil {
+		lock = &sessionPromptLock{}
+		s.promptLocks[sessionID] = lock
+	}
+	lock.refs++
+	s.promptLocksMu.Unlock()
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		s.promptLocksMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(s.promptLocks, sessionID)
+		}
+		s.promptLocksMu.Unlock()
 	}
 }
 

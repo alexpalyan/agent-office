@@ -336,15 +336,17 @@ func (r *Runner) handleServerMessage(data []byte) {
 		return
 	}
 	if msg.Type == "deliver_prompt" {
-		result := control.Result{Reason: "bad-session"}
-		if strings.Contains(msg.SessionID, "/") {
-			result = control.Result{Reason: "bad-session"}
-		} else if msg.Tool != "codex" {
-			result = control.Result{Reason: "unsupported-tool"}
-		} else {
-			result = control.Deliver(context.Background(), control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text})
-		}
-		r.enqueue(map[string]any{"type": "deliver_result", "requestId": msg.RequestID, "ok": result.OK, "reason": result.Reason})
+		go func() {
+			result := control.Result{Reason: "bad-session"}
+			if strings.Contains(msg.SessionID, "/") {
+				result = control.Result{Reason: "bad-session"}
+			} else if msg.Tool != "codex" {
+				result = control.Result{Reason: "unsupported-tool"}
+			} else {
+				result = control.Deliver(context.Background(), control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text})
+			}
+			r.enqueue(map[string]any{"type": "deliver_result", "requestId": msg.RequestID, "ok": result.OK, "reason": result.Reason})
+		}()
 		return
 	}
 	if msg.Type != "transcript_request" {

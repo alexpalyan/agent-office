@@ -447,6 +447,41 @@ func TestCodexCompanionPromptRPCScopesAndCorrelates(t *testing.T) {
 	}
 }
 
+func TestPromptDeliveryLocksArePerSession(t *testing.T) {
+	srv := &Server{}
+	unlockA := srv.lockPromptSession("session-a")
+
+	otherSession := make(chan struct{})
+	go func() {
+		unlock := srv.lockPromptSession("session-b")
+		close(otherSession)
+		unlock()
+	}()
+	select {
+	case <-otherSession:
+	case <-time.After(time.Second):
+		t.Fatal("delivery for session-b was blocked by session-a")
+	}
+
+	sameSession := make(chan struct{})
+	go func() {
+		unlock := srv.lockPromptSession("session-a")
+		close(sameSession)
+		unlock()
+	}()
+	select {
+	case <-sameSession:
+		t.Fatal("concurrent delivery for the same session was not serialized")
+	case <-time.After(25 * time.Millisecond):
+	}
+	unlockA()
+	select {
+	case <-sameSession:
+	case <-time.After(time.Second):
+		t.Fatal("waiting delivery for session-a did not resume")
+	}
+}
+
 func TestStage8bAgentIsolationAndClientHookStopE2E(t *testing.T) {
 	home := t.TempDir()
 	tokens, err := auth.LoadOrInit(home)

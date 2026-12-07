@@ -42,7 +42,7 @@ func Deliver(ctx context.Context, req Request) Result {
 	ctx, cancel := context.WithTimeout(ctx, codexTimeout)
 	defer cancel()
 	home, _ := os.UserHomeDir()
-	cmd := exec.CommandContext(ctx, bin, "queue", "--thread", threadID, "--message", req.Text)
+	cmd := exec.CommandContext(ctx, bin, "queue", "--thread="+threadID, "--message="+req.Text)
 	if home != "" {
 		cmd.Dir = home
 	}

@@ -23,7 +23,7 @@ func TestDeliverCodexPassesExactArgs(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args.bin")
 	fakeCodex(t, `printf '%s\0' "$@" > "$ARGS_FILE"`)
 	t.Setenv("ARGS_FILE", argsFile)
-	text := "line one with spaces, \"quotes\"\nsecond line"
+	text := "-x\n--help\n- пункт списку"
 	got := Deliver(context.Background(), Request{SessionID: "codex:thread-123", Tool: "codex", Text: text})
 	if !got.OK {
 		t.Fatalf("Deliver() = %+v", got)
@@ -33,7 +33,7 @@ func TestDeliverCodexPassesExactArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	want := []string{"queue", "--thread", "thread-123", "--message", text}
+	want := []string{"queue", "--thread=thread-123", "--message=" + text}
 	if len(args) != len(want) {
 		t.Fatalf("args = %#v", args)
 	}
