@@ -1,0 +1,16 @@
+{
+  "name": "agent-office",
+  "version": "0.1.0",
+  "description": "Keeps Agent Office subagent token and context meters up to date.",
+  "author": {
+    "name": "Agent Office"
+  },
+  "userConfig": {
+    "binPath": {
+      "type": "string",
+      "title": "Agent Office binary path",
+      "description": "Absolute path to the agent-office executable.",
+      "required": false
+    }
+  }
+}
