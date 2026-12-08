@@ -41,6 +41,122 @@ func Deliver(ctx context.Context, req Request) Result {
 	}
 }
 
+// Interrupt sends Escape to a fresh, verified Zentty pane for a session.
+func Interrupt(parent context.Context, req Request) Result {
+	record, target, cli, result := findZenttyPane(parent, req)
+	if !result.OK {
+		return result
+	}
+	wantTool := zenttyToolName(req.Tool)
+	if wantTool == "" {
+		return Result{Reason: "unsupported-tool"}
+	}
+	if !matchesZenttyTool(target.AgentTool, wantTool) {
+		return Result{Reason: "not-in-zentty"}
+	}
+	switch target.AgentStatus {
+	case "idle":
+		return Result{OK: true, Reason: "already-idle"}
+	case "running":
+	default:
+		return Result{Reason: "not-running"}
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "pane", "send-key", "--pane-id="+record.PaneID, "--pane-token="+record.Token, "Escape")
+	cmd.Env = zentty.CommandEnv(record.Socket)
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return Result{Reason: "timeout"}
+		}
+		return Result{Reason: "zentty-failed"}
+	}
+	return Result{OK: true}
+}
+
+func matchesZenttyTool(actual, expected string) bool {
+	actual = strings.ToLower(strings.TrimSpace(actual))
+	switch expected {
+	case "Claude":
+		return actual == "claude" || actual == "claude code"
+	case "Codex":
+		return actual == "codex" || actual == "openai codex"
+	case "Antigravity":
+		return actual == "antigravity" || actual == "antigravity cli"
+	default:
+		return false
+	}
+}
+
+func zenttyToolName(tool string) string {
+	switch tool {
+	case "claude":
+		return "Claude"
+	case "codex":
+		return "Codex"
+	case "antigravity":
+		return "Antigravity"
+	default:
+		return ""
+	}
+}
+
+// findZenttyPane shares record validation and the fresh pane-list lookup across
+// prompt delivery and interruption. It never exposes the pane token.
+func findZenttyPane(parent context.Context, req Request) (zentty.PaneRecord, *paneStatus, string, Result) {
+	prefix := req.Tool + ":"
+	switch req.Tool {
+	case "claude":
+		if req.SessionID == "" || strings.ContainsAny(req.SessionID, ":/") {
+			return zentty.PaneRecord{}, nil, "", Result{Reason: "bad-session"}
+		}
+	case "codex", "antigravity":
+		if !strings.HasPrefix(req.SessionID, prefix) || strings.Contains(strings.TrimPrefix(req.SessionID, prefix), "/") || strings.TrimPrefix(req.SessionID, prefix) == "" {
+			return zentty.PaneRecord{}, nil, "", Result{Reason: "bad-session"}
+		}
+	default:
+		return zentty.PaneRecord{}, nil, "", Result{Reason: "unsupported-tool"}
+	}
+	record, ok := zentty.FindPaneRecord(config.LoadRuntime().HomeDir, req.SessionID)
+	if !ok || record.Tool != req.Tool || record.WorklaneID == "" {
+		return zentty.PaneRecord{}, nil, "", Result{Reason: "not-in-zentty"}
+	}
+	cli := record.CLI
+	if cli == "" {
+		cli = zentty.DefaultCLIPath
+	}
+	if !filepath.IsAbs(cli) || filepath.Base(cli) != "zentty" {
+		return zentty.PaneRecord{}, nil, "", Result{Reason: "zentty-unavailable"}
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "pane", "list", "--json", "--worklane-id="+record.WorklaneID)
+	cmd.Env = zentty.CommandEnv(record.Socket)
+	output, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return zentty.PaneRecord{}, nil, "", Result{Reason: "timeout"}
+		}
+		return zentty.PaneRecord{}, nil, "", Result{Reason: "zentty-failed"}
+	}
+	var panes []paneStatus
+	if json.Unmarshal(output, &panes) != nil {
+		var envelope struct {
+			Panes []paneStatus `json:"panes"`
+		}
+		if json.Unmarshal(output, &envelope) != nil || envelope.Panes == nil {
+			return zentty.PaneRecord{}, nil, "", Result{Reason: "zentty-failed"}
+		}
+		panes = envelope.Panes
+	}
+	for i := range panes {
+		if panes[i].ID == record.PaneID {
+			return record, &panes[i], cli, Result{OK: true}
+		}
+	}
+	return zentty.PaneRecord{}, nil, "", Result{Reason: "not-in-zentty"}
+}
+
 func deliverCodex(ctx context.Context, req Request) Result {
 	threadID, ok := strings.CutPrefix(req.SessionID, "codex:")
 	if !ok || threadID == "" || strings.Contains(threadID, "/") {
@@ -77,53 +193,11 @@ type paneStatus struct {
 }
 
 func deliverAntigravity(parent context.Context, req Request) Result {
-	if !strings.HasPrefix(req.SessionID, "antigravity:") || strings.Contains(req.SessionID, "/") {
-		return Result{Reason: "bad-session"}
+	record, target, cli, result := findZenttyPane(parent, req)
+	if !result.OK {
+		return result
 	}
-	record, ok := zentty.FindPaneRecord(config.LoadRuntime().HomeDir, req.SessionID)
-	if !ok || record.Tool != "antigravity" || record.WorklaneID == "" {
-		return Result{Reason: "not-in-zentty"}
-	}
-	cli := record.CLI
-	if cli == "" {
-		cli = zentty.DefaultCLIPath
-	}
-	if !filepath.IsAbs(cli) || filepath.Base(cli) != "zentty" {
-		return Result{Reason: "zentty-unavailable"}
-	}
-
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
-	defer cancel()
-	listCmd := exec.CommandContext(ctx, cli, "pane", "list", "--json", "--worklane-id="+record.WorklaneID)
-	listCmd.Env = zentty.CommandEnv(record.Socket)
-	output, err := listCmd.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			return Result{Reason: "timeout"}
-		}
-		return Result{Reason: "zentty-failed"}
-	}
-	var panes []paneStatus
-	if json.Unmarshal(output, &panes) != nil {
-		var envelope struct {
-			Panes []paneStatus `json:"panes"`
-		}
-		if json.Unmarshal(output, &envelope) != nil || envelope.Panes == nil {
-			return Result{Reason: "zentty-failed"}
-		}
-		panes = envelope.Panes
-	}
-	var target *paneStatus
-	for i := range panes {
-		if panes[i].ID == record.PaneID {
-			target = &panes[i]
-			break
-		}
-	}
-	if target == nil {
-		return Result{Reason: "not-in-zentty"}
-	}
-	if !strings.EqualFold(strings.TrimSpace(target.AgentTool), "Antigravity") || target.AgentStatus != "idle" {
+	if !matchesZenttyTool(target.AgentTool, zenttyToolName(req.Tool)) || target.AgentStatus != "idle" {
 		return Result{Reason: "not-idle"}
 	}
 

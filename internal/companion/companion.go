@@ -335,17 +335,28 @@ func (r *Runner) handleServerMessage(data []byte) {
 	if msg.RequestID == "" || msg.SessionID == "" {
 		return
 	}
-	if msg.Type == "deliver_prompt" {
+	if msg.Type == "deliver_prompt" || msg.Type == "interrupt" {
 		go func() {
 			result := control.Result{Reason: "bad-session"}
 			if strings.Contains(msg.SessionID, "/") {
 				result = control.Result{Reason: "bad-session"}
-			} else if msg.Tool != "codex" && msg.Tool != "antigravity" {
+			} else if msg.Type == "interrupt" && msg.Tool != "claude" && msg.Tool != "codex" && msg.Tool != "antigravity" {
+				result = control.Result{Reason: "unsupported-tool"}
+			} else if msg.Type == "deliver_prompt" && msg.Tool != "codex" && msg.Tool != "antigravity" {
 				result = control.Result{Reason: "unsupported-tool"}
 			} else {
-				result = control.Deliver(context.Background(), control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text})
+				request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text}
+				if msg.Type == "interrupt" {
+					result = control.Interrupt(context.Background(), request)
+				} else {
+					result = control.Deliver(context.Background(), request)
+				}
 			}
-			r.enqueue(map[string]any{"type": "deliver_result", "requestId": msg.RequestID, "ok": result.OK, "reason": result.Reason})
+			responseType := "deliver_result"
+			if msg.Type == "interrupt" {
+				responseType = "interrupt_result"
+			}
+			r.enqueue(map[string]any{"type": responseType, "requestId": msg.RequestID, "ok": result.OK, "reason": result.Reason})
 		}()
 		return
 	}

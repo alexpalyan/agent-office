@@ -19,7 +19,7 @@ import {
   mainStateLabel, workerStateLabel, toolCountRows, recentHistory, clockTime, atItFor, finishedStats, inspectionFromServer,
   historyMark, transcriptEmptyText, transcriptLine, fallbackInspection, promptAndReply, shortSession, derivedNote, cardSide,
 } from '../inspector'
-import { getUiToken } from '../permissions'
+import { getUiToken, interruptSession } from '../permissions'
 import { officeAuthHeaders } from '../officeAuth'
 import { useT } from '../i18n'
 import { clientLabel } from '../tools'
@@ -42,6 +42,8 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   const [data, setData] = useState<Inspection | null>(null)
   const [missing, setMissing] = useState<'unknown' | 'unreachable' | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const [interruptPending, setInterruptPending] = useState(false)
+  const [interruptError, setInterruptError] = useState('')
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   // Top-left of the room, unless that would hide the character itself (the
@@ -136,6 +138,17 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   // Why: every session's agent is reported as Claude; another tool's session says which tool it is
   const tool = isMain ? clientLabel(insp.sessionId, session?.client) : undefined
   const name = tool ?? insp.name
+  const mainState = session?.main?.state ?? insp.main?.state
+  const canInterrupt = isMain && !!session?.controllable && mainState === 'working'
+  const stopSession = async () => {
+    if (!session || interruptPending) return
+    setInterruptPending(true)
+    setInterruptError('')
+    const result = await interruptSession(session.id)
+    if (!result.ok) setInterruptError(tr(`ui.agentCard.stopErrors.${result.reason}`) === `ui.agentCard.stopErrors.${result.reason}`
+      ? tr('ui.agentCard.stopErrors.generic') : tr(`ui.agentCard.stopErrors.${result.reason}`))
+    setInterruptPending(false)
+  }
   // The live hand (the session's, from the WebSocket) first: the card's fetch may predate the question
   const asked = isMain ? (session?.main?.needsYou ?? insp.main?.needsYou)?.questions : undefined
 
@@ -153,7 +166,9 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
         <span className={`ac-state state-${isMain ? (insp.main?.state ?? session?.main?.state ?? 'unknown') : insp.state}`}>{stateText}</span>
         {elapsed && <span className="ac-elapsed" title={done ? tr('ui.agentCard.tookTitle') : tr('ui.agentCard.forTitle')}>{done ? tr('ui.agentCard.took', { elapsed }) : tr('ui.agentCard.for', { elapsed })}</span>}
         {isMain && session?.controllable && <span className="ac-controllable" title={tr('ui.agentCard.controllable')}>Zentty</span>}
+        {canInterrupt && <button className="ac-stop" onClick={() => void stopSession()} disabled={interruptPending}>{interruptPending ? '…' : `⏹ ${tr('ui.agentCard.stop')}`}</button>}
       </div>
+      {interruptError && <div className="ac-stop-error" role="alert">{interruptError}</div>}
 
       {isBoss ? (
         <div className="ac-section"><div className="ac-text">{tr('ui.agentCard.isBoss')}</div></div>

@@ -1600,6 +1600,29 @@ func (o *Office) NotePromptDelivered(sessionID string, item chat.QueuedPrompt) {
 	}
 }
 
+// NoteSessionInterrupted marks only the session's main agent idle after an
+// office-originated Escape. Later real agent events may replace this state.
+func (o *Office) NoteSessionInterrupted(sessionID string) string {
+	nowMs := time.Now().UnixMilli()
+	o.mu.Lock()
+	s := o.sessions[sessionID]
+	if s == nil {
+		o.mu.Unlock()
+		return sessionID
+	}
+	s.Main.State = "idle"
+	s.Main.LastStatus = "interrupted from the office"
+	s.Main.UpdatedAt = nowMs
+	ev := o.mainEventLocked(s, s.Main.LastStatus, nowMs)
+	bcast := o.broadcast
+	name := o.mentionNameForSession(s)
+	o.mu.Unlock()
+	if bcast != nil {
+		bcast(ev)
+	}
+	return name
+}
+
 // SystemLine persists and broadcasts a system chat message.
 func (o *Office) SystemLine(text string) {
 	if text == "" || o.ChatDB == nil {

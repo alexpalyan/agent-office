@@ -60,6 +60,15 @@ func NewCompanionHub() *CompanionHub {
 
 // DeliverPrompt asks the authenticated companion for origin to deliver text to a local session.
 func (h *CompanionHub) DeliverPrompt(ctx context.Context, origin, scopedSessionID, tool, text string) control.Result {
+	return h.requestControl(ctx, origin, scopedSessionID, tool, "deliver_prompt", map[string]any{"text": text}, 20*time.Second)
+}
+
+// InterruptSession asks the owning companion to send Escape to a local pane.
+func (h *CompanionHub) InterruptSession(ctx context.Context, origin, scopedSessionID, tool string) control.Result {
+	return h.requestControl(ctx, origin, scopedSessionID, tool, "interrupt", nil, 10*time.Second)
+}
+
+func (h *CompanionHub) requestControl(ctx context.Context, origin, scopedSessionID, tool, kind string, extra map[string]any, timeout time.Duration) control.Result {
 	prefix := origin + "/"
 	if h == nil || origin == "" || !strings.HasPrefix(scopedSessionID, prefix) {
 		return control.Result{Reason: "bad-session"}
@@ -78,9 +87,11 @@ func (h *CompanionHub) DeliverPrompt(ctx context.Context, origin, scopedSessionI
 	if err != nil {
 		return control.Result{Reason: "request-failed"}
 	}
-	payload, err := json.Marshal(map[string]any{
-		"type": "deliver_prompt", "requestId": reqID, "sessionId": rawID, "tool": tool, "text": text,
-	})
+	body := map[string]any{"type": kind, "requestId": reqID, "sessionId": rawID, "tool": tool}
+	for key, value := range extra {
+		body[key] = value
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return control.Result{Reason: "request-failed"}
 	}
@@ -98,7 +109,7 @@ func (h *CompanionHub) DeliverPrompt(ctx context.Context, origin, scopedSessionI
 	default:
 		return control.Result{Reason: "companion-unavailable"}
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
 	case result := <-w.ch:
@@ -413,6 +424,10 @@ func (s *Server) handleCompanionMessage(origin string, data []byte) {
 			s.companion.deliverTranscript(origin, msg.RequestID, msg.SessionID, msg.Transcript)
 		}
 	case "deliver_result":
+		if s.companion != nil {
+			s.companion.deliverResult(origin, msg.RequestID, control.Result{OK: msg.OK, Reason: msg.Reason})
+		}
+	case "interrupt_result":
 		if s.companion != nil {
 			s.companion.deliverResult(origin, msg.RequestID, control.Result{OK: msg.OK, Reason: msg.Reason})
 		}

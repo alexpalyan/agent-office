@@ -573,6 +573,13 @@
       "closeTitle": "Close (Esc)",
       "roleMain": "session {tool}",
       "controllable": "This agent can be controlled from the office",
+      "stop": "Stop",
+      "stopErrors": {
+        "not-running": "This agent is not running now.",
+        "not-in-zentty": "This session is no longer in Zentty.",
+        "companion-offline": "The agent's companion is offline.",
+        "generic": "Could not stop this agent."
+      },
       "tookTitle": "how long it took",
       "forTitle": "how long it has been at it",
       "took": "took {elapsed}",
@@ -1232,6 +1239,7 @@
       "queued": "📨 Queued for {name}: {when}",
       "queuedInLine": "📨 Queued for {name} (#{position} in line): {when}",
       "immediateDeliveryFailed": "⚠️ Immediate delivery to {name} failed; the prompt will arrive at the end of its turn",
+      "interruptedFromOffice": "⏹ {name} stopped from the office",
       "needsToken": "🔒 {command} needs the office auth token — run {script} from the office checkout, which sends it (see README › Chat)"
     },
     "agents": {

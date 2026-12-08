@@ -94,6 +94,33 @@ func TestDeliverPromptRejectsForeignToolAndScopedSession(t *testing.T) {
 	}
 }
 
+func TestInterruptRejectsForeignToolAndSlashID(t *testing.T) {
+	runner := NewRunner(Config{Client: auth.ClientConfig{Name: "work"}})
+	runner.sendCh = make(chan []byte, 2)
+	for _, input := range []string{
+		`{"type":"interrupt","requestId":"i1","sessionId":"codex:thread","tool":"gemini"}`,
+		`{"type":"interrupt","requestId":"i2","sessionId":"other/codex:thread","tool":"codex"}`,
+	} {
+		runner.handleServerMessage([]byte(input))
+		select {
+		case raw := <-runner.sendCh:
+			var got struct {
+				Type   string `json:"type"`
+				OK     bool   `json:"ok"`
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Type != "interrupt_result" || got.OK || got.Reason == "" {
+				t.Fatalf("response=%s", raw)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("interrupt rejection response was not sent")
+		}
+	}
+}
+
 func TestDeliverPromptDoesNotBlockWebSocketMessageHandler(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nexec /bin/sleep 0.3\n"), 0o700); err != nil {

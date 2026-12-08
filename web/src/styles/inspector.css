@@ -128,6 +128,17 @@
   border-radius: 3px;
   padding: 1px 4px;
 }
+.ac-stop {
+  color: var(--ac-danger);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 1px 5px;
+  font: inherit;
+  cursor: pointer;
+}
+.ac-stop:disabled { opacity: 0.55; cursor: wait; }
+.ac-stop-error { color: var(--ac-danger); padding: 3px 0; }
 
 .ac-section {
   padding: 5px 0 4px;

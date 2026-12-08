@@ -448,6 +448,38 @@ func TestCodexCompanionPromptRPCScopesAndCorrelates(t *testing.T) {
 	}
 }
 
+func TestInterruptCompanionRPCScopesAndCorrelates(t *testing.T) {
+	h := NewCompanionHub()
+	cc := &companionConn{origin: "work", send: make(chan []byte, 1)}
+	h.conns["work"] = cc
+	done := make(chan control.Result, 1)
+	go func() { done <- h.InterruptSession(context.Background(), "work", "work/codex:thread", "codex") }()
+	var request map[string]any
+	select {
+	case raw := <-cc.send:
+		if err := json.Unmarshal(raw, &request); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("interrupt request was not sent")
+	}
+	if request["type"] != "interrupt" || request["sessionId"] != "codex:thread" || request["tool"] != "codex" {
+		t.Fatalf("request=%v", request)
+	}
+	if _, leaked := request["token"]; leaked {
+		t.Fatalf("interrupt request leaked pane token: %v", request)
+	}
+	h.deliverResult("work", request["requestId"].(string), control.Result{OK: true, Reason: "already-idle"})
+	select {
+	case result := <-done:
+		if !result.OK || result.Reason != "already-idle" {
+			t.Fatalf("result=%+v", result)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("interrupt result was not correlated")
+	}
+}
+
 func TestPromptDeliveryLocksArePerSession(t *testing.T) {
 	srv := &Server{}
 	unlockA := srv.lockPromptSession("session-a")

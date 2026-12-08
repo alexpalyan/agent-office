@@ -606,6 +606,13 @@
       "closeTitle": "Закрити (Esc)",
       "roleMain": "сесія {tool}",
       "controllable": "Цим агентом можна керувати з офісу",
+      "stop": "Зупинити",
+      "stopErrors": {
+        "not-running": "Агент зараз не працює.",
+        "not-in-zentty": "Цієї сесії вже немає в Zentty.",
+        "companion-offline": "Зв'язок з агентом недоступний.",
+        "generic": "Не вдалося зупинити агента."
+      },
       "tookTitle": "скільки часу це зайняло",
       "forTitle": "скільки часу вже працює",
       "took": "зайняло {elapsed}",
@@ -1275,6 +1282,7 @@
       "queued": "📨 У черзі для {name}: {when}",
       "queuedInLine": "📨 У черзі для {name} (#{position} у списку): {when}",
       "immediateDeliveryFailed": "⚠️ Не вдалося доставити промпт {name} одразу; він дійде наприкінці ходу",
+      "interruptedFromOffice": "⏹ {name} зупинено з офісу",
       "needsToken": "🔒 {command} потребує токен авторизації офісу — запустіть {script} із каталогу проєкту, він передасть його (див. README › Chat)"
     },
     "agents": {

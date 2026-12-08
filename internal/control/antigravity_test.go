@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
@@ -107,6 +108,100 @@ func TestDeliverAntigravityMissingPaneFile(t *testing.T) {
 	}
 }
 
+func TestInterruptUsesFreshPaneAndOnlySendsEscapeWhenRunning(t *testing.T) {
+	tests := []struct {
+		name, tool, status, agentTool, wantReason string
+		present                                   bool
+		wantSend                                  bool
+	}{
+		{name: "running", tool: "Codex", status: "running", agentTool: "Codex", present: true, wantSend: true},
+		{name: "idle", tool: "Antigravity", status: "idle", agentTool: "Antigravity", present: true, wantReason: "already-idle"},
+		{name: "starting", tool: "Claude", status: "starting", agentTool: "Claude", present: true, wantReason: "not-running"},
+		{name: "missing tool", status: "running", present: true, wantReason: "not-in-zentty"},
+		{name: "foreign tool", tool: "Claude", status: "running", agentTool: "Codex", present: true, wantReason: "not-in-zentty"},
+		{name: "missing pane", present: false, wantReason: "not-in-zentty"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			argsFile := filepath.Join(home, "send.args")
+			cli := fakeZentty(t, home, filepath.Join(home, "panes.json"), argsFile, filepath.Join(home, "list.log"))
+			sid, tool := "claude-session", "claude"
+			if tc.tool == "Codex" {
+				sid, tool = "codex:thread", "codex"
+			}
+			if tc.tool == "Antigravity" {
+				sid, tool = "antigravity:conversation", "antigravity"
+			}
+			if tc.present {
+				if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: sid, Tool: tool, PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+					t.Fatal(err)
+				}
+				var body []byte
+				if tc.agentTool == "" {
+					body = []byte(`[{"id":"` + testAgyPane + `","agentStatus":"` + tc.status + `"}]`)
+				} else {
+					body = paneJSON(testAgyPane, tc.agentTool, tc.status)
+				}
+				if err := os.WriteFile(filepath.Join(home, "panes.json"), body, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("AGENT_OFFICE_HOME", home)
+			got := Interrupt(context.Background(), Request{SessionID: sid, Tool: tool})
+			if got.OK != tc.wantSend && !(tc.wantReason == "already-idle" && got.OK) || got.Reason != tc.wantReason {
+				t.Fatalf("Interrupt() = %+v", got)
+			}
+			data, err := os.ReadFile(argsFile)
+			if tc.wantSend {
+				if err != nil {
+					t.Fatal("send-key was not called")
+				}
+				want := []string{"pane", "send-key", "--pane-id=" + testAgyPane, "--pane-token=" + testAgyToken, "Escape"}
+				if !equalStrings(splitNUL(data), want) {
+					t.Fatalf("send-key args=%q, want %q", splitNUL(data), want)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("unexpected send-key: err=%v args=%q", err, data)
+			}
+		})
+	}
+}
+
+func TestInterruptTimeout(t *testing.T) {
+	home := t.TempDir()
+	cli := fakeZentty(t, home, filepath.Join(home, "panes.json"), filepath.Join(home, "send.args"), filepath.Join(home, "list.log"))
+	sid := "codex:timeout"
+	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: sid, Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "panes.json"), paneJSON(testAgyPane, "Codex", "running"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	t.Setenv("INTERRUPT_SLEEP", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	got := Interrupt(ctx, Request{SessionID: sid, Tool: "codex"})
+	if got.OK || got.Reason != "timeout" {
+		t.Fatalf("Interrupt() = %+v", got)
+	}
+}
+
+func TestInterruptRejectsMalformedIDsAndUnsupportedTool(t *testing.T) {
+	for _, request := range []Request{
+		{SessionID: "claude:session", Tool: "claude"},
+		{SessionID: "codex:folder/session", Tool: "codex"},
+		{SessionID: "antigravity:", Tool: "antigravity"},
+		{SessionID: "gemini:session", Tool: "gemini"},
+	} {
+		result := Interrupt(context.Background(), request)
+		if result.OK || result.Reason == "" {
+			t.Errorf("Interrupt(%+v)=%+v", request, result)
+		}
+	}
+}
+
 func fakeZentty(t *testing.T, home, listJSON, sendArgs, listLog string) string {
 	t.Helper()
 	cli := filepath.Join(home, "zentty")
@@ -117,6 +212,9 @@ func fakeZentty(t *testing.T, home, listJSON, sendArgs, listLog string) string {
 		"  cat \"$LIST_JSON\"\n" +
 		"elif [ \"$1 $2\" = 'pane send' ]; then\n" +
 		"  printf '%s\\0' \"$@\" > \"$SEND_ARGS\"\n" +
+		"elif [ \"$1 $2\" = 'pane send-key' ]; then\n" +
+		"  printf '%s\\0' \"$@\" > \"$SEND_ARGS\"\n" +
+		"  if [ -n \"${INTERRUPT_SLEEP-}\" ]; then exec /bin/sleep \"$INTERRUPT_SLEEP\"; fi\n" +
 		"else exit 8; fi\n"
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

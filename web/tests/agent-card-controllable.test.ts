@@ -11,8 +11,8 @@ const agent = {
   sessionId: 's1',
 } as Agent
 
-function card(controllable: boolean): string {
-  const session: SessionInfo = { id: 's1', state: 'active', controllable, main: { state: 'idle' } }
+function card(controllable: boolean, mainState: 'idle' | 'working' = 'idle'): string {
+  const session: SessionInfo = { id: 's1', state: 'active', controllable, main: { state: mainState } }
   return renderToStaticMarkup(React.createElement(AgentCard, { agentId: 'main-s1', agent, sessions: [session], onClose: () => {} }))
 }
 
@@ -23,5 +23,12 @@ describe('AgentCard Zentty badge', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
     expect(card(true)).toContain('Zentty')
     expect(card(false)).not.toContain('Zentty')
+  })
+
+  it('shows Stop only for a controllable working session', () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+    expect(card(true, 'working')).toContain('Stop')
+    expect(card(true, 'idle')).not.toContain('Stop')
+    expect(card(false, 'working')).not.toContain('Stop')
   })
 })

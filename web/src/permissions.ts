@@ -173,6 +173,21 @@ export function postSetting(body: Record<string, unknown>): Promise<boolean> {
   return postWithUiToken('/settings', body)
 }
 
+/** Send Escape to a controllable live Zentty session. */
+export async function interruptSession(sessionId: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const uiToken = getUiToken()
+  if (!uiToken) return { ok: false, reason: 'unauthorized' }
+  try {
+    const res = await fetch(`${officeHttpBase()}/sessions/${encodeURIComponent(sessionId)}/interrupt`, {
+      method: 'POST', headers: { Authorization: `Bearer ${uiToken}` }, signal: AbortSignal.timeout(12000),
+    })
+    const body = await res.json().catch(() => ({})) as { ok?: boolean; reason?: string }
+    return res.ok ? { ok: true } : { ok: false, reason: body.reason ?? 'request-failed' }
+  } catch {
+    return { ok: false, reason: 'request-failed' }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Words on the card
 // ---------------------------------------------------------------------------

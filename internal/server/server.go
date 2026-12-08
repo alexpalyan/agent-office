@@ -134,6 +134,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /permissions", s.handleGetPermissions)
 		mux.HandleFunc("GET /permission/{id}", s.requireToken(0, s.handleGetPermissionByID))
 		mux.HandleFunc("POST /permission/{id}", s.requireUi(maxJSONBodyBytes, s.handlePostPermissionByID))
+		mux.HandleFunc("POST /sessions/{id}/interrupt", s.requireUi(0, s.handlePostInterrupt))
 
 		// Chat
 		mux.HandleFunc("GET /chat", s.handleGetChat)
@@ -610,6 +611,83 @@ func (s *Server) handlePostPermissionByID(w http.ResponseWriter, r *http.Request
 		"permissionId": id,
 		"status":       rec.Status,
 	})
+}
+
+func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ []byte) {
+	id := r.PathValue("id")
+	var session *state.Session
+	for _, candidate := range s.office.SessionsList(false) {
+		if candidate.ID == id {
+			copy := candidate
+			session = &copy
+			break
+		}
+	}
+	if session == nil || session.State != "active" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "reason": "not-found"})
+		return
+	}
+	if !session.Controllable || !ownedInterruptSession(*session) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "not-controllable"})
+		return
+	}
+	if session.Origin != "" && !s.CompanionOnline(session.Origin) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "companion-offline"})
+		return
+	}
+	tool := session.Client
+	if tool == "" {
+		tool = "claude"
+	}
+	unlock := s.lockPromptSession(session.ID)
+	defer unlock()
+	var result control.Result
+	if session.Origin != "" {
+		result = s.companion.InterruptSession(r.Context(), session.Origin, session.ID, tool)
+	} else {
+		result = control.Interrupt(r.Context(), control.Request{SessionID: session.ID, Tool: tool})
+	}
+	if !result.OK {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": result.Reason})
+		return
+	}
+	if result.Reason != "already-idle" {
+		name := s.office.NoteSessionInterrupted(session.ID)
+		s.office.SystemLine(s.office.T("server.system.interruptedFromOffice", map[string]any{"name": name}))
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func ownedInterruptSession(session state.Session) bool {
+	tool := session.Client
+	if tool == "" {
+		tool = "claude"
+	}
+	validTool := tool == "claude" || tool == "codex" || tool == "antigravity"
+	if !validTool {
+		return false
+	}
+	id := session.ID
+	if session.Origin != "" {
+		prefix := session.Origin + "/"
+		if !strings.HasPrefix(id, prefix) {
+			return false
+		}
+		id = strings.TrimPrefix(id, prefix)
+	}
+	if id == "" || strings.Contains(id, "/") {
+		return false
+	}
+	switch tool {
+	case "claude":
+		return !strings.Contains(id, ":")
+	case "codex":
+		return strings.HasPrefix(id, "codex:")
+	case "antigravity":
+		return strings.HasPrefix(id, "antigravity:")
+	default:
+		return false
+	}
 }
 
 func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
