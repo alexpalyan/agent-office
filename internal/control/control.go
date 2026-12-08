@@ -333,6 +333,145 @@ func readCodexScreen(parent context.Context, cli string, record zentty.PaneRecor
 	return screen.Text, nil
 }
 
+// InspectCodexMenu checks Zentty's status and then reads the current screen.
+func InspectCodexMenu(parent context.Context, sessionID string) (*ScreenMenu, Result) {
+	record, target, cli, result := findZenttyPane(parent, Request{SessionID: sessionID, Tool: "codex"})
+	if !result.OK {
+		return nil, result
+	}
+	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Codex") {
+		return nil, Result{Reason: "not-in-zentty"}
+	}
+	if target.AgentStatus != "needs-input" {
+		return nil, Result{Reason: "not-needs-input"}
+	}
+	screen, err := readCodexScreen(parent, cli, record)
+	if err != nil {
+		return nil, Result{Reason: "screen-unknown"}
+	}
+	menu := ParseCodexMenu(screen)
+	if menu == nil {
+		return nil, Result{Reason: "no-menu"}
+	}
+	return menu, Result{OK: true}
+}
+
+// AnswerCodexMenu re-reads the pane and only presses the captured key if the
+// exact question and displayed safe options are still present.
+func AnswerCodexMenu(parent context.Context, sessionID string, expected ScreenMenu, optionLabel string) Result {
+	record, target, cli, result := findZenttyPane(parent, Request{SessionID: sessionID, Tool: "codex"})
+	if !result.OK {
+		return result
+	}
+	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Codex") {
+		return Result{Reason: "not-in-zentty"}
+	}
+	screen, err := readCodexScreen(parent, cli, record)
+	if err != nil {
+		return Result{Reason: "screen-unknown"}
+	}
+	current := ParseCodexMenu(screen)
+	if current == nil || !sameCodexMenu(*current, expected) {
+		return Result{Reason: "screen-changed"}
+	}
+	targetIndex := -1
+	for i, option := range current.Options {
+		if option.Label == optionLabel && option.Safe {
+			targetIndex = i
+			break
+		}
+	}
+	if targetIndex < 0 {
+		return Result{Reason: "bad-option"}
+	}
+	if shortcut := current.Options[targetIndex].Shortcut; shortcut != "" {
+		return sendCodexMenuKey(parent, cli, record, shortcut)
+	}
+	selected := selectedCodexOption(current.Options)
+	if selected < 0 {
+		return Result{Reason: "screen-unknown"}
+	}
+	for steps := 0; selected != targetIndex; steps++ {
+		if steps >= len(current.Options) {
+			return Result{Reason: "screen-unknown"}
+		}
+		key := "Down"
+		if targetIndex < selected {
+			key = "Up"
+		}
+		result := sendCodexMenuKey(parent, cli, record, key)
+		if !result.OK {
+			return result
+		}
+		time.Sleep(120 * time.Millisecond)
+		// A new read is required before every key. Validate the menu and the
+		// movement after each arrow before continuing toward the chosen item.
+		screen, err = readCodexScreen(parent, cli, record)
+		if err != nil {
+			return Result{Reason: "screen-unknown"}
+		}
+		current = ParseCodexMenu(screen)
+		if current == nil || !sameCodexMenu(*current, expected) {
+			return Result{Reason: "screen-changed"}
+		}
+		selected = selectedCodexOption(current.Options)
+		if selected < 0 {
+			return Result{Reason: "screen-unknown"}
+		}
+	}
+	// The selection marker now points at the requested option, verified by the
+	// fresh read above; Enter confirms it. Numeric labels only navigate/select.
+	screen, err = readCodexScreen(parent, cli, record)
+	if err != nil {
+		return Result{Reason: "screen-unknown"}
+	}
+	current = ParseCodexMenu(screen)
+	if current == nil || !sameCodexMenu(*current, expected) || selectedCodexOption(current.Options) != targetIndex {
+		return Result{Reason: "screen-changed"}
+	}
+	return sendCodexMenuKey(parent, cli, record, "Enter")
+}
+
+func sameCodexMenu(a, b ScreenMenu) bool {
+	if a.Kind != b.Kind || a.Question != b.Question || len(a.Options) != len(b.Options) {
+		return false
+	}
+	for i := range a.Options {
+		x, y := a.Options[i], b.Options[i]
+		if x.Key != y.Key || x.Label != y.Label || x.Shortcut != y.Shortcut || x.Safe != y.Safe {
+			return false
+		}
+	}
+	return true
+}
+
+func selectedCodexOption(options []ScreenOption) int {
+	selected := -1
+	for i, option := range options {
+		if option.Selected {
+			if selected >= 0 {
+				return -1
+			}
+			selected = i
+		}
+	}
+	return selected
+}
+
+func sendCodexMenuKey(parent context.Context, cli string, record zentty.PaneRecord, key string) Result {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "pane", "send-key", "--pane-id="+record.PaneID, "--pane-token="+record.Token, key)
+	cmd.Env = zentty.CommandEnv(record.Socket)
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return Result{Reason: "timeout"}
+		}
+		return Result{Reason: "zentty-failed"}
+	}
+	return Result{OK: true}
+}
+
 type paneStatus struct {
 	ID          string `json:"id"`
 	AgentTool   string `json:"agentTool"`

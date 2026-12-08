@@ -20,6 +20,19 @@ type CodexScreen struct {
 	CodexComposer bool
 }
 
+type ScreenOption struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Shortcut string `json:"shortcut,omitempty"`
+	Safe     bool   `json:"safe"`
+	Selected bool   `json:"selected,omitempty"`
+}
+type ScreenMenu struct {
+	Kind     string         `json:"kind"`
+	Question string         `json:"question"`
+	Options  []ScreenOption `json:"options"`
+}
+
 // ParseCodexScreen recognizes only the Codex screen states safe for stage-one
 // prompt recovery. Unknown screens must never receive input.
 func ParseCodexScreen(text string) CodexScreen {
@@ -95,13 +108,91 @@ func ParseCodexScreen(text string) CodexScreen {
 	return CodexScreen{Kind: CodexScreenUnknown}
 }
 
-func isCodexMenuChoice(value string) bool {
-	for _, n := range []string{"1.", "2.", "3.", "4."} {
-		if strings.HasPrefix(value, n) {
-			return true
+// ParseCodexMenu recognizes only active menus in the lower screen region.
+func ParseCodexMenu(text string) *ScreenMenu {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	visible := make([]string, 0, 12)
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			visible = append(visible, line)
 		}
 	}
-	return false
+	if len(visible) > 12 {
+		visible = visible[len(visible)-12:]
+	}
+	low := make([]string, len(visible))
+	for i, line := range visible {
+		low[i] = strings.ToLower(line)
+	}
+	idx, kind := codexMenuIndex(low)
+	if idx < 0 {
+		return nil
+	}
+	menu := &ScreenMenu{Kind: string(kind)}
+	questionStarted := false
+	optionsStarted := false
+	for _, line := range visible[idx:] {
+		l := strings.ToLower(line)
+		trimmed := strings.TrimLeft(line, "›> ")
+		if isCodexMenuChoice(trimmed) {
+			optionsStarted = true
+			key, label := trimmed[:1], strings.TrimSpace(trimmed[2:])
+			lowerLabel := strings.ToLower(label)
+			safe := kind != CodexScreenComputerUse || lowerLabel == "allow" || lowerLabel == "cancel" || strings.HasPrefix(lowerLabel, "allow (") || strings.HasPrefix(lowerLabel, "cancel (")
+			menu.Options = append(menu.Options, ScreenOption{Key: key, Label: label, Shortcut: menuShortcut(label), Safe: safe, Selected: strings.HasPrefix(strings.TrimSpace(line), "›")})
+			continue
+		}
+		if optionsStarted {
+			break
+		}
+		if strings.Contains(l, "enter to submit") || strings.Contains(l, "press enter to confirm") {
+			continue
+		}
+		isTitle := strings.Contains(l, "would you like to run") || strings.Contains(l, "allow computer use to use") ||
+			strings.HasPrefix(l, "allow this") || strings.Contains(l, "review requested")
+		if isTitle {
+			questionStarted = true
+		}
+		if questionStarted {
+			if menu.Question != "" {
+				menu.Question += "\n"
+			}
+			menu.Question += line
+		}
+	}
+	if menu.Question == "" || len(menu.Options) == 0 {
+		return nil
+	}
+	menu.Question = clampMenuQuestion(menu.Question, 500)
+	return menu
+}
+
+func menuShortcut(label string) string {
+	start := strings.LastIndex(label, "(")
+	end := strings.LastIndex(label, ")")
+	if start < 0 || end <= start+1 || strings.TrimSpace(label[end+1:]) != "" {
+		return ""
+	}
+	key := strings.ToLower(strings.TrimSpace(label[start+1 : end]))
+	if len(key) == 1 && key[0] >= 'a' && key[0] <= 'z' {
+		return key
+	}
+	if key == "esc" {
+		return "Escape"
+	}
+	return ""
+}
+
+func clampMenuQuestion(value string, max int) string {
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max-1]) + "…"
+}
+
+func isCodexMenuChoice(value string) bool {
+	return len(value) > 1 && value[0] >= '1' && value[0] <= '9' && value[1] == '.'
 }
 
 func codexMenuIndex(lines []string) (int, CodexScreenKind) {
@@ -111,13 +202,27 @@ func codexMenuIndex(lines []string) (int, CodexScreenKind) {
 	}
 	for i, line := range lines {
 		if strings.Contains(line, "would you like to run the following command") ||
-			(strings.Contains(line, "action required") && strings.Contains(joined, "would you like to run")) ||
-			(strings.Contains(line, "enter to submit") && strings.Contains(joined, "esc to cancel")) ||
-			strings.Contains(line, "press enter to confirm") {
+			strings.Contains(line, "action required") && strings.Contains(joined, "would you like to run") {
+			return i, CodexScreenPermission
+		}
+		if strings.Contains(line, "enter to submit") && strings.Contains(joined, "esc to cancel") || strings.Contains(line, "press enter to confirm") {
+			if title := lastMenuTitleBefore(lines, i); title >= 0 {
+				return title, CodexScreenPermission
+			}
 			return i, CodexScreenPermission
 		}
 	}
 	return -1, CodexScreenUnknown
+}
+
+func lastMenuTitleBefore(lines []string, index int) int {
+	for i := index - 1; i >= 0; i-- {
+		if strings.Contains(lines[i], "review requested") || strings.Contains(lines[i], "allow this") ||
+			strings.Contains(lines[i], "allow computer use to use") || strings.Contains(lines[i], "what should codex do") {
+			return i
+		}
+	}
+	return -1
 }
 
 func lastLineContaining(lines []string, text string) int {

@@ -1,0 +1,7 @@
+Computer Use permission request
+Allow Computer Use to use "Agent Office"?
+App: Agent Office
+› 1. Allow
+  2. Always allow
+  3. Cancel
+Press enter to confirm

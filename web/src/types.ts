@@ -131,7 +131,7 @@ export type MainState = 'working' | 'waiting' | 'idle' | 'needs-you' | 'error' |
  * `registry`: an unhooked session whose registry status is "waiting" (a dialog or question in its terminal).
  * `elicitation`: an MCP server asked the user something (the Elicitation hook); `summary` is the server's name.
  */
-export type NeedsYouKind = 'permission' | 'idle' | 'quota' | 'agent-input' | 'registry' | 'elicitation'
+export type NeedsYouKind = 'permission' | 'idle' | 'quota' | 'agent-input' | 'registry' | 'elicitation' | 'screen-menu'
 
 /** Why a session is waiting on a person (session_needs_you / main.needsYou) */
 /** A question another tool put to the person in its terminal (agy's ask_question) */
@@ -151,6 +151,7 @@ export interface NeedsYou {
   since?: number
   /** agy's ask_question: what it asks, with its choices (answered in agy's terminal) */
   questions?: AskedQuestion[]
+  screenMenu?: { kind: string; question: string; options: { key: string; label: string; shortcut?: string; safe: boolean; selected?: boolean }[] }
 }
 
 /**

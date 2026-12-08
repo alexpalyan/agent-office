@@ -627,7 +627,9 @@
         "loading": "loading…"
       },
       "asks": "{client} asks you",
-      "answerInTerminal": "Answer in the {client} terminal"
+      "answerInTerminal": "Answer in the {client} terminal",
+      "screenChanged": "The terminal question changed. Nothing was sent.",
+      "screenAnswerFailed": "Could not answer the terminal question."
     },
     "permission": {
       "ariaLabel": "Permission requests",

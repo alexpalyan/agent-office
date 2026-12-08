@@ -667,6 +667,8 @@
       },
       "asks": "{client} питає вас",
       "answerInTerminal": "Відповідайте в терміналі {client}"
+      ,"screenChanged": "Питання в терміналі змінилося. Нічого не надіслано.",
+      "screenAnswerFailed": "Не вдалося відповісти на питання в терміналі."
     },
     "permission": {
       "ariaLabel": "Запити дозволу",

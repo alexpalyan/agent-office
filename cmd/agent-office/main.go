@@ -25,6 +25,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/server"
@@ -331,7 +332,35 @@ func runStart(args []string) {
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
-			office.SetLocalControllableSessions(zentty.LivePanes(ctx, filepath.Join(rt.HomeDir, zentty.DirName)))
+			live := zentty.LivePanes(ctx, filepath.Join(rt.HomeDir, zentty.DirName))
+			office.SetLocalControllableSessions(live)
+			pending := make(map[string]bool)
+			for _, permission := range office.Perms.Pending() {
+				pending[permission.SessionID] = true
+			}
+			for _, session := range office.SessionsList(false) {
+				if session.Client != "codex" || !session.Controllable || session.Origin != "" {
+					continue
+				}
+				if pending[session.ID] {
+					office.SetScreenMenu(session.ID, nil)
+					continue
+				}
+				if _, ok := live[session.ID]; !ok {
+					office.SetScreenMenu(session.ID, nil)
+					continue
+				}
+				menu, result := control.InspectCodexMenu(ctx, session.ID)
+				if result.OK && menu != nil {
+					options := make([]state.ScreenMenuOption, 0, len(menu.Options))
+					for _, option := range menu.Options {
+						options = append(options, state.ScreenMenuOption{Key: option.Key, Label: option.Label, Shortcut: option.Shortcut, Safe: option.Safe, Selected: option.Selected})
+					}
+					office.SetScreenMenu(session.ID, &state.ScreenMenu{Kind: menu.Kind, Question: menu.Question, Options: options})
+				} else {
+					office.SetScreenMenu(session.ID, nil)
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return

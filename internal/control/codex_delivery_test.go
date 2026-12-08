@@ -49,6 +49,219 @@ func TestParseCodexScreenFixtures(t *testing.T) {
 	}
 }
 
+func TestParseCodexMenusAndHideAlways(t *testing.T) {
+	for _, tc := range []struct {
+		file, question string
+		labels         []string
+	}{
+		{"codex-permission-menu.txt", "Would you like to run the following command?\nEnvironment: local\nReason: Allow touch to create the requested empty file?\n$ touch temporary-marker.txt", []string{"Yes, proceed", "Yes, and don't ask again", "No, and tell Codex what to do differently"}},
+		{"codex-computer-use-menu.txt", "Allow this computer action?", []string{"Allow", "Always allow", "Cancel"}},
+		{"codex-computer-use-chrome.txt", "Allow Computer Use to use \"Google Chrome\"?\nApp: Google Chrome", []string{"Allow", "Always allow", "Cancel"}},
+		{"codex-computer-use-agent-office.txt", "Allow Computer Use to use \"Agent Office\"?\nApp: Agent Office", []string{"Allow", "Always allow", "Cancel"}},
+		{"codex-old-interrupted-current-menu.txt", "Would you like to run the following command?\n$ rm -rf /tmp/no", []string{"Yes, proceed", "No"}},
+	} {
+		data, err := os.ReadFile(filepath.Join("testdata", tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		menu := ParseCodexMenu(string(data))
+		if menu == nil {
+			t.Fatalf("%s: no active menu", tc.file)
+		}
+		if menu.Question != tc.question || len(menu.Options) != len(tc.labels) {
+			t.Fatalf("%s: menu = %+v", tc.file, menu)
+		}
+		if len(tc.labels) == 1 && tc.labels[0] == "" {
+			continue
+		}
+		for i, label := range tc.labels {
+			if menu.Options[i].Label != label {
+				t.Fatalf("%s option %d = %+v", tc.file, i, menu.Options[i])
+			}
+			if menu.Options[i].Safe != (tc.file != "codex-computer-use-menu.txt" && tc.file != "codex-computer-use-chrome.txt" && tc.file != "codex-computer-use-agent-office.txt" || label == "Allow" || label == "Cancel") {
+				t.Fatalf("%s option safety = %+v", tc.file, menu.Options[i])
+			}
+		}
+	}
+	readFixture := func(name string) *ScreenMenu {
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ParseCodexMenu(string(data))
+	}
+	if sameCodexMenu(*readFixture("codex-permission-command-a.txt"), *readFixture("codex-permission-command-b.txt")) {
+		t.Fatal("distinct commands with same title/options must not match")
+	}
+	if sameCodexMenu(*readFixture("codex-computer-use-chrome.txt"), *readFixture("codex-computer-use-agent-office.txt")) {
+		t.Fatal("different Computer Use apps must not match")
+	}
+	if shortcut := readFixture("codex-permission-shortcut.txt").Options[0].Shortcut; shortcut != "y" {
+		t.Fatalf("shortcut = %q, want y", shortcut)
+	}
+	long := "Would you like to run the following command?\n$ " + strings.Repeat("x", 600) + "\n› 1. Yes, proceed\n  2. No"
+	if menu := ParseCodexMenu(long); menu == nil || len([]rune(menu.Question)) != 500 {
+		t.Fatalf("long question was not clamped to 500 characters: %#v", menu)
+	}
+	if ParseCodexMenu("Conversation interrupted\n› Ask Codex to do anything") != nil {
+		t.Fatal("stale menu/interruption should not be treated as active menu")
+	}
+}
+
+func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same menu", true: "changed screen"}[changed], func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("AGENT_OFFICE_HOME", home)
+			cli, logPath := fakeCodexPane(t, home, "codex-permission-menu.txt", "Codex")
+			_ = cli
+			if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
+				t.Fatal(err)
+			}
+			listPath := os.Getenv("PANE_LIST")
+			if err := os.WriteFile(listPath, paneJSON(testAgyPane, "Codex", "needs-input"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if changed {
+				if err := os.WriteFile(os.Getenv("PANE_BEFORE"), []byte(`{"text":"› Ask Codex to do anything"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data, err := os.ReadFile(filepath.Join("testdata", "codex-permission-menu.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			menu := ParseCodexMenu(string(data))
+			if menu == nil {
+				t.Fatal("fixture menu did not parse")
+			}
+			result := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "Yes, proceed")
+			if changed {
+				if result.OK || result.Reason != "screen-changed" {
+					t.Fatalf("result=%+v", result)
+				}
+				if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+					t.Fatalf("sent a key on changed screen: %v", err)
+				}
+				return
+			}
+			if !result.OK {
+				t.Fatalf("result=%+v", result)
+			}
+			args, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(args), " Enter\n") {
+				t.Fatalf("key command = %q", args)
+			}
+		})
+	}
+	t.Run("explicit shortcut confirms directly", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("AGENT_OFFICE_HOME", home)
+		_, logPath := fakeCodexPane(t, home, "codex-permission-shortcut.txt", "Codex")
+		if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Getenv("PANE_LIST"), paneJSON(testAgyPane, "Codex", "needs-input"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join("testdata", "codex-permission-shortcut.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		menu := ParseCodexMenu(string(data))
+		got := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "Yes, proceed (y)")
+		if !got.OK {
+			t.Fatalf("result=%+v", got)
+		}
+		args, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(args), " y\n") {
+			t.Fatalf("key command = %q", args)
+		}
+	})
+	t.Run("number moves selection then confirms after reread", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("AGENT_OFFICE_HOME", home)
+		_, logPath := fakeCodexPane(t, home, "codex-permission-command-a.txt", "Codex")
+		if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Getenv("PANE_LIST"), paneJSON(testAgyPane, "Codex", "needs-input"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join("testdata", "codex-permission-command-a.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		menu := ParseCodexMenu(string(data))
+		if menu == nil {
+			t.Fatal("baseline menu did not parse")
+		}
+		after, err := os.ReadFile(filepath.Join("testdata", "codex-permission-selected-second.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		afterJSON, _ := json.Marshal(map[string]string{"text": string(after)})
+		afterPath := filepath.Join(home, "after-down.json")
+		if err := os.WriteFile(afterPath, afterJSON, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SCREEN_AFTER_DOWN", afterPath)
+		readLog := filepath.Join(home, "reads.log")
+		t.Setenv("READ_LOG", readLog)
+		got := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "No")
+		if !got.OK {
+			t.Fatalf("result=%+v", got)
+		}
+		log, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(log), " Down\n") || !strings.Contains(string(log), " Enter\n") {
+			t.Fatalf("keys = %q", log)
+		}
+		reads, err := os.ReadFile(readLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := strings.Count(string(reads), "read"); count != 3 {
+			t.Fatalf("screen reads=%d, want initial + after arrow + before Enter", count)
+		}
+	})
+}
+
+func TestAnswerCodexMenuRejectsDifferentCommandWithSameChoices(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	_, logPath := fakeCodexPane(t, home, "codex-permission-command-b.txt", "Codex")
+	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("PANE_LIST"), paneJSON(testAgyPane, "Codex", "needs-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectedBytes, err := os.ReadFile(filepath.Join("testdata", "codex-permission-command-a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := ParseCodexMenu(string(expectedBytes))
+	if expected == nil {
+		t.Fatal("expected menu did not parse")
+	}
+	got := AnswerCodexMenu(context.Background(), "codex:thread-id", *expected, "Yes, proceed")
+	if got.OK || got.Reason != "screen-changed" {
+		t.Fatalf("result=%+v", got)
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("sent a key for a different command: %v", err)
+	}
+}
+
 func TestDeliverCodexRetriesRemoteWhenDaemonIsRunning(t *testing.T) {
 	for _, tc := range []struct {
 		name, queueError, daemonOutput string
@@ -188,9 +401,9 @@ func fakeCodexPane(t *testing.T, home, beforeFixture, agentTool string) (string,
 	}
 	script := "#!/bin/sh\n" +
 		"if [ \"$1 $2\" = 'pane list' ]; then cat \"$PANE_LIST\"\n" +
-		"elif [ \"$1 $2\" = 'pane read' ]; then if [ -e \"$PANE_SENT\" ]; then cat \"$PANE_AFTER\"; else cat \"$PANE_BEFORE\"; fi\n" +
+		"elif [ \"$1 $2\" = 'pane read' ]; then if [ -n \"${READ_LOG-}\" ]; then echo read >> \"$READ_LOG\"; fi; if [ -e \"$PANE_SENT\" ]; then cat \"$PANE_AFTER\"; else cat \"$PANE_BEFORE\"; fi\n" +
 		"elif [ \"$1 $2\" = 'pane send' ]; then printf 'pane send' >> \"$PANE_LOG\"; printf ' %s' \"$@\" >> \"$PANE_LOG\"; printf '\\n' >> \"$PANE_LOG\"; touch \"$PANE_SENT\"\n" +
-		"elif [ \"$1 $2\" = 'pane send-key' ]; then printf 'pane send-key' >> \"$PANE_LOG\"; printf ' %s' \"$@\" >> \"$PANE_LOG\"; printf '\\n' >> \"$PANE_LOG\"\n" +
+		"elif [ \"$1 $2\" = 'pane send-key' ]; then printf 'pane send-key' >> \"$PANE_LOG\"; printf ' %s' \"$@\" >> \"$PANE_LOG\"; printf '\\n' >> \"$PANE_LOG\"; if [ \"${5-}\" = Down ] && [ -n \"${SCREEN_AFTER_DOWN-}\" ]; then cp \"$SCREEN_AFTER_DOWN\" \"$PANE_BEFORE\"; fi\n" +
 		"else exit 8; fi\n"
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

@@ -139,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /permission/{id}", s.requireToken(0, s.handleGetPermissionByID))
 		mux.HandleFunc("POST /permission/{id}", s.requireUi(maxJSONBodyBytes, s.handlePostPermissionByID))
 		mux.HandleFunc("POST /sessions/{id}/interrupt", s.requireUi(0, s.handlePostInterrupt))
+		mux.HandleFunc("POST /sessions/{id}/screen-answer", s.requireUi(maxJSONBodyBytes, s.handlePostScreenAnswer))
 
 		// Chat
 		mux.HandleFunc("GET /chat", s.handleGetChat)
@@ -730,6 +731,43 @@ func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ [
 		name := s.office.NoteSessionInterrupted(session.ID)
 		s.office.SystemLine(s.office.T("server.system.interruptedFromOffice", map[string]any{"name": name}))
 	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handlePostScreenAnswer(w http.ResponseWriter, r *http.Request, body []byte) {
+	var request struct {
+		Label string `json:"label"`
+	}
+	if json.Unmarshal(body, &request) != nil || request.Label == "" {
+		writeJSON(w, http.StatusBadRequest, control.Result{Reason: "bad-request"})
+		return
+	}
+	id := r.PathValue("id")
+	var session *state.Session
+	for _, candidate := range s.office.SessionsList(false) {
+		if candidate.ID == id {
+			copy := candidate
+			session = &copy
+			break
+		}
+	}
+	if session == nil || session.State != "active" || session.Client != "codex" || session.Origin != "" || !session.Controllable || session.Main.NeedsYou == nil || session.Main.NeedsYou.Kind != "screen-menu" || session.Main.NeedsYou.ScreenMenu == nil {
+		writeJSON(w, http.StatusConflict, control.Result{Reason: "screen-changed"})
+		return
+	}
+	menu := session.Main.NeedsYou.ScreenMenu
+	expected := control.ScreenMenu{Kind: menu.Kind, Question: menu.Question}
+	for _, option := range menu.Options {
+		expected.Options = append(expected.Options, control.ScreenOption{Key: option.Key, Label: option.Label, Shortcut: option.Shortcut, Safe: option.Safe, Selected: option.Selected})
+	}
+	unlock := s.lockPromptSession(id)
+	defer unlock()
+	result := control.AnswerCodexMenu(r.Context(), id, expected, request.Label)
+	if !result.OK {
+		writeJSON(w, http.StatusConflict, result)
+		return
+	}
+	s.office.SetScreenMenu(id, nil)
 	writeJSON(w, http.StatusOK, result)
 }
 

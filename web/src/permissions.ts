@@ -188,6 +188,19 @@ export async function interruptSession(sessionId: string): Promise<{ ok: true } 
   }
 }
 
+export async function answerScreenMenu(sessionId: string, label: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const uiToken = getUiToken()
+  if (!uiToken) return { ok: false, reason: 'unauthorized' }
+  try {
+    const res = await fetch(`${officeHttpBase()}/sessions/${encodeURIComponent(sessionId)}/screen-answer`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${uiToken}` },
+      body: JSON.stringify({ label }), signal: AbortSignal.timeout(10000),
+    })
+    const body = await res.json().catch(() => ({})) as { reason?: string }
+    return res.ok ? { ok: true } : { ok: false, reason: body.reason ?? 'request-failed' }
+  } catch { return { ok: false, reason: 'request-failed' } }
+}
+
 // ---------------------------------------------------------------------------
 // Words on the card
 // ---------------------------------------------------------------------------

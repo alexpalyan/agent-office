@@ -11,6 +11,25 @@ import (
 	"github.com/alexpalyan/agent-office/internal/transcript"
 )
 
+func TestScreenMenuSetsAndClearsNeedsYou(t *testing.T) {
+	var count int
+	o := NewOffice(120, nil, nil, func(any) { count++ })
+	if _, msg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "codex:screen-menu", "client": "codex"}); msg != "" {
+		t.Fatal(msg)
+	}
+	o.SetScreenMenu("codex:screen-menu", &ScreenMenu{Kind: "permission-menu", Question: "Run command?", Options: []ScreenMenuOption{{Key: "1", Label: "Yes"}}})
+	sess := o.SessionsList(false)[0]
+	if sess.Main.State != "needs-you" || sess.Main.NeedsYou == nil || sess.Main.NeedsYou.ScreenMenu == nil {
+		t.Fatalf("menu state = %+v", sess.Main)
+	}
+	n := count
+	o.SetScreenMenu("codex:screen-menu", nil)
+	sess = o.SessionsList(false)[0]
+	if sess.Main.State != "idle" || sess.Main.NeedsYou != nil || count != n+1 {
+		t.Fatalf("cleared state = %+v broadcasts=%d", sess.Main, count)
+	}
+}
+
 func TestSessionModelFallsBackToClaudeTranscript(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")

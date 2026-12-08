@@ -62,14 +62,28 @@ type Settings struct {
 
 // NeedsYou describes why a session's main agent is waiting for the user.
 type NeedsYou struct {
-	Kind             string `json:"kind"`
-	ToolName         string `json:"toolName,omitempty"`
-	Summary          string `json:"summary,omitempty"`
-	Message          string `json:"message,omitempty"`
-	NotificationType string `json:"notificationType,omitempty"`
-	AgentID          string `json:"agentId,omitempty"`
-	CallKey          string `json:"callKey,omitempty"`
-	Since            int64  `json:"since"`
+	Kind             string      `json:"kind"`
+	ToolName         string      `json:"toolName,omitempty"`
+	Summary          string      `json:"summary,omitempty"`
+	Message          string      `json:"message,omitempty"`
+	NotificationType string      `json:"notificationType,omitempty"`
+	AgentID          string      `json:"agentId,omitempty"`
+	CallKey          string      `json:"callKey,omitempty"`
+	Since            int64       `json:"since"`
+	ScreenMenu       *ScreenMenu `json:"screenMenu,omitempty"`
+}
+
+type ScreenMenu struct {
+	Kind     string             `json:"kind"`
+	Question string             `json:"question"`
+	Options  []ScreenMenuOption `json:"options"`
+}
+type ScreenMenuOption struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Shortcut string `json:"shortcut,omitempty"`
+	Safe     bool   `json:"safe"`
+	Selected bool   `json:"selected,omitempty"`
 }
 
 // SessionError describes an API/turn error on a session.
@@ -959,6 +973,55 @@ func (o *Office) SetLocalControllableSessions(sessions map[string]string) {
 			broadcast(event)
 		}
 	}
+}
+
+// SetScreenMenu updates the fallback terminal question without retaining screen contents.
+func (o *Office) SetScreenMenu(sessionID string, menu *ScreenMenu) {
+	o.mu.Lock()
+	sess := o.sessions[sessionID]
+	if sess == nil || sess.State != "active" {
+		o.mu.Unlock()
+		return
+	}
+	if menu == nil {
+		if sess.Main.NeedsYou == nil || sess.Main.NeedsYou.Kind != "screen-menu" {
+			o.mu.Unlock()
+			return
+		}
+		sess.Main.NeedsYou = nil
+		if sess.Main.State == "needs-you" {
+			sess.Main.State = "idle"
+		}
+	} else {
+		if sess.Main.NeedsYou != nil && sess.Main.NeedsYou.Kind == "screen-menu" && sess.Main.NeedsYou.ScreenMenu != nil &&
+			sess.Main.NeedsYou.ScreenMenu.Kind == menu.Kind && sess.Main.NeedsYou.ScreenMenu.Question == menu.Question && equalScreenOptions(sess.Main.NeedsYou.ScreenMenu.Options, menu.Options) {
+			o.mu.Unlock()
+			return
+		}
+		copyMenu := *menu
+		copyMenu.Options = append([]ScreenMenuOption(nil), menu.Options...)
+		sess.Main.NeedsYou = &NeedsYou{Kind: "screen-menu", Since: time.Now().UnixMilli(), ScreenMenu: &copyMenu}
+		sess.Main.State = "needs-you"
+	}
+	sess.Main.UpdatedAt = time.Now().UnixMilli()
+	event := o.mainEventLocked(sess, "screen-menu", sess.Main.UpdatedAt)
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	if broadcast != nil {
+		broadcast(event)
+	}
+}
+
+func equalScreenOptions(a, b []ScreenMenuOption) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Key != b[i].Key || a[i].Label != b[i].Label || a[i].Shortcut != b[i].Shortcut || a[i].Safe != b[i].Safe || a[i].Selected != b[i].Selected {
+			return false
+		}
+	}
+	return true
 }
 
 // SetRemoteControllableSessions replaces one companion's scoped live session set.

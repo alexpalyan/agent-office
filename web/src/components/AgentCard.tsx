@@ -19,7 +19,7 @@ import {
   mainStateLabel, workerStateLabel, toolCountRows, recentHistory, clockTime, atItFor, finishedStats, inspectionFromServer,
   historyMark, transcriptEmptyText, transcriptLine, fallbackInspection, promptAndReply, shortSession, derivedNote, cardSide,
 } from '../inspector'
-import { getUiToken, interruptSession } from '../permissions'
+import { getUiToken, interruptSession, answerScreenMenu } from '../permissions'
 import { officeAuthHeaders } from '../officeAuth'
 import { useT } from '../i18n'
 import { clientLabel } from '../tools'
@@ -44,6 +44,8 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   const [now, setNow] = useState(() => Date.now())
   const [interruptPending, setInterruptPending] = useState(false)
   const [interruptError, setInterruptError] = useState('')
+  const [screenAnswerPending, setScreenAnswerPending] = useState(false)
+  const [screenAnswerError, setScreenAnswerError] = useState('')
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   // Top-left of the room, unless that would hide the character itself (the
@@ -151,6 +153,14 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   }
   // The live hand (the session's, from the WebSocket) first: the card's fetch may predate the question
   const asked = isMain ? (session?.main?.needsYou ?? insp.main?.needsYou)?.questions : undefined
+  const screenMenu = isMain ? (session?.main?.needsYou ?? insp.main?.needsYou)?.screenMenu : undefined
+  const answerScreen = async (label: string) => {
+    if (!session || screenAnswerPending) return
+    setScreenAnswerPending(true); setScreenAnswerError('')
+    const result = await answerScreenMenu(session.id, label)
+    if (!result.ok) setScreenAnswerError(result.reason === 'screen-changed' ? tr('ui.agentCard.screenChanged') : tr('ui.agentCard.screenAnswerFailed'))
+    setScreenAnswerPending(false)
+  }
 
   return (
     <div className={`agent-card side-${side}${isMain ? ' main' : ''}${done ? ' done' : ''}`} role="dialog" aria-label={tr('ui.agentCard.ariaNamed', { name })} data-testid="agent-card" data-agent-id={insp.id}>
@@ -200,6 +210,17 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
                 </div>
               ))}
               <div className="ac-sub">{tr('ui.agentCard.answerInTerminal', { client: tool ?? 'Claude' })}</div>
+            </div>
+          )}
+
+          {isMain && screenMenu && (
+            <div className="ac-section ac-asks" data-testid="agent-card-screen-menu">
+              <div className="ac-h ac-asks-h">✋ {tr('ui.agentCard.asks', { client: 'Codex' })}</div>
+              <div className="ac-ask-q">{screenMenu.question}</div>
+              <div className="ac-screen-menu-options">
+                {screenMenu.options.filter(option => option.safe).map(option => <button key={option.key} disabled={screenAnswerPending} onClick={() => void answerScreen(option.label)}>{option.label}</button>)}
+              </div>
+              {screenAnswerError && <div role="alert" className="ac-stop-error">{screenAnswerError}</div>}
             </div>
           )}
 
