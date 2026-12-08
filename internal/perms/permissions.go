@@ -78,9 +78,9 @@ func RedactPermission(rec PermissionRecord) PermissionRecord {
 	return rec
 }
 
-// ValidDecision reports whether d is allow, allow-remember, or deny.
+// ValidDecision reports whether d is an office permission decision or Codex terminal handoff.
 func ValidDecision(d string) bool {
-	return d == "allow" || d == "allow-remember" || d == "deny"
+	return d == "allow" || d == "allow-remember" || d == "deny" || d == "terminal"
 }
 
 type entry struct {
@@ -228,11 +228,11 @@ func (s *Store) WaitFor(ctx context.Context, id string, waitDur time.Duration) (
 	return e.rec, true
 }
 
-// Decide applies a UI decision (allow, allow-remember, deny) to a pending permission.
+// Decide applies an office permission decision or Codex terminal handoff to a pending permission.
 // Returns HTTP status code (200, 400, 404, 409) and error message if any.
 func (s *Store) Decide(id, decision string) (PermissionRecord, int, string) {
 	if !ValidDecision(decision) {
-		return PermissionRecord{}, 400, "decision must be allow, allow-remember, or deny"
+		return PermissionRecord{}, 400, "decision must be allow, allow-remember, deny, or terminal"
 	}
 	s.mu.Lock()
 	e, ok := s.records[id]
@@ -245,6 +245,10 @@ func (s *Store) Decide(id, decision string) (PermissionRecord, int, string) {
 		s.mu.Unlock()
 		return rec, 409, "Permission already " + rec.Status
 	}
+	if decision == "terminal" && !isCodexSessionID(e.rec.SessionID) {
+		s.mu.Unlock()
+		return PermissionRecord{}, 400, "terminal handoff is only available for Codex permissions"
+	}
 	if decision == "allow-remember" && len(e.rec.Suggestions) == 0 {
 		s.mu.Unlock()
 		return PermissionRecord{}, 400, "Nothing to remember: the dialog offered no permission suggestions"
@@ -254,8 +258,14 @@ func (s *Store) Decide(id, decision string) (PermissionRecord, int, string) {
 	status := "allowed"
 	if decision == "deny" {
 		status = "denied"
+	} else if decision == "terminal" {
+		status = "resolved_elsewhere"
 	}
-	rec, resolved := s.resolve(id, status, "office", decision)
+	decidedBy := "office"
+	if decision == "terminal" {
+		decidedBy = "terminal"
+	}
+	rec, resolved := s.resolve(id, status, decidedBy, decision)
 	if !resolved {
 		s.mu.Lock()
 		var cur PermissionRecord
@@ -269,6 +279,14 @@ func (s *Store) Decide(id, decision string) (PermissionRecord, int, string) {
 		return cur, 409, "Permission already " + cur.Status
 	}
 	return rec, 200, ""
+}
+
+func isCodexSessionID(sessionID string) bool {
+	if strings.HasPrefix(sessionID, "codex:") {
+		return true
+	}
+	_, rawSessionID, ok := strings.Cut(sessionID, "/")
+	return ok && strings.HasPrefix(rawSessionID, "codex:")
 }
 
 // ResolveSession marks matching pending permissions for sessionID as resolved_elsewhere.

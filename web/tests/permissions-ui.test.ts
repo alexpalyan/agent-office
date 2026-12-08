@@ -112,7 +112,7 @@ describe('the words on a card', () => {
     expect(getUiToken()).toBeNull()
   })
 
-  it('normalizes missing suggestions on permission_request and snapshot, and renders Allow/Deny without Allow & remember', () => {
+  it('normalizes missing suggestions and renders the Codex terminal handoff only on Codex cards', () => {
     const rawPayload = {
       id: 'perm-ask-1',
       sessionId: 'work/abc',
@@ -141,5 +141,13 @@ describe('the words on a card', () => {
     expect(html).toContain('perm-btn allow')
     expect(html).toContain('perm-btn deny')
     expect(html).not.toContain('perm-btn remember')
+    expect(html).not.toContain('perm-btn terminal')
+
+    const codex = { ...rawPayload, sessionId: 'codex:cx-1' } as unknown as PendingPermission
+    const codexHtml = renderToStaticMarkup(
+      React.createElement(PermissionCards, { cards: [codex], dispatch: () => {} })
+    )
+    expect(codexHtml).toContain('perm-btn terminal')
+    expect(codexHtml).toContain('Answer in terminal')
   })
 })

@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	maxJSONBodyBytes  = 10 * 1024
-	maxEventBodyBytes = 64 * 1024
-	maxToolBodyBytes  = 1 << 20 // 1 MiB (TOOL_JSON_LIMIT)
+	maxJSONBodyBytes      = 10 * 1024
+	maxEventBodyBytes     = 64 * 1024
+	maxToolBodyBytes      = 1 << 20 // 1 MiB (TOOL_JSON_LIMIT)
+	codexPermissionWaitMs = 600_000
 )
 
 // Server serves the embedded Agent Office UI, HTTP API, and /ws stream.
@@ -366,6 +367,9 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 	isClaim := claimParam == "1" || claimParam == "true"
 	ar := authFromRequest(r)
 	toolWaitMs := toolPermissionWaitMs()
+	if tool == "codex" && event == "PermissionRequest" {
+		toolWaitMs = codexPermissionWaitMs
+	}
 	for _, ev := range events {
 		ev["client"] = tool
 		if ar.kind == authClient {

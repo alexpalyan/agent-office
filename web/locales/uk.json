@@ -677,8 +677,11 @@
       "allowRemember": "Дозволити й запам'ятати",
       "deny": "Відхилити",
       "denyTitle": "Відхилити цей виклик ({key})",
+      "terminal": "Відповісти в терміналі",
+      "terminalTitle": "Передати запит меню дозволу Codex у терміналі",
       "sendingAllow": "надсилаємо дозвіл…",
       "sendingDeny": "надсилаємо відмову…",
+      "sendingTerminal": "передаємо запит у термінал…",
       "rememberNote": "Дозволити й запам'ятати: {what}",
       "title": {
         "use": "Claude хоче використати {tool}",

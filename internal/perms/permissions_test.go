@@ -77,6 +77,26 @@ func TestPermissionLifecycleAndRedaction(t *testing.T) {
 	}
 }
 
+func TestTerminalHandoffOnlyResolvesCodexPermissions(t *testing.T) {
+	store := NewStore(nil)
+	codex, _ := store.Create(CreateInput{SessionID: "codex:cx1", ToolName: "Bash", Nonce: "nonce", WaitMs: 5000})
+	resolved, code, errMsg := store.Decide(codex.ID, "terminal")
+	if code != 200 || errMsg != "" || resolved.Status != "resolved_elsewhere" || resolved.Decision != "terminal" || resolved.DecidedBy != "terminal" {
+		t.Fatalf("terminal handoff did not resolve Codex permission: code=%d err=%s rec=%+v", code, errMsg, resolved)
+	}
+
+	scopedCodex, _ := store.Create(CreateInput{SessionID: "desktop-client/codex:cx2", ToolName: "Bash", Nonce: "nonce", WaitMs: 5000})
+	scopedResolved, code, errMsg := store.Decide(scopedCodex.ID, "terminal")
+	if code != 200 || errMsg != "" || scopedResolved.Status != "resolved_elsewhere" || scopedResolved.Decision != "terminal" {
+		t.Fatalf("terminal handoff did not resolve scoped Codex permission: code=%d err=%s rec=%+v", code, errMsg, scopedResolved)
+	}
+
+	claude, _ := store.Create(CreateInput{SessionID: "claude-session", ToolName: "Bash", Nonce: "nonce", WaitMs: 5000})
+	if _, code, _ := store.Decide(claude.ID, "terminal"); code != 400 {
+		t.Fatalf("terminal handoff on Claude permission = %d, want 400", code)
+	}
+}
+
 func TestPermissionNotifier(t *testing.T) {
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	sentCh := make(chan [2]string, 4)

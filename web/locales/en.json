@@ -638,8 +638,11 @@
       "allowRemember": "Allow & remember",
       "deny": "Deny",
       "denyTitle": "Deny this call ({key})",
+      "terminal": "Answer in terminal",
+      "terminalTitle": "Continue with Codex's terminal permission menu",
       "sendingAllow": "sending allow…",
       "sendingDeny": "sending deny…",
+      "sendingTerminal": "handing off to terminal…",
       "rememberNote": "Allow & remember: {what}",
       "title": {
         "use": "Claude wants to use {tool}",

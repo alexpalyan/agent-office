@@ -1,6 +1,7 @@
 package install
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -291,6 +292,56 @@ func TestToolsInstallUninstallAndSafety(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCodexPermissionRequestHookIsSynchronousAndMigrated(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.CodexHooks), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"/old/agent-office hook codex","timeout":2,"async":true}]}]}}`
+	if err := os.WriteFile(paths.CodexHooks, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := InstallTool("codex", paths, Options{BinPath: filepath.Join(t.TempDir(), "agent-office")})
+	if err != nil || !res.Changed {
+		t.Fatalf("install should migrate stale Codex hook: result=%+v err=%v", res, err)
+	}
+
+	data, err := os.ReadFile(paths.CodexHooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Hooks map[string][]struct {
+			Hooks []map[string]any `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatalf("decode installed hooks: %v", err)
+	}
+	assertCodexHook := func(event string, wantTimeout float64, wantAsync bool) {
+		t.Helper()
+		groups := config.Hooks[event]
+		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
+			t.Fatalf("%s hook groups = %+v", event, groups)
+		}
+		hook := groups[0].Hooks[0]
+		if got := hook["timeout"]; got != wantTimeout {
+			t.Fatalf("%s timeout = %v, want %v", event, got, wantTimeout)
+		}
+		gotAsync, hasAsync := hook["async"].(bool)
+		if wantAsync {
+			if !hasAsync || gotAsync != wantAsync {
+				t.Fatalf("%s async = %v (present=%v), want true", event, gotAsync, hasAsync)
+			}
+		} else if hasAsync {
+			t.Fatalf("%s hook must omit async, got %v", event, gotAsync)
+		}
+	}
+	assertCodexHook("PermissionRequest", 600, false)
+	assertCodexHook("PreToolUse", 2, true)
 }
 
 func TestToolHookRenameMigration(t *testing.T) {

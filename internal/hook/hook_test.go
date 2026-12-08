@@ -272,6 +272,116 @@ func TestRelayAntigravityGeminiCodexAndSharedLists(t *testing.T) {
 	}
 }
 
+func TestCodexPermissionRelayDecisionsAndTerminalHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		decision string
+		status   string
+		want     string
+	}{
+		{"allow", "allowed", `"decision":{"behavior":"allow"}`},
+		{"deny", "denied", `"decision":{"behavior":"deny","message":"Denied from Agent Office"}`},
+		{"terminal", "resolved_elsewhere", ""},
+	} {
+		t.Run(tc.decision, func(t *testing.T) {
+			var nonce string
+			c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/hook/codex" {
+					if r.URL.Query().Get("event") != "PermissionRequest" {
+						t.Errorf("event query = %q", r.URL.Query().Get("event"))
+					}
+					nonce = r.URL.Query().Get("nonce")
+					if len(nonce) != 32 {
+						t.Errorf("nonce = %q", nonce)
+					}
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if body["tool_input"] == nil {
+						t.Error("expected original tool_input to reach the office")
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"permissionId": "abcdef01"})
+					return
+				}
+				if r.URL.Path == "/permission/abcdef01" {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status":   tc.status,
+						"deadline": time.Now().Add(time.Minute).UnixMilli(),
+						"decision": tc.decision,
+						"proof":    makePermProof("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", nonce, "abcdef01", tc.decision),
+					})
+					return
+				}
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			}))
+			defer ts.Close()
+			if err := auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1"); err != nil {
+				t.Fatal(err)
+			}
+
+			var out bytes.Buffer
+			RunRelay(c, "codex", "", strings.NewReader(`{"hook_event_name":"PermissionRequest","session_id":"cx1","tool_name":"Bash","tool_input":{"command":"touch marker.txt"}}`), &out)
+			if tc.want == "" {
+				if out.Len() != 0 {
+					t.Fatalf("terminal handoff must return empty stdout, got %q", out.String())
+				}
+				return
+			}
+			if !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "updatedInput") || strings.Contains(out.String(), "updatedPermissions") || strings.Contains(out.String(), "interrupt") {
+				t.Fatalf("unexpected Codex hook decision output: %q", out.String())
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+				t.Fatalf("invalid output JSON: %v", err)
+			}
+		})
+	}
+}
+
+func TestCodexPermissionRelayWithoutMarkerOrOfficeDecisionPrintsNothing(t *testing.T) {
+	var posted bool
+	c, _, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posted = true
+		if r.URL.Path != "/hook/codex" || r.URL.Query().Get("event") != "PermissionRequest" || r.URL.Query().Get("nonce") != "" {
+			t.Errorf("unexpected non-answering request: %s", r.URL.String())
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+	var out bytes.Buffer
+	RunRelay(c, "codex", "PermissionRequest", strings.NewReader(`{"session_id":"cx1","tool_name":"Bash"}`), &out)
+	if !posted || out.Len() != 0 {
+		t.Fatalf("without answer-permissions, expected notify-only request and empty output; posted=%v stdout=%q", posted, out.String())
+	}
+
+	c2, home2, ts2 := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_ = json.NewEncoder(w).Encode(map[string]any{"permissionId": "abcdef01"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "pending", "deadline": time.Now().Add(time.Minute).UnixMilli()})
+	}))
+	defer ts2.Close()
+	if err := auth.WriteSecretFile(filepath.Join(home2, "answer-permissions"), "1"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	runCodexPermissionRequestWithWait(c2, []byte(`{"session_id":"cx1","tool_name":"Bash"}`), &out, time.Millisecond)
+	if out.Len() != 0 {
+		t.Fatalf("permission timeout must return empty stdout, got %q", out.String())
+	}
+
+	c3, home3, ts3 := setupTestClient(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	if err := auth.WriteSecretFile(filepath.Join(home3, "answer-permissions"), "1"); err != nil {
+		t.Fatal(err)
+	}
+	ts3.Close()
+	out.Reset()
+	started := time.Now()
+	RunRelay(c3, "codex", "PermissionRequest", strings.NewReader(`{"session_id":"cx1","tool_name":"Bash"}`), &out)
+	if out.Len() != 0 || time.Since(started) > 2*time.Second {
+		t.Fatalf("unavailable office should release immediately with empty stdout; elapsed=%s stdout=%q", time.Since(started), out.String())
+	}
+}
+
 func TestClassifyBashSignalsAndStatusLine(t *testing.T) {
 	sigs := ClassifyBashSignals("npm run build && go test ./...", "PostToolUse", "office", false, nil)
 	if len(sigs) != 2 || sigs[0]["kind"] != "build_ok" || sigs[1]["kind"] != "test_ok" {

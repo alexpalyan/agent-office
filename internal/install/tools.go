@@ -255,8 +255,12 @@ func addToolOrdered(tool string, cfg *OrderedObject, quotedBin string) []string 
 		} else {
 			handler.Set("type", "command")
 			handler.Set("command", quotedBin+" hook codex")
-			handler.Set("timeout", 2)
-			handler.Set("async", true)
+			if ev == "PermissionRequest" {
+				handler.Set("timeout", 600)
+			} else {
+				handler.Set("timeout", 2)
+				handler.Set("async", true)
+			}
 			handler.Set("statusMessage", "Agent Office: "+ev)
 		}
 		existing, _ := hooksObj.Get(ev)

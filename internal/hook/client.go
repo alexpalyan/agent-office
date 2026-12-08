@@ -164,7 +164,7 @@ func SignBytes(token, method, pathWithQuery, ts string, body []byte) string {
 
 // VerifyPermissionProof verifies HMAC-SHA256(token, nonce+permID+decision) in constant time.
 func VerifyPermissionProof(token, nonce, permID, decision, proofHex string) bool {
-	if token == "" || nonce == "" || permID == "" || (decision != "allow" && decision != "allow-remember" && decision != "deny") {
+	if token == "" || nonce == "" || permID == "" || (decision != "allow" && decision != "allow-remember" && decision != "deny" && decision != "terminal") {
 		return false
 	}
 	given, err := hex.DecodeString(proofHex)
@@ -191,7 +191,7 @@ func VerifyPromptProof(token, nonce, promptID, text, proofHex string) bool {
 }
 
 // PollPermission long-polls GET /permission/<id>?wait=<s> until decided, expired, or failed.
-// Returns (decision, true) ONLY when status is allowed|denied, proof is valid, and deadline has not expired.
+// Returns a decision only when the matching status and proof are valid and the deadline has not expired.
 func (c *Client) PollPermission(permID, nonce string, maxWait time.Duration) (string, bool) {
 	if c.Token == "" || !isHexID(permID) || nonce == "" {
 		return "", false
@@ -225,6 +225,12 @@ func (c *Client) PollPermission(permID, nonce string, maxWait time.Duration) (st
 				return "", false
 			}
 			continue
+		}
+		if r.Status == "resolved_elsewhere" && r.Decision == "terminal" {
+			if !VerifyPermissionProof(c.Token, nonce, permID, r.Decision, r.Proof) {
+				return "", false
+			}
+			return "terminal", true
 		}
 		if r.Status != "allowed" && r.Status != "denied" {
 			return "", false

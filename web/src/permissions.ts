@@ -1,5 +1,5 @@
 /**
- * permissions.ts — answer a Claude Code permission dialog from the office.
+ * permissions.ts — answer a Claude Code or Codex permission dialog from the office.
  *
  * The server (server/permissions.js) broadcasts a `permission_request` when
  * a session's PermissionRequest hook is waiting on the office, a
@@ -24,7 +24,7 @@ import { getPhoneSecret, onPhoneFullPage } from './phoneSecret'
 import { t } from './i18n'
 import { clientLabel } from './tools'
 
-export type PermissionDecision = 'allow' | 'allow-remember' | 'deny'
+export type PermissionDecision = 'allow' | 'allow-remember' | 'deny' | 'terminal'
 
 /** A pending permission as the page shows it: the server's record plus what happened here. */
 export interface PermissionCardState extends PendingPermission {

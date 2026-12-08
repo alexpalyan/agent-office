@@ -10,7 +10,7 @@ func TestCodexAdapterAndSafety(t *testing.T) {
 		"tool_name":       "Bash",
 		"tool_input":      map[string]any{"command": "go test ./..."},
 		"model":           "o3",
-	}, "")
+	}, "", false)
 	if len(evs) != 2 || evs[0]["type"] != "agent_working" || evs[1]["type"] != "session_model" {
 		t.Fatalf("unexpected codex PreToolUse events: %+v", evs)
 	}
@@ -22,13 +22,21 @@ func TestCodexAdapterAndSafety(t *testing.T) {
 	permEvs := TranslateCodex(map[string]any{
 		"session_id": "cx-1",
 		"tool_name":  "Bash",
-	}, "PermissionRequest")
+	}, "PermissionRequest", false)
 	if len(permEvs) != 1 || permEvs[0]["answerable"] == true {
 		t.Fatalf("codex PermissionRequest must not be answerable: %+v", permEvs)
 	}
+	answerable := TranslateCodex(map[string]any{
+		"session_id": "cx-1",
+		"tool_name":  "Bash",
+		"tool_input": map[string]any{"command": "touch marker.txt", "secret": "do-not-show"},
+	}, "PermissionRequest", true)
+	if len(answerable) != 1 || answerable[0]["answerable"] != true || answerable[0]["detail"] != "touch marker.txt" {
+		t.Fatalf("expected answerable Codex permission with short command detail, got %+v", answerable)
+	}
 
 	// Empty/unknown payloads produce nil.
-	if TranslateCodex(nil, "PreToolUse") != nil || TranslateCodex(map[string]any{"session_id": "cx-1"}, "UnknownEvent") != nil {
+	if TranslateCodex(nil, "PreToolUse", false) != nil || TranslateCodex(map[string]any{"session_id": "cx-1"}, "UnknownEvent", false) != nil {
 		t.Fatalf("expected nil for invalid/unknown codex payload")
 	}
 }

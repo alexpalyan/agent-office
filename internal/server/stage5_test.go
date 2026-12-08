@@ -17,6 +17,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/web"
@@ -112,6 +113,64 @@ func TestStage5HookToolRoutes(t *testing.T) {
 	_ = pollResp.Body.Close()
 	if pollBody["status"] != "pending" || pollBody["decision"] != nil {
 		t.Fatalf("expected pending with no decision before human action, got %+v", pollBody)
+	}
+}
+
+func TestCodexPermissionWaitAndTerminalHandoffProof(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
+	office.ConfigureStorage(home, nil, nil, nil)
+	if _, code, msg := office.UpdateSettings(map[string]any{"answerPermissions": true}); code != 200 || msg != "" {
+		t.Fatalf("enable answerPermissions: status=%d message=%q", code, msg)
+	}
+	srv := New(config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	nonce := "0123456789abcdef0123456789abcdef"
+	payload := `{"session_id":"cx-terminal","hook_event_name":"PermissionRequest","cwd":"/tmp/codex-project","tool_name":"Bash","tool_input":{"command":"touch marker.txt","secret":"omit"}}`
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/hook/codex?event=PermissionRequest&nonce="+nonce, strings.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+tokens.OfficeToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&opened)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || opened["permissionId"] == nil {
+		t.Fatalf("Codex permission open = %d %+v", resp.StatusCode, opened)
+	}
+	id := opened["permissionId"].(string)
+	rec, ok := office.Perms.Get(id)
+	if !ok || rec.SessionID != "codex:cx-terminal" || rec.ToolName != "Bash" || rec.Detail != "touch marker.txt" || rec.Deadline-rec.CreatedAt < 9*60*1000 {
+		t.Fatalf("unexpected Codex permission record: %+v", rec)
+	}
+	decisionReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/permission/"+id, strings.NewReader(`{"decision":"terminal"}`))
+	decisionReq.Header.Set("Authorization", "Bearer "+tokens.UIToken)
+	decisionResp, err := http.DefaultClient.Do(decisionReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = decisionResp.Body.Close()
+	if decisionResp.StatusCode != http.StatusOK {
+		t.Fatalf("terminal handoff decision = %d, want 200", decisionResp.StatusCode)
+	}
+	pollReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/permission/"+id+"?wait=0", nil)
+	pollReq.Header.Set("Authorization", "Bearer "+tokens.OfficeToken)
+	pollResp, err := http.DefaultClient.Do(pollReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var polled map[string]any
+	_ = json.NewDecoder(pollResp.Body).Decode(&polled)
+	_ = pollResp.Body.Close()
+	proof, _ := polled["proof"].(string)
+	if polled["status"] != "resolved_elsewhere" || polled["decision"] != "terminal" || !hook.VerifyPermissionProof(tokens.OfficeToken, nonce, id, "terminal", proof) {
+		t.Fatalf("terminal decision proof invalid: %+v", polled)
 	}
 }
 
