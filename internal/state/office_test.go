@@ -186,6 +186,68 @@ func sessionControllable(sessions []Session, id string) bool {
 	return false
 }
 
+func TestSessionMentionNamesAreDerivedForListsSnapshotsAndEvents(t *testing.T) {
+	var events []map[string]any
+	office := NewOffice(120, nil, nil, func(raw any) {
+		if event, ok := raw.(map[string]any); ok {
+			events = append(events, event)
+		}
+	})
+	for _, session := range []map[string]any{
+		{"sessionId": "claude-mention", "title": "Claude One"},
+		{"sessionId": "codex-mention", "client": "codex", "title": "Codex One"},
+		{"sessionId": "agy-mention", "client": "antigravity", "title": "Agy One"},
+		{"sessionId": "gemini-mention", "client": "gemini", "title": "Gemini One"},
+	} {
+		session["type"] = "session_started"
+		if _, errMsg := office.IngestEvent(session); errMsg != "" {
+			t.Fatal(errMsg)
+		}
+	}
+	want := map[string]string{
+		"claude-mention": "claude-one",
+		"codex-mention":  "codex-one",
+		"agy-mention":    "agy-one",
+		"gemini-mention": "",
+	}
+	assertMentions := func(sessions []Session) {
+		t.Helper()
+		for _, session := range sessions {
+			if got := session.Mention; got != want[session.ID] {
+				t.Errorf("%s mention = %q, want %q", session.ID, got, want[session.ID])
+			}
+		}
+	}
+	assertMentions(office.SessionsList(false))
+	snapshot, ok := office.BuildSnapshot(true, "")["sessions"].([]Session)
+	if !ok {
+		t.Fatalf("snapshot sessions have type %T", office.BuildSnapshot(true, "")["sessions"])
+	}
+	assertMentions(snapshot)
+	for _, event := range events {
+		if event["type"] != "session_started" {
+			continue
+		}
+		sid, _ := event["sessionId"].(string)
+		if got, _ := event["mention"].(string); got != want[sid] {
+			t.Errorf("session_started %s mention = %q, want %q", sid, got, want[sid])
+		}
+	}
+
+	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "claude-mention", "title": "Claude Renamed"}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	updated := office.SessionsList(false)
+	for _, session := range updated {
+		if session.ID == "claude-mention" && session.Mention != "claude-renamed" {
+			t.Fatalf("renamed session mention = %q, want fresh name", session.Mention)
+		}
+	}
+	if got, _ := events[len(events)-1]["mention"].(string); got != "claude-renamed" {
+		t.Fatalf("updated session event mention = %q, want fresh name", got)
+	}
+}
+
 func TestTranscriptModelFallbackIsClaudeOnlyAndRateLimited(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")

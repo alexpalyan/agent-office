@@ -947,6 +947,7 @@ func (o *Office) SessionsList(withText bool) []Session {
 	for _, s := range o.sessions {
 		copySess := *s
 		copySess.Stoppable = copySess.Controllable || copySess.ModControlUntil > nowMs
+		copySess.Mention = o.mentionNameForSession(s)
 		if !withText {
 			copySess.Main.LastPrompt = ""
 			copySess.Main.LastReply = ""
@@ -2493,6 +2494,7 @@ func (o *Office) sessionEventLocked(s *Session, typ string, nowMs int64) map[str
 		"origin":         s.Origin,
 		"controllable":   s.Controllable,
 		"stoppable":      s.Stoppable || s.Controllable || s.ModControlUntil > nowMs,
+		"mention":        o.mentionNameForSession(s),
 		"startedAt":      s.StartedAt,
 		"lastActivityAt": s.LastActivityAt,
 		"endedAt":        s.EndedAt,
