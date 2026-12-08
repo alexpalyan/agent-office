@@ -169,6 +169,8 @@ export interface SessionMain {
   waitingOn?: number
   crons?: number
   needsYou?: NeedsYou
+  /** New non-blocking Codex questions read from the rollout */
+  asyncQuestions?: AskedQuestion[]
   error?: { error: string; detail?: string; since?: number }
   promptId?: string
 }

@@ -1,0 +1,6 @@
+› Please inspect the failing test
+• Working (3s · esc to interrupt)
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol default · project

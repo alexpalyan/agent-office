@@ -82,6 +82,62 @@ func Interrupt(parent context.Context, req Request) Result {
 	return Result{OK: true}
 }
 
+// SteerCodexDuringTurn appends text to Codex's live composer and submits it as
+// a steer. It uses --force only after a fresh screen proves an empty composer
+// and a running turn, then verifies the exact text before pressing Enter.
+func SteerCodexDuringTurn(parent context.Context, sessionID, text string) Result {
+	if strings.TrimSpace(text) == "" || len([]rune(text)) > 4000 {
+		return Result{Reason: "bad-request"}
+	}
+	req := Request{SessionID: sessionID, Tool: "codex"}
+	record, target, cli, result := findZenttyPane(parent, req)
+	if !result.OK {
+		return result
+	}
+	if !matchesZenttyTool(target.AgentTool, "Codex") {
+		return Result{Reason: "not-in-zentty"}
+	}
+	screen, err := readCodexScreen(parent, cli, record)
+	if err != nil {
+		return Result{Reason: "zentty-failed"}
+	}
+	before := ParseCodexScreen(screen)
+	if before.Kind != CodexScreenRunning || !before.ComposerEmpty {
+		return Result{Reason: "screen-changed"}
+	}
+	text = strings.Join(strings.Fields(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")), " ")
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	send := exec.CommandContext(ctx, cli, "pane", "send", "--force", "--no-enter", "--pane-id="+record.PaneID, "--pane-token="+record.Token, "--", text)
+	send.Env = zentty.CommandEnv(record.Socket)
+	if err := send.Run(); err != nil {
+		if ctx.Err() != nil {
+			return Result{Reason: "timeout"}
+		}
+		return Result{Reason: "zentty-failed"}
+	}
+	time.Sleep(300 * time.Millisecond)
+	updatedScreen, err := readCodexScreen(parent, cli, record)
+	if err != nil {
+		return Result{Reason: "left-in-composer"}
+	}
+	updated := ParseCodexScreen(updatedScreen)
+	if updated.Kind != CodexScreenRunning || updated.ComposerEmpty || normalizeComposerText(updated.InputText) != normalizeComposerText(text) {
+		return Result{Reason: "left-in-composer"}
+	}
+	enterCtx, cancelEnter := context.WithTimeout(parent, 3*time.Second)
+	defer cancelEnter()
+	enter := exec.CommandContext(enterCtx, cli, "pane", "send-key", "--force", "--pane-id="+record.PaneID, "--pane-token="+record.Token, "Enter")
+	enter.Env = zentty.CommandEnv(record.Socket)
+	if err := enter.Run(); err != nil {
+		if enterCtx.Err() != nil {
+			return Result{Reason: "timeout"}
+		}
+		return Result{Reason: "left-in-composer"}
+	}
+	return Result{OK: true}
+}
+
 func matchesZenttyTool(actual, expected string) bool {
 	actual = strings.ToLower(strings.TrimSpace(actual))
 	switch expected {

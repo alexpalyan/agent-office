@@ -95,16 +95,17 @@ type SessionError struct {
 
 // SessionMain holds the state of a session's primary agent.
 type SessionMain struct {
-	State         string        `json:"state"`
-	LastPrompt    string        `json:"lastPrompt,omitempty"`
-	LastReply     string        `json:"lastReply,omitempty"`
-	LastStatus    string        `json:"lastStatus,omitempty"`
-	LastTool      string        `json:"lastTool,omitempty"`
-	NeedsYou      *NeedsYou     `json:"needsYou,omitempty"`
-	Error         *SessionError `json:"error,omitempty"`
-	UpdatedAt     int64         `json:"updatedAt"`
-	LastPromptAt  int64         `json:"lastPromptAt,omitempty"`
-	LastTurnEndAt int64         `json:"lastTurnEndAt,omitempty"`
+	State          string                     `json:"state"`
+	LastPrompt     string                     `json:"lastPrompt,omitempty"`
+	LastReply      string                     `json:"lastReply,omitempty"`
+	LastStatus     string                     `json:"lastStatus,omitempty"`
+	LastTool       string                     `json:"lastTool,omitempty"`
+	NeedsYou       *NeedsYou                  `json:"needsYou,omitempty"`
+	AsyncQuestions []transcript.AsyncQuestion `json:"asyncQuestions,omitempty"`
+	Error          *SessionError              `json:"error,omitempty"`
+	UpdatedAt      int64                      `json:"updatedAt"`
+	LastPromptAt   int64                      `json:"lastPromptAt,omitempty"`
+	LastTurnEndAt  int64                      `json:"lastTurnEndAt,omitempty"`
 }
 
 // Session represents one AI CLI session in the office.
@@ -187,35 +188,36 @@ type agyOpenStep struct {
 
 // Office coordinates sessions, agents, signals, status, recap, and broadcasts.
 type Office struct {
-	mu                 sync.Mutex
-	homeDir            string
-	transcriptRoots    []string
-	sessions           map[string]*Session
-	agents             map[string]*Agent
-	subagentMap        map[string]string // subagentId -> officeAgentId
-	agyOpenSteps       map[string]agyOpenStep
-	activity           map[string][]ActivityEntry
-	toolCounts         map[string]map[string]int
-	agentSeq           int64
-	staleAfter         time.Duration
-	settings           Settings
-	broadcast          func(any)
-	i18n               *i18n.Store
-	Signals            *SignalStore
-	Status             *StatusStore
-	Recap              *Recap
-	Health             *Health
-	Registry           RegistrySource
-	Tasks              TasksSource
-	Transcript         transcript.Source
-	RemoteTranscript   func(origin, sessionID, client string) []transcript.Entry
-	companionBoards    map[string]TaskBoard
-	localControllable  map[string]bool
-	remoteControllable map[string]map[string]bool
-	Perms              *perms.Store
-	Notifier           *perms.Notifier
-	ChatDB             *chat.DB
-	PromptQueue        *chat.PromptQueue
+	mu                   sync.Mutex
+	homeDir              string
+	transcriptRoots      []string
+	sessions             map[string]*Session
+	agents               map[string]*Agent
+	subagentMap          map[string]string // subagentId -> officeAgentId
+	agyOpenSteps         map[string]agyOpenStep
+	activity             map[string][]ActivityEntry
+	toolCounts           map[string]map[string]int
+	agentSeq             int64
+	staleAfter           time.Duration
+	settings             Settings
+	broadcast            func(any)
+	i18n                 *i18n.Store
+	Signals              *SignalStore
+	Status               *StatusStore
+	Recap                *Recap
+	Health               *Health
+	Registry             RegistrySource
+	Tasks                TasksSource
+	Transcript           transcript.Source
+	RemoteTranscript     func(origin, sessionID, client string) []transcript.Entry
+	RemoteAsyncQuestions func(origin, sessionID, client, transcriptPath string, sinceAtMs int64) []transcript.AsyncQuestion
+	companionBoards      map[string]TaskBoard
+	localControllable    map[string]bool
+	remoteControllable   map[string]map[string]bool
+	Perms                *perms.Store
+	Notifier             *perms.Notifier
+	ChatDB               *chat.DB
+	PromptQueue          *chat.PromptQueue
 }
 
 // NewOffice creates the central Office state coordinator.
@@ -1195,12 +1197,14 @@ func (o *Office) InspectAgent(ref string, withText bool) (map[string]any, bool) 
 		sOrigin := s.Origin
 		sID := s.ID
 		sClient := s.Client
+		sinceAtMs := s.Main.LastPromptAt
 		remoteFn := o.RemoteTranscript
 		trSrc := o.Transcript
 		if !withText {
 			mainCopy.LastPrompt = ""
 			mainCopy.LastReply = ""
 			mainCopy.LastStatus = ""
+			mainCopy.AsyncQuestions = nil
 		}
 		activity := append([]ActivityEntry(nil), o.activity[ref]...)
 		toolCounts := make(map[string]int, len(o.toolCounts[ref]))
@@ -1247,7 +1251,18 @@ func (o *Office) InspectAgent(ref string, withText bool) (map[string]any, bool) 
 				} else {
 					resp["transcriptReason"] = "transcript file not found"
 				}
+				if sClient == "codex" && tp != "" && o.settings.LogPrompts != "off" && o.RemoteAsyncQuestions != nil {
+					questionFn := o.RemoteAsyncQuestions
+					o.mu.Unlock()
+					mainCopy.AsyncQuestions = questionFn(sOrigin, sID, sClient, tp, sinceAtMs)
+					o.mu.Lock()
+					resp["main"] = mainCopy
+				}
 			} else {
+				if sClient == "codex" && tp != "" && o.settings.LogPrompts != "off" {
+					mainCopy.AsyncQuestions = transcript.ReadCodexAsyncQuestions(tp, roots, sinceAtMs)
+					resp["main"] = mainCopy
+				}
 				if trSrc == nil {
 					trSrc = transcript.LocalSource{}
 				}

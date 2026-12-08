@@ -192,6 +192,8 @@
 .ac-ask-options { list-style: none; margin: 3px 0 3px; padding: 0; }
 .ac-ask-options li { color: var(--ac-quote); overflow-wrap: anywhere; padding-left: 14px; text-indent: -14px; }
 .ac-ask-mark { display: inline-block; width: 14px; text-indent: 0; color: var(--ac-muted); }
+.ac-steer input { box-sizing: border-box; width: 100%; margin: 4px 0; }
+.ac-steer button { cursor: pointer; }
 
 .ac-chips {
   display: flex;

@@ -628,6 +628,11 @@
       },
       "asks": "{client} asks you",
       "answerInTerminal": "Answer in the {client} terminal",
+      "steerLabel": "Add to the current Codex turn",
+      "steerHint": "Single line; line breaks are converted to spaces.",
+      "steerSend": "Send to current turn",
+      "steerFailed": "Could not send to the current Codex turn.",
+      "steerLeftInComposer": "The text remains in the Codex input field and was not submitted. Please check the terminal.",
       "screenChanged": "The terminal question changed. Nothing was sent.",
       "screenAnswerFailed": "Could not answer the terminal question."
     },

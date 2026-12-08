@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
@@ -91,6 +92,38 @@ func TestDeliverPromptRejectsForeignToolAndScopedSession(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("rejection result was not sent")
 		}
+	}
+}
+
+func TestAsyncQuestionsRequestReturnsOnlyQuestionsFromOwnedRollout(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout.jsonl")
+	rollout := `{"type":"event_msg","payload":{"type":"item_completed","item":{"id":"q1","type":"agentMessage","delivery":"async","questions":[{"title":"Which route?","options":["Local","Remote"]}]}}}` + "\n"
+	if err := os.WriteFile(path, []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewRunner(Config{Client: auth.ClientConfig{Name: "work"}, TranscriptRoots: []string{root}})
+	runner.sendCh = make(chan []byte, 1)
+	runner.handleServerMessage([]byte(`{"type":"async_questions_request","requestId":"q1","sessionId":"work/codex:thread","client":"codex","transcriptPath":"` + path + `"}`))
+	select {
+	case raw := <-runner.sendCh:
+		var got struct {
+			Type           string                     `json:"type"`
+			RequestID      string                     `json:"requestId"`
+			SessionID      string                     `json:"sessionId"`
+			AsyncQuestions []transcript.AsyncQuestion `json:"asyncQuestions"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Type != "async_questions_response" || got.RequestID != "q1" || got.SessionID != "work/codex:thread" || len(got.AsyncQuestions) != 1 || got.AsyncQuestions[0].Question != "Which route?" {
+			t.Fatalf("response = %s", raw)
+		}
+		if strings.Contains(string(raw), path) || strings.Contains(string(raw), "item_completed") {
+			t.Fatalf("response leaked the local path or rollout event: %s", raw)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("async question response was not sent")
 	}
 }
 

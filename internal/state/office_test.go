@@ -104,6 +104,44 @@ func TestSessionModelFallsBackToClaudeTranscript(t *testing.T) {
 	}
 }
 
+func TestInspectCodexMainShowsAsyncQuestionsOnlyWithTextAccess(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout-test.jsonl")
+	office := NewOffice(120, nil, nil, nil)
+	office.ConfigureStorage(root, []string{root}, nil, nil)
+	if _, msg := office.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": "codex:async-question", "client": "codex", "transcriptPath": path,
+	}); msg != "" {
+		t.Fatal(msg)
+	}
+	if _, msg := office.IngestEvent(map[string]any{
+		"type": "session_prompt", "sessionId": "codex:async-question", "text": "continue the current task",
+	}); msg != "" {
+		t.Fatal(msg)
+	}
+	rolloutAt := time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
+	rollout := `{"type":"event_msg","timestamp":"` + rolloutAt + `","payload":{"type":"item_completed","item":{"id":"q1","type":"agentMessage","delivery":"async","questions":[{"title":"Which route?","options":["Local","Remote"]}]}}}` + "\n"
+	if err := os.WriteFile(path, []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	private, ok := office.InspectAgent("main:codex:async-question", false)
+	if !ok {
+		t.Fatal("private inspect missing")
+	}
+	privateMain := private["main"].(SessionMain)
+	if len(privateMain.AsyncQuestions) != 0 {
+		t.Fatalf("private inspection leaked questions: %+v", privateMain.AsyncQuestions)
+	}
+	public, ok := office.InspectAgent("main:codex:async-question", true)
+	if !ok {
+		t.Fatal("text-enabled inspect missing")
+	}
+	main := public["main"].(SessionMain)
+	if len(main.AsyncQuestions) != 1 || main.AsyncQuestions[0].Question != "Which route?" || len(main.AsyncQuestions[0].Options) != 2 {
+		t.Fatalf("async questions = %+v", main.AsyncQuestions)
+	}
+}
+
 func TestControllableSessionsTrackLocalRemoteAndDisconnect(t *testing.T) {
 	var broadcasts []map[string]any
 	o := NewOffice(120, nil, nil, func(value any) {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReadTailSecurityAndFolding(t *testing.T) {
@@ -37,6 +38,57 @@ func TestReadTailSecurityAndFolding(t *testing.T) {
 	}
 	if got := ReadTail(outside, []string{root}, 8); got != nil {
 		t.Fatalf("expected outside file to be refused, got %+v", got)
+	}
+}
+
+func TestReadCodexAsyncQuestionsFromRolloutAfterLatestUserMessage(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout-test.jsonl")
+	rollout := strings.Join([]string{
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"id":"q-old","type":"agentMessage","delivery":"async","questions":[{"title":"Old question?","options":["old"]}]}}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"next prompt"}]}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"id":"q-new","type":"agentMessage","delivery":"async","questions":[{"title":"Which route?","options":["Local","Remote"]}]}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadCodexAsyncQuestions(path, []string{root}, 0)
+	want := []AsyncQuestion{{Question: "Which route?", Options: []string{"Local", "Remote"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ReadCodexAsyncQuestions() = %#v, want %#v", got, want)
+	}
+	if got := ReadCodexAsyncQuestions(filepath.Join(root, "missing.jsonl"), []string{root}, 0); got != nil {
+		t.Fatalf("missing rollout returned questions: %#v", got)
+	}
+}
+
+func TestReadCodexAsyncQuestionsClampsQuestionPayload(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout-test.jsonl")
+	rollout := `{"type":"event_msg","payload":{"type":"item_completed","item":{"id":"q","type":"agentMessage","delivery":"async","questions":[{"title":"` + strings.Repeat("q", 450) + `","options":["` + strings.Repeat("o", 200) + `"]}]}}}` + "\n"
+	if err := os.WriteFile(path, []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadCodexAsyncQuestions(path, []string{root}, 0)
+	if len(got) != 1 || len([]rune(got[0].Question))+len([]rune(got[0].Options[0])) != 500 {
+		t.Fatalf("question payload was not clamped to 500 runes: %#v", got)
+	}
+}
+
+func TestReadCodexAsyncQuestionsSkipsOlderRolloutItems(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout-test.jsonl")
+	rollout := strings.Join([]string{
+		`{"type":"event_msg","timestamp":"2026-12-08T12:00:00Z","payload":{"type":"item_completed","item":{"id":"old","type":"agentMessage","delivery":"async","questions":[{"title":"Old?"}]}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-08T12:00:02Z","payload":{"type":"item_completed","item":{"id":"new","type":"agentMessage","delivery":"async","questions":[{"title":"New?"}]}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Date(2026, 12, 8, 12, 0, 1, 0, time.UTC).UnixMilli()
+	got := ReadCodexAsyncQuestions(path, []string{root}, since)
+	if len(got) != 1 || got[0].Question != "New?" {
+		t.Fatalf("questions after %d = %#v, want only New?", since, got)
 	}
 }
 

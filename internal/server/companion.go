@@ -34,6 +34,12 @@ type transcriptWaiter struct {
 	ch        chan []transcript.Entry
 }
 
+type asyncQuestionsWaiter struct {
+	origin    string
+	sessionID string
+	ch        chan []transcript.AsyncQuestion
+}
+
 type deliveryWaiter struct {
 	origin string
 	ch     chan control.Result
@@ -45,6 +51,7 @@ type CompanionHub struct {
 	conns      map[string]*companionConn
 	status     map[string]CompanionStatus
 	pending    map[string]*transcriptWaiter
+	questions  map[string]*asyncQuestionsWaiter
 	deliveries map[string]*deliveryWaiter
 }
 
@@ -54,6 +61,7 @@ func NewCompanionHub() *CompanionHub {
 		conns:      make(map[string]*companionConn),
 		status:     make(map[string]CompanionStatus),
 		pending:    make(map[string]*transcriptWaiter),
+		questions:  make(map[string]*asyncQuestionsWaiter),
 		deliveries: make(map[string]*deliveryWaiter),
 	}
 }
@@ -66,6 +74,11 @@ func (h *CompanionHub) DeliverPrompt(ctx context.Context, origin, scopedSessionI
 // InterruptSession asks the owning companion to send Escape to a local pane.
 func (h *CompanionHub) InterruptSession(ctx context.Context, origin, scopedSessionID, tool string) control.Result {
 	return h.requestControl(ctx, origin, scopedSessionID, tool, "interrupt", nil, 10*time.Second)
+}
+
+// SteerCodexDuringTurn asks the owning companion to perform screen-checked Codex steering.
+func (h *CompanionHub) SteerCodexDuringTurn(ctx context.Context, origin, scopedSessionID, text string) control.Result {
+	return h.requestControl(ctx, origin, scopedSessionID, "codex", "steer_codex", map[string]any{"text": text}, 10*time.Second)
 }
 
 func (h *CompanionHub) requestControl(ctx context.Context, origin, scopedSessionID, tool, kind string, extra map[string]any, timeout time.Duration) control.Result {
@@ -189,10 +202,8 @@ func (h *CompanionHub) RequestTranscript(ctx context.Context, origin, sessionID 
 		clientName = client[0]
 	}
 	payload, err := json.Marshal(map[string]any{
-		"type":      "transcript_request",
-		"requestId": reqID,
-		"sessionId": sessionID,
-		"client":    clientName,
+		"type": "transcript_request", "requestId": reqID,
+		"sessionId": sessionID, "client": clientName,
 	})
 	if err != nil {
 		return nil
@@ -242,6 +253,71 @@ func (h *CompanionHub) deliverTranscript(origin, reqID, sessionID string, entrie
 	if w != nil {
 		select {
 		case w.ch <- entries:
+		default:
+		}
+	}
+}
+
+// RequestAsyncQuestions asks only the owning companion to parse questions from
+// its locally validated rollout. The companion returns question text only.
+func (h *CompanionHub) RequestAsyncQuestions(ctx context.Context, origin, sessionID, client, transcriptPath string, sinceAtMs int64) []transcript.AsyncQuestion {
+	if h == nil || origin == "" || client != "codex" || transcriptPath == "" || !strings.HasPrefix(sessionID, origin+"/") {
+		return nil
+	}
+	h.mu.Lock()
+	cc := h.conns[origin]
+	h.mu.Unlock()
+	if cc == nil {
+		return nil
+	}
+	reqID, err := auth.RandomHex(8)
+	if err != nil {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]any{
+		"type": "async_questions_request", "requestId": reqID, "sessionId": sessionID,
+		"client": client, "transcriptPath": transcriptPath, "sinceAtMs": sinceAtMs,
+	})
+	if err != nil {
+		return nil
+	}
+	w := &asyncQuestionsWaiter{origin: origin, sessionID: sessionID, ch: make(chan []transcript.AsyncQuestion, 1)}
+	h.mu.Lock()
+	h.questions[reqID] = w
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.questions, reqID)
+		h.mu.Unlock()
+	}()
+	select {
+	case cc.send <- payload:
+	default:
+		return nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	select {
+	case questions := <-w.ch:
+		return questions
+	case <-waitCtx.Done():
+		return nil
+	}
+}
+
+func (h *CompanionHub) deliverAsyncQuestions(origin, reqID, sessionID string, questions []transcript.AsyncQuestion) {
+	if h == nil || reqID == "" || origin == "" || !strings.HasPrefix(sessionID, origin+"/") {
+		return
+	}
+	h.mu.Lock()
+	w := h.questions[reqID]
+	if w != nil && (w.origin != origin || w.sessionID != sessionID) {
+		w = nil
+	}
+	h.mu.Unlock()
+	if w != nil {
+		select {
+		case w.ch <- questions:
 		default:
 		}
 	}
@@ -357,17 +433,18 @@ func (s *Server) handleCompanionWS(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCompanionMessage(origin string, data []byte) {
 	var msg struct {
-		Type       string                         `json:"type"`
-		Entries    map[string]state.RegistryEntry `json:"entries"`
-		LiveIDs    []string                       `json:"liveIds"`
-		SessionIDs []string                       `json:"sessionIds"`
-		LogEntry   *agy.LogEntry                  `json:"entry"`
-		SessionID  string                         `json:"sessionId"`
-		Board      *state.TaskBoard               `json:"board"`
-		RequestID  string                         `json:"requestId"`
-		Transcript []transcript.Entry             `json:"transcript"`
-		OK         bool                           `json:"ok"`
-		Reason     string                         `json:"reason"`
+		Type           string                         `json:"type"`
+		Entries        map[string]state.RegistryEntry `json:"entries"`
+		LiveIDs        []string                       `json:"liveIds"`
+		SessionIDs     []string                       `json:"sessionIds"`
+		LogEntry       *agy.LogEntry                  `json:"entry"`
+		SessionID      string                         `json:"sessionId"`
+		Board          *state.TaskBoard               `json:"board"`
+		RequestID      string                         `json:"requestId"`
+		Transcript     []transcript.Entry             `json:"transcript"`
+		AsyncQuestions []transcript.AsyncQuestion     `json:"asyncQuestions"`
+		OK             bool                           `json:"ok"`
+		Reason         string                         `json:"reason"`
 	}
 	if json.Unmarshal(data, &msg) != nil {
 		return
@@ -423,11 +500,19 @@ func (s *Server) handleCompanionMessage(origin string, data []byte) {
 		if s.companion != nil {
 			s.companion.deliverTranscript(origin, msg.RequestID, msg.SessionID, msg.Transcript)
 		}
+	case "async_questions_response":
+		if s.companion != nil {
+			s.companion.deliverAsyncQuestions(origin, msg.RequestID, msg.SessionID, msg.AsyncQuestions)
+		}
 	case "deliver_result":
 		if s.companion != nil {
 			s.companion.deliverResult(origin, msg.RequestID, control.Result{OK: msg.OK, Reason: msg.Reason})
 		}
 	case "interrupt_result":
+		if s.companion != nil {
+			s.companion.deliverResult(origin, msg.RequestID, control.Result{OK: msg.OK, Reason: msg.Reason})
+		}
+	case "steer_result":
 		if s.companion != nil {
 			s.companion.deliverResult(origin, msg.RequestID, control.Result{OK: msg.OK, Reason: msg.Reason})
 		}

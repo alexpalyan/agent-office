@@ -90,6 +90,11 @@ func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
 			return s.companion.RequestTranscript(context.Background(), origin, sessionID, client)
 		}
 	}
+	if s.office != nil && s.office.RemoteAsyncQuestions == nil {
+		s.office.RemoteAsyncQuestions = func(origin, sessionID, client, transcriptPath string, sinceAtMs int64) []transcript.AsyncQuestion {
+			return s.companion.RequestAsyncQuestions(context.Background(), origin, sessionID, client, transcriptPath, sinceAtMs)
+		}
+	}
 	return s
 }
 
@@ -140,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /permission/{id}", s.requireUi(maxJSONBodyBytes, s.handlePostPermissionByID))
 		mux.HandleFunc("POST /sessions/{id}/interrupt", s.requireUi(0, s.handlePostInterrupt))
 		mux.HandleFunc("POST /sessions/{id}/screen-answer", s.requireUi(maxJSONBodyBytes, s.handlePostScreenAnswer))
+		mux.HandleFunc("POST /sessions/{id}/steer", s.requireUi(maxJSONBodyBytes, s.handlePostCodexSteer))
 
 		// Chat
 		mux.HandleFunc("GET /chat", s.handleGetChat)
@@ -180,6 +186,42 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	return s.securityMiddleware(mux)
+}
+
+func (s *Server) handlePostCodexSteer(w http.ResponseWriter, r *http.Request, body []byte) {
+	var request struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(body, &request) != nil || strings.TrimSpace(request.Text) == "" || len([]rune(request.Text)) > 4000 {
+		writeJSON(w, http.StatusBadRequest, control.Result{Reason: "bad-request"})
+		return
+	}
+	id := r.PathValue("id")
+	var session *state.Session
+	for _, candidate := range s.office.SessionsList(false) {
+		if candidate.ID == id {
+			copy := candidate
+			session = &copy
+			break
+		}
+	}
+	if session == nil || session.State != "active" || session.Client != "codex" || !session.Controllable || session.Main.State != "working" {
+		writeJSON(w, http.StatusConflict, control.Result{Reason: "screen-changed"})
+		return
+	}
+	unlock := s.lockPromptSession(id)
+	defer unlock()
+	var result control.Result
+	if session.Origin != "" {
+		result = s.companion.SteerCodexDuringTurn(r.Context(), session.Origin, id, request.Text)
+	} else {
+		result = control.SteerCodexDuringTurn(r.Context(), id, request.Text)
+	}
+	if !result.OK {
+		writeJSON(w, http.StatusConflict, result)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleModPing(w http.ResponseWriter, r *http.Request, rawBody []byte) {

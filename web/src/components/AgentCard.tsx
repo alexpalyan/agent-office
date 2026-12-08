@@ -19,7 +19,7 @@ import {
   mainStateLabel, workerStateLabel, toolCountRows, recentHistory, clockTime, atItFor, finishedStats, inspectionFromServer,
   historyMark, transcriptEmptyText, transcriptLine, fallbackInspection, promptAndReply, shortSession, derivedNote, cardSide,
 } from '../inspector'
-import { getUiToken, interruptSession, answerScreenMenu } from '../permissions'
+import { getUiToken, interruptSession, answerScreenMenu, steerCodexSession } from '../permissions'
 import { officeAuthHeaders } from '../officeAuth'
 import { useT } from '../i18n'
 import { clientLabel } from '../tools'
@@ -46,6 +46,9 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   const [interruptError, setInterruptError] = useState('')
   const [screenAnswerPending, setScreenAnswerPending] = useState(false)
   const [screenAnswerError, setScreenAnswerError] = useState('')
+  const [steerDraft, setSteerDraft] = useState('')
+  const [steerPending, setSteerPending] = useState(false)
+  const [steerError, setSteerError] = useState('')
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   // Top-left of the room, unless that would hide the character itself (the
@@ -67,6 +70,8 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
     if (!agentId) return
     setData(null)
     setMissing(null)
+    setSteerDraft('')
+    setSteerError('')
     let cancelled = false
     const load = async () => {
       try {
@@ -154,12 +159,21 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   // The live hand (the session's, from the WebSocket) first: the card's fetch may predate the question
   const asked = isMain ? (session?.main?.needsYou ?? insp.main?.needsYou)?.questions : undefined
   const screenMenu = isMain ? (session?.main?.needsYou ?? insp.main?.needsYou)?.screenMenu : undefined
+  const asyncQuestions = isMain ? (insp.main?.asyncQuestions?.length ? insp.main.asyncQuestions : session?.main?.asyncQuestions) : undefined
   const answerScreen = async (label: string) => {
     if (!session || screenAnswerPending) return
     setScreenAnswerPending(true); setScreenAnswerError('')
     const result = await answerScreenMenu(session.id, label)
     if (!result.ok) setScreenAnswerError(result.reason === 'screen-changed' ? tr('ui.agentCard.screenChanged') : tr('ui.agentCard.screenAnswerFailed'))
     setScreenAnswerPending(false)
+  }
+  const submitSteer = async () => {
+    if (!session || !steerDraft.trim() || steerPending) return
+    setSteerPending(true); setSteerError('')
+    const result = await steerCodexSession(session.id, steerDraft)
+    if (!result.ok) setSteerError(result.reason === 'left-in-composer' ? tr('ui.agentCard.steerLeftInComposer') : result.reason === 'screen-changed' ? tr('ui.agentCard.screenChanged') : tr('ui.agentCard.steerFailed'))
+    else setSteerDraft('')
+    setSteerPending(false)
   }
 
   return (
@@ -213,6 +227,19 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
             </div>
           )}
 
+          {isMain && asyncQuestions && asyncQuestions.length > 0 && (
+            <div className="ac-section ac-asks" data-testid="agent-card-async-question">
+              <div className="ac-h ac-asks-h">✋ {tr('ui.agentCard.asks', { client: 'Codex' })}</div>
+              {asyncQuestions.map((q, i) => (
+                <div className="ac-ask" key={i}>
+                  <div className="ac-ask-q">{q.question}</div>
+                  {q.options.length > 0 && <ul className="ac-ask-options">{q.options.map((o, j) => <li key={j}>{o}</li>)}</ul>}
+                </div>
+              ))}
+              <div className="ac-sub">{tr('ui.agentCard.answerInTerminal', { client: 'Codex' })}</div>
+            </div>
+          )}
+
           {isMain && screenMenu && (
             <div className="ac-section ac-asks" data-testid="agent-card-screen-menu">
               <div className="ac-h ac-asks-h">✋ {tr('ui.agentCard.asks', { client: 'Codex' })}</div>
@@ -221,6 +248,16 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
                 {screenMenu.options.filter(option => option.safe).map(option => <button key={option.key} disabled={screenAnswerPending} onClick={() => void answerScreen(option.label)}>{option.label}</button>)}
               </div>
               {screenAnswerError && <div role="alert" className="ac-stop-error">{screenAnswerError}</div>}
+            </div>
+          )}
+
+          {isMain && session?.client === 'codex' && session.controllable && mainState === 'working' && !screenMenu && (
+            <div className="ac-section ac-steer" data-testid="agent-card-codex-steer">
+              <label className="ac-h" htmlFor="ac-codex-steer">{tr('ui.agentCard.steerLabel')}</label>
+              <input id="ac-codex-steer" type="text" value={steerDraft} maxLength={4000} disabled={steerPending} onChange={e => setSteerDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void submitSteer() } }} />
+              <small>{tr('ui.agentCard.steerHint')}</small>
+              <button disabled={steerPending || !steerDraft.trim()} onClick={() => void submitSteer()}>{steerPending ? '…' : tr('ui.agentCard.steerSend')}</button>
+              {steerError && <div role="alert" className="ac-stop-error">{steerError}</div>}
             </div>
           )}
 

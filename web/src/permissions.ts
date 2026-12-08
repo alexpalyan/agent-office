@@ -201,6 +201,20 @@ export async function answerScreenMenu(sessionId: string, label: string): Promis
   } catch { return { ok: false, reason: 'request-failed' } }
 }
 
+/** Append text to a running Codex turn after the server verifies the live pane. */
+export async function steerCodexSession(sessionId: string, text: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const uiToken = getUiToken()
+  if (!uiToken) return { ok: false, reason: 'unauthorized' }
+  try {
+    const res = await fetch(`${officeHttpBase()}/sessions/${encodeURIComponent(sessionId)}/steer`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${uiToken}` },
+      body: JSON.stringify({ text }), signal: AbortSignal.timeout(12000),
+    })
+    const body = await res.json().catch(() => ({})) as { reason?: string }
+    return res.ok ? { ok: true } : { ok: false, reason: body.reason ?? 'request-failed' }
+  } catch { return { ok: false, reason: 'request-failed' } }
+}
+
 // ---------------------------------------------------------------------------
 // Words on the card
 // ---------------------------------------------------------------------------

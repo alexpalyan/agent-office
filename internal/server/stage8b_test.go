@@ -21,6 +21,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/perms"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/alexpalyan/agent-office/web"
 	"github.com/coder/websocket"
@@ -445,6 +446,41 @@ func TestCodexCompanionPromptRPCScopesAndCorrelates(t *testing.T) {
 	}
 	if got := h.DeliverPrompt(context.Background(), "work", "other/codex:thread", "codex", "x", false); got.OK || got.Reason != "bad-session" {
 		t.Fatalf("foreign session result = %+v", got)
+	}
+}
+
+func TestCodexAsyncQuestionsRPCReturnsOnlyStructuredQuestions(t *testing.T) {
+	h := NewCompanionHub()
+	cc := &companionConn{origin: "work", send: make(chan []byte, 1)}
+	h.conns["work"] = cc
+	done := make(chan []transcript.AsyncQuestion, 1)
+	go func() {
+		done <- h.RequestAsyncQuestions(context.Background(), "work", "work/codex:thread", "codex", "/client/.codex/sessions/rollout.jsonl", 1234)
+	}()
+	var request map[string]any
+	select {
+	case raw := <-cc.send:
+		if err := json.Unmarshal(raw, &request); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no async-question request")
+	}
+	if request["type"] != "async_questions_request" || request["sessionId"] != "work/codex:thread" || request["transcriptPath"] != "/client/.codex/sessions/rollout.jsonl" || request["sinceAtMs"] != float64(1234) {
+		t.Fatalf("request = %#v", request)
+	}
+	questions := []transcript.AsyncQuestion{{Question: "Which route?", Options: []string{"Local", "Remote"}}}
+	h.deliverAsyncQuestions("work", request["requestId"].(string), "work/codex:thread", questions)
+	select {
+	case got := <-done:
+		if len(got) != 1 || got[0].Question != "Which route?" || len(got[0].Options) != 2 {
+			t.Fatalf("questions = %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("async-question response did not resolve")
+	}
+	if got := h.RequestAsyncQuestions(context.Background(), "work", "other/codex:thread", "codex", "/bad", 0); got != nil {
+		t.Fatalf("foreign session questions = %+v", got)
 	}
 }
 

@@ -20,6 +20,8 @@ func TestParseCodexScreenFixtures(t *testing.T) {
 		{"codex-empty-input-codex-footer.txt", CodexScreenEmptyInput},
 		{"codex-input-with-text.txt", CodexScreenInputWithText},
 		{"codex-running.txt", CodexScreenRunning},
+		{"codex-running-with-steer-transcript.txt", CodexScreenRunning},
+		{"codex-running-with-wrapped-composer.txt", CodexScreenRunning},
 		{"codex-permission-menu.txt", CodexScreenPermission},
 		{"codex-computer-use-menu.txt", CodexScreenComputerUse},
 		{"codex-interrupted.txt", CodexScreenInterrupted},
@@ -44,6 +46,12 @@ func TestParseCodexScreenFixtures(t *testing.T) {
 			}
 			if tc.kind == CodexScreenInputWithText && got.InputText != "-office prompt" {
 				t.Fatalf("input text = %q", got.InputText)
+			}
+			if tc.file == "codex-running-with-steer-transcript.txt" && (!got.ComposerEmpty || got.InputText != "") {
+				t.Fatalf("transcript steer mistaken for composer: %+v", got)
+			}
+			if tc.file == "codex-running-with-wrapped-composer.txt" && normalizeComposerText(got.InputText) != "alpha beta gamma delta epsilon zeta eta theta" {
+				t.Fatalf("wrapped composer text = %q", got.InputText)
 			}
 		})
 	}
@@ -358,6 +366,111 @@ func TestDeliverCodexUsesScreenCheckedPaneFallback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSteerCodexDuringTurnForcesOnlyAfterVerifiedEmptyComposer(t *testing.T) {
+	home := t.TempDir()
+	cli, logPath := fakeCodexPane(t, home, "codex-running.txt", "Codex")
+	after, err := os.ReadFile(filepath.Join("testdata", "codex-running-with-prompt.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterJSON, _ := json.Marshal(map[string]string{"text": string(after)})
+	if err := os.WriteFile(os.Getenv("PANE_AFTER"), afterJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readLog := filepath.Join(home, "reads.log")
+	t.Setenv("READ_LOG", readLog)
+	if err := zentty.WritePane(home, zentty.PaneRecord{
+		SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane,
+		Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	got := SteerCodexDuringTurn(context.Background(), "codex:thread-id", "-fix this")
+	if !got.OK {
+		t.Fatalf("SteerCodexDuringTurn() = %+v", got)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(commands)
+	if !strings.Contains(text, "pane send --force --no-enter") || !strings.Contains(text, "-- -fix this") || !strings.Contains(text, "pane send-key --force") || !strings.Contains(text, " Enter") {
+		t.Fatalf("pane commands = %q", text)
+	}
+	reads, err := os.ReadFile(readLog)
+	if err != nil || strings.Count(string(reads), "read") != 2 {
+		t.Fatalf("pane reads = %q err=%v, want fresh reads before and after input", reads, err)
+	}
+}
+
+func TestSteerCodexDuringTurnNormalizesNewlinesAndAcceptsWrappedComposer(t *testing.T) {
+	home := t.TempDir()
+	cli, logPath := fakeCodexPane(t, home, "codex-running.txt", "Codex")
+	afterJSON, _ := json.Marshal(map[string]string{"text": "• Working (3s · esc to interrupt)\n\n› alpha beta gamma\n  delta epsilon zeta\n  eta theta\n\n  GPT-6.2-Sol default · project\n"})
+	if err := os.WriteFile(os.Getenv("PANE_AFTER"), afterJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	got := SteerCodexDuringTurn(context.Background(), "codex:thread-id", "alpha beta gamma\ndelta epsilon zeta eta theta")
+	if !got.OK {
+		t.Fatalf("result=%+v", got)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(commands), "-- alpha beta gamma delta epsilon zeta eta theta") || !strings.Contains(string(commands), "pane send-key --force") {
+		t.Fatalf("pane commands=%q", commands)
+	}
+}
+
+func TestSteerCodexDuringTurnReportsTextLeftWhenVerificationChanges(t *testing.T) {
+	home := t.TempDir()
+	cli, logPath := fakeCodexPane(t, home, "codex-running.txt", "Codex")
+	afterJSON, _ := json.Marshal(map[string]string{"text": "• Working (3s · esc to interrupt)\n\n› different text remains here\n\n  GPT-6.2-Sol default · project\n"})
+	if err := os.WriteFile(os.Getenv("PANE_AFTER"), afterJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	got := SteerCodexDuringTurn(context.Background(), "codex:thread-id", "expected text")
+	if got.OK || got.Reason != "left-in-composer" {
+		t.Fatalf("result=%+v, want left-in-composer", got)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(commands), "pane send --force --no-enter") || strings.Contains(string(commands), "pane send-key") {
+		t.Fatalf("must leave input untouched and not submit: %q", commands)
+	}
+}
+
+func TestSteerCodexDuringTurnRefusesNonEmptyComposer(t *testing.T) {
+	home := t.TempDir()
+	cli, logPath := fakeCodexPane(t, home, "codex-input-with-text.txt", "Codex")
+	if err := zentty.WritePane(home, zentty.PaneRecord{
+		SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane,
+		Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	got := SteerCodexDuringTurn(context.Background(), "codex:thread-id", "do not overwrite")
+	if got.OK || got.Reason != "screen-changed" {
+		t.Fatalf("SteerCodexDuringTurn() = %+v, want screen-changed", got)
+	}
+	if commands, err := os.ReadFile(logPath); err == nil {
+		t.Fatalf("sent to nonempty composer: %q", commands)
 	}
 }
 

@@ -18,6 +18,7 @@ type CodexScreen struct {
 	Kind          CodexScreenKind
 	InputText     string
 	CodexComposer bool
+	ComposerEmpty bool
 }
 
 type ScreenOption struct {
@@ -39,7 +40,7 @@ func ParseCodexScreen(text string) CodexScreen {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	visible := make([]string, 0, 12)
 	for _, line := range lines {
-		if line = strings.TrimSpace(line); line != "" {
+		if strings.TrimSpace(line) != "" {
 			visible = append(visible, line)
 		}
 	}
@@ -47,36 +48,16 @@ func ParseCodexScreen(text string) CodexScreen {
 		visible = visible[len(visible)-12:]
 	}
 	lowerLines := make([]string, len(visible))
-	codexPlaceholder := false
-	emptyInputIndex, inputIndex := -1, -1
-	inputText := ""
 	for i, line := range visible {
-		lowerLine := strings.ToLower(line)
+		lowerLine := strings.ToLower(strings.TrimSpace(line))
 		lowerLines[i] = lowerLine
-		if line == "›" {
-			emptyInputIndex = i
-			inputIndex = i
-			inputText = ""
-			continue
-		}
-		if strings.HasPrefix(line, "› ") {
-			value := strings.TrimSpace(strings.TrimPrefix(line, "› "))
-			if value == "Ask Codex to do anything" {
-				emptyInputIndex = i
-				inputIndex = i
-				inputText = ""
-				codexPlaceholder = true
-			} else if value != "" && !isCodexMenuChoice(value) {
-				inputIndex = i
-				inputText = value
-			}
-		}
 	}
 	lower := strings.Join(lowerLines, "\n")
 
 	// A menu above the current composer belongs to history, not the active screen.
 	menuIndex, menuKind := codexMenuIndex(lowerLines)
-	if menuIndex >= 0 && (emptyInputIndex < 0 || menuIndex > emptyInputIndex) {
+	composerIndex, _, _, _ := parseCodexComposer(visible, 0)
+	if menuIndex >= 0 && (composerIndex < 0 || menuIndex > composerIndex) {
 		return CodexScreen{Kind: menuKind}
 	}
 
@@ -86,18 +67,22 @@ func ParseCodexScreen(text string) CodexScreen {
 			runningIndex = i
 		}
 	}
-	if runningIndex >= 0 && (emptyInputIndex < 0 || abs(runningIndex-emptyInputIndex) <= 3) {
-		return CodexScreen{Kind: CodexScreenRunning}
+	if runningIndex >= 0 {
+		inputIndex, inputText, empty, placeholder := parseCodexComposer(visible, runningIndex+1)
+		if inputIndex < 0 || inputIndex-runningIndex <= 4 {
+			return CodexScreen{Kind: CodexScreenRunning, ComposerEmpty: empty && inputIndex >= 0, InputText: inputText, CodexComposer: placeholder}
+		}
 	}
+	inputIndex, inputText, empty, placeholder := parseCodexComposer(visible, 0)
 
-	if emptyInputIndex >= 0 && emptyInputIndex >= inputIndex {
+	if empty && inputIndex >= 0 {
 		codexFooter := false
-		for i := emptyInputIndex + 1; i < len(lowerLines); i++ {
+		for i := inputIndex + 1; i < len(lowerLines); i++ {
 			if strings.Contains(lowerLines[i], "codex") {
 				codexFooter = true
 			}
 		}
-		return CodexScreen{Kind: CodexScreenEmptyInput, CodexComposer: codexPlaceholder || codexFooter}
+		return CodexScreen{Kind: CodexScreenEmptyInput, CodexComposer: placeholder || codexFooter}
 	}
 	if inputIndex >= 0 {
 		return CodexScreen{Kind: CodexScreenInputWithText, InputText: inputText}
@@ -107,6 +92,52 @@ func ParseCodexScreen(text string) CodexScreen {
 	}
 	return CodexScreen{Kind: CodexScreenUnknown}
 }
+
+// parseCodexComposer reads the prompt marker and any visually wrapped,
+// indented continuation rows. The running status row is used as a boundary so
+// a submitted steer in the transcript cannot be mistaken for the composer.
+func parseCodexComposer(lines []string, start int) (index int, text string, empty, placeholder bool) {
+	for i := start; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if line == "›" {
+			return i, "", true, false
+		}
+		if !strings.HasPrefix(line, "› ") {
+			continue
+		}
+		value := strings.TrimSpace(strings.TrimPrefix(line, "› "))
+		lowerValue := strings.ToLower(value)
+		if strings.Contains(lowerValue, "review requested") || strings.Contains(lowerValue, "would you like to run") ||
+			strings.Contains(lowerValue, "allow this") || strings.Contains(lowerValue, "allow computer use to use") ||
+			strings.Contains(lowerValue, "what should codex do") {
+			continue
+		}
+		if value == "Ask Codex to do anything" {
+			return i, "", true, true
+		}
+		if value == "" || isCodexMenuChoice(value) {
+			continue
+		}
+		parts := []string{value}
+		for j := i + 1; j < len(lines); j++ {
+			raw := lines[j]
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" || strings.HasPrefix(trimmed, "›") || strings.Contains(strings.ToLower(trimmed), "esc to interrupt") ||
+				strings.HasPrefix(trimmed, "GPT-") || strings.HasPrefix(trimmed, "gpt-") ||
+				strings.HasPrefix(trimmed, "ctrl+") || strings.HasPrefix(trimmed, "Press ") {
+				break
+			}
+			if len(raw) == len(strings.TrimLeft(raw, " \t")) {
+				break
+			}
+			parts = append(parts, trimmed)
+		}
+		return i, strings.Join(parts, " "), false, false
+	}
+	return -1, "", false, false
+}
+
+func normalizeComposerText(value string) string { return strings.Join(strings.Fields(value), " ") }
 
 // ParseCodexMenu recognizes only active menus in the lower screen region.
 func ParseCodexMenu(text string) *ScreenMenu {
@@ -232,11 +263,4 @@ func lastLineContaining(lines []string, text string) int {
 		}
 	}
 	return -1
-}
-
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
 }
