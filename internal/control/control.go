@@ -65,8 +65,14 @@ func Interrupt(parent context.Context, req Request) Result {
 	}
 	if req.Tool == "codex" {
 		screen, err := readCodexScreen(parent, cli, record)
-		if err != nil || ParseCodexScreen(screen).Kind != CodexScreenRunning {
-			return Result{Reason: "screen-unknown"}
+		if err != nil {
+			return codexScreenFailure(parent, "screen-unknown")
+		}
+		if parent.Err() != nil {
+			return Result{Reason: "timeout"}
+		}
+		if ParseCodexScreen(screen).Kind != CodexScreenRunning {
+			return codexScreenFailure(parent, "screen-unknown")
 		}
 	}
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
@@ -99,11 +105,14 @@ func SteerCodexDuringTurn(parent context.Context, sessionID, text string) Result
 	}
 	screen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return Result{Reason: "zentty-failed"}
+		return codexScreenFailure(parent, "zentty-failed")
+	}
+	if parent.Err() != nil {
+		return Result{Reason: "timeout"}
 	}
 	before := ParseCodexScreen(screen)
 	if before.Kind != CodexScreenRunning || !before.ComposerEmpty {
-		return Result{Reason: "screen-changed"}
+		return codexScreenFailure(parent, "screen-changed")
 	}
 	text = strings.Join(strings.Fields(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")), " ")
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
@@ -119,11 +128,14 @@ func SteerCodexDuringTurn(parent context.Context, sessionID, text string) Result
 	time.Sleep(300 * time.Millisecond)
 	updatedScreen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return Result{Reason: "left-in-composer"}
+		return codexScreenFailure(parent, "left-in-composer")
+	}
+	if parent.Err() != nil {
+		return Result{Reason: "timeout"}
 	}
 	updated := ParseCodexScreen(updatedScreen)
 	if updated.Kind != CodexScreenRunning || updated.ComposerEmpty || normalizeComposerText(updated.InputText) != normalizeComposerText(text) {
-		return Result{Reason: "left-in-composer"}
+		return codexScreenFailure(parent, "left-in-composer")
 	}
 	enterCtx, cancelEnter := context.WithTimeout(parent, 3*time.Second)
 	defer cancelEnter()
@@ -332,11 +344,14 @@ func deliverCodexToPane(parent context.Context, req Request) Result {
 	}
 	screen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return Result{Reason: "zentty-failed"}
+		return codexScreenFailure(parent, "zentty-failed")
+	}
+	if parent.Err() != nil {
+		return Result{Reason: "timeout"}
 	}
 	state := ParseCodexScreen(screen)
 	if state.Kind != CodexScreenEmptyInput || (target.AgentTool == "" && !state.CodexComposer) {
-		return Result{Reason: "screen-unknown"}
+		return codexScreenFailure(parent, "screen-unknown")
 	}
 
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
@@ -352,11 +367,14 @@ func deliverCodexToPane(parent context.Context, req Request) Result {
 	time.Sleep(300 * time.Millisecond)
 	updatedScreen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return Result{Reason: "zentty-failed"}
+		return codexScreenFailure(parent, "zentty-failed")
+	}
+	if parent.Err() != nil {
+		return Result{Reason: "timeout"}
 	}
 	updated := ParseCodexScreen(updatedScreen)
 	if updated.Kind != CodexScreenInputWithText || updated.InputText != req.Text {
-		return Result{Reason: "screen-unknown"}
+		return codexScreenFailure(parent, "screen-unknown")
 	}
 	enterCtx, cancelEnter := context.WithTimeout(parent, 3*time.Second)
 	defer cancelEnter()
@@ -389,6 +407,13 @@ func readCodexScreen(parent context.Context, cli string, record zentty.PaneRecor
 	return screen.Text, nil
 }
 
+func codexScreenFailure(parent context.Context, fallback string) Result {
+	if parent.Err() != nil {
+		return Result{Reason: "timeout"}
+	}
+	return Result{Reason: fallback}
+}
+
 // InspectCodexMenu checks Zentty's status and then reads the current screen.
 func InspectCodexMenu(parent context.Context, sessionID string) (*ScreenMenu, Result) {
 	record, target, cli, result := findZenttyPane(parent, Request{SessionID: sessionID, Tool: "codex"})
@@ -403,11 +428,14 @@ func InspectCodexMenu(parent context.Context, sessionID string) (*ScreenMenu, Re
 	}
 	screen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return nil, Result{Reason: "screen-unknown"}
+		return nil, codexScreenFailure(parent, "screen-unknown")
+	}
+	if parent.Err() != nil {
+		return nil, Result{Reason: "timeout"}
 	}
 	menu := ParseCodexMenu(screen)
 	if menu == nil {
-		return nil, Result{Reason: "no-menu"}
+		return nil, codexScreenFailure(parent, "no-menu")
 	}
 	return menu, Result{OK: true}
 }
@@ -424,11 +452,14 @@ func AnswerCodexMenu(parent context.Context, sessionID string, expected ScreenMe
 	}
 	screen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return Result{Reason: "screen-unknown"}
+		return codexScreenFailure(parent, "screen-unknown")
+	}
+	if parent.Err() != nil {
+		return Result{Reason: "timeout"}
 	}
 	current := ParseCodexMenu(screen)
 	if current == nil || !sameCodexMenu(*current, expected) {
-		return Result{Reason: "screen-changed"}
+		return codexScreenFailure(parent, "screen-changed")
 	}
 	targetIndex := -1
 	for i, option := range current.Options {
@@ -464,11 +495,14 @@ func AnswerCodexMenu(parent context.Context, sessionID string, expected ScreenMe
 		// movement after each arrow before continuing toward the chosen item.
 		screen, err = readCodexScreen(parent, cli, record)
 		if err != nil {
-			return Result{Reason: "screen-unknown"}
+			return codexScreenFailure(parent, "screen-unknown")
+		}
+		if parent.Err() != nil {
+			return Result{Reason: "timeout"}
 		}
 		current = ParseCodexMenu(screen)
 		if current == nil || !sameCodexMenu(*current, expected) {
-			return Result{Reason: "screen-changed"}
+			return codexScreenFailure(parent, "screen-changed")
 		}
 		selected = selectedCodexOption(current.Options)
 		if selected < 0 {
@@ -479,11 +513,14 @@ func AnswerCodexMenu(parent context.Context, sessionID string, expected ScreenMe
 	// fresh read above; Enter confirms it. Numeric labels only navigate/select.
 	screen, err = readCodexScreen(parent, cli, record)
 	if err != nil {
-		return Result{Reason: "screen-unknown"}
+		return codexScreenFailure(parent, "screen-unknown")
+	}
+	if parent.Err() != nil {
+		return Result{Reason: "timeout"}
 	}
 	current = ParseCodexMenu(screen)
 	if current == nil || !sameCodexMenu(*current, expected) || selectedCodexOption(current.Options) != targetIndex {
-		return Result{Reason: "screen-changed"}
+		return codexScreenFailure(parent, "screen-changed")
 	}
 	return sendCodexMenuKey(parent, cli, record, "Enter")
 }

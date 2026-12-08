@@ -202,6 +202,40 @@ func TestInterruptTimeout(t *testing.T) {
 	}
 }
 
+func TestInterruptScreenReadTimeout(t *testing.T) {
+	home := t.TempDir()
+	cli := fakeZentty(t, home, filepath.Join(home, "panes.json"), filepath.Join(home, "send.args"), filepath.Join(home, "list.log"))
+	sid := "codex:read-timeout"
+	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: sid, Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "panes.json"), paneJSON(testAgyPane, "Codex", "running"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	readData, _ := json.Marshal(map[string]string{"text": "Working (3s · esc to interrupt)"})
+	readPath := filepath.Join(home, "read.json")
+	if err := os.WriteFile(readPath, readData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	startedPath := filepath.Join(home, "read-started")
+	t.Setenv("SCREEN_JSON", readPath)
+	t.Setenv("READ_SLEEP", "5")
+	t.Setenv("READ_STARTED", startedPath)
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	got := Interrupt(ctx, Request{SessionID: sid, Tool: "codex"})
+	if got.OK || got.Reason != "timeout" {
+		t.Fatalf("Interrupt() = %+v, want timeout", got)
+	}
+	if _, err := os.Stat(startedPath); err != nil {
+		t.Fatalf("fake pane read did not start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "send.args")); !os.IsNotExist(err) {
+		t.Fatalf("sent a key despite timed out screen read: %v", err)
+	}
+}
+
 func TestInterruptRejectsMalformedIDsAndUnsupportedTool(t *testing.T) {
 	for _, request := range []Request{
 		{SessionID: "claude:session", Tool: "claude"},
@@ -225,6 +259,7 @@ func fakeZentty(t *testing.T, home, listJSON, sendArgs, listLog string) string {
 		"  printf 'token=%s socket=%s\\n' \"${ZENTTY_PANE_TOKEN-unset}\" \"$ZENTTY_INSTANCE_SOCKET\" > \"$LIST_LOG\"\n" +
 		"  cat \"$LIST_JSON\"\n" +
 		"elif [ \"$1 $2\" = 'pane read' ]; then\n" +
+		"  if [ -n \"${READ_SLEEP-}\" ]; then touch \"$READ_STARTED\"; exec /bin/sleep \"$READ_SLEEP\"; fi\n" +
 		"  if [ -n \"${SCREEN_JSON-}\" ]; then cat \"$SCREEN_JSON\"; elif [ -e \"$READ_AFTER_SEND\" ] && [ -e \"$SEND_ARGS\" ]; then cat \"$SCREEN_AFTER_SEND\"; else cat \"$SCREEN_BEFORE_SEND\"; fi\n" +
 		"elif [ \"$1 $2\" = 'pane send' ]; then\n" +
 		"  printf '%s\\0' \"$@\" > \"$SEND_ARGS\"\n" +
