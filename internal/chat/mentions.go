@@ -20,6 +20,7 @@ type MentionTarget struct {
 	Origin       string
 	Hooked       bool
 	MainState    string
+	LastStatus   string
 	Controllable bool
 	RegistryName string
 	Title        string

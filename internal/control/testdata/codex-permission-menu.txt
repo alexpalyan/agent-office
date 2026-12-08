@@ -1,0 +1,11 @@
+• Running touch temporary-marker.txt
+
+Would you like to run the following command?
+
+Environment: local
+Reason: Allow touch to create the requested empty file?
+$ touch temporary-marker.txt
+
+› 1. Yes, proceed
+  2. Yes, and don't ask again
+  3. No, and tell Codex what to do differently

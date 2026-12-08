@@ -141,12 +141,17 @@ func TestInterruptEndpointUpdatesStateOnlyAfterEscape(t *testing.T) {
 	listPath := filepath.Join(home, "panes.json")
 	argsPath := filepath.Join(home, "send.args")
 	cli := filepath.Join(home, "zentty")
-	script := "#!/bin/sh\nif [ \"$1 $2\" = 'pane list' ]; then cat \"$PANE_LIST\"; elif [ \"$1 $2\" = 'pane send-key' ]; then printf '%s\\0' \"$@\" > \"$SEND_ARGS\"; else exit 9; fi\n"
+	script := "#!/bin/sh\nif [ \"$1 $2\" = 'pane list' ]; then cat \"$PANE_LIST\"; elif [ \"$1 $2\" = 'pane read' ]; then cat \"$SCREEN_JSON\"; elif [ \"$1 $2\" = 'pane send-key' ]; then printf '%s\\0' \"$@\" > \"$SEND_ARGS\"; else exit 9; fi\n"
 	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PANE_LIST", listPath)
 	t.Setenv("SEND_ARGS", argsPath)
+	screenPath := filepath.Join(home, "screen.json")
+	if err := os.WriteFile(screenPath, []byte(`{"text":"Working (3s · esc to interrupt)"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SCREEN_JSON", screenPath)
 	const sessionID = "codex:interrupt-test"
 	const paneID = "pn_12345678-1234-1234-1234-123456789abc"
 	const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

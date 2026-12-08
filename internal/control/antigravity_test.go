@@ -146,6 +146,14 @@ func TestInterruptUsesFreshPaneAndOnlySendsEscapeWhenRunning(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(home, "panes.json"), body, 0600); err != nil {
 					t.Fatal(err)
 				}
+				if tc.tool == "Codex" && tc.status == "running" {
+					readData, _ := json.Marshal(map[string]string{"text": "Working (3s · esc to interrupt)"})
+					readPath := filepath.Join(home, "read.json")
+					if err := os.WriteFile(readPath, readData, 0600); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("SCREEN_JSON", readPath)
+				}
 			}
 			t.Setenv("AGENT_OFFICE_HOME", home)
 			got := Interrupt(context.Background(), Request{SessionID: sid, Tool: tool})
@@ -178,6 +186,12 @@ func TestInterruptTimeout(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "panes.json"), paneJSON(testAgyPane, "Codex", "running"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	readData, _ := json.Marshal(map[string]string{"text": "Working (3s · esc to interrupt)"})
+	readPath := filepath.Join(home, "read.json")
+	if err := os.WriteFile(readPath, readData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SCREEN_JSON", readPath)
 	t.Setenv("AGENT_OFFICE_HOME", home)
 	t.Setenv("INTERRUPT_SLEEP", "1")
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
@@ -210,6 +224,8 @@ func fakeZentty(t *testing.T, home, listJSON, sendArgs, listLog string) string {
 		"  printf '%s\\0' \"$@\" > \"$LIST_ARGS\"\n" +
 		"  printf 'token=%s socket=%s\\n' \"${ZENTTY_PANE_TOKEN-unset}\" \"$ZENTTY_INSTANCE_SOCKET\" > \"$LIST_LOG\"\n" +
 		"  cat \"$LIST_JSON\"\n" +
+		"elif [ \"$1 $2\" = 'pane read' ]; then\n" +
+		"  if [ -n \"${SCREEN_JSON-}\" ]; then cat \"$SCREEN_JSON\"; elif [ -e \"$READ_AFTER_SEND\" ] && [ -e \"$SEND_ARGS\" ]; then cat \"$SCREEN_AFTER_SEND\"; else cat \"$SCREEN_BEFORE_SEND\"; fi\n" +
 		"elif [ \"$1 $2\" = 'pane send' ]; then\n" +
 		"  printf '%s\\0' \"$@\" > \"$SEND_ARGS\"\n" +
 		"elif [ \"$1 $2\" = 'pane send-key' ]; then\n" +

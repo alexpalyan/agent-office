@@ -322,12 +322,13 @@ func (r *Runner) sendTaskBoard(rawSID string, board *state.TaskBoard) {
 
 func (r *Runner) handleServerMessage(data []byte) {
 	var msg struct {
-		Type      string `json:"type"`
-		RequestID string `json:"requestId"`
-		SessionID string `json:"sessionId"`
-		Client    string `json:"client"`
-		Tool      string `json:"tool"`
-		Text      string `json:"text"`
+		Type           string `json:"type"`
+		RequestID      string `json:"requestId"`
+		SessionID      string `json:"sessionId"`
+		Client         string `json:"client"`
+		Tool           string `json:"tool"`
+		Text           string `json:"text"`
+		AfterInterrupt bool   `json:"afterInterrupt"`
 	}
 	if json.Unmarshal(data, &msg) != nil {
 		return
@@ -345,7 +346,7 @@ func (r *Runner) handleServerMessage(data []byte) {
 			} else if msg.Type == "deliver_prompt" && msg.Tool != "codex" && msg.Tool != "antigravity" {
 				result = control.Result{Reason: "unsupported-tool"}
 			} else {
-				request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text}
+				request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text, AfterInterrupt: msg.AfterInterrupt}
 				if msg.Type == "interrupt" {
 					result = control.Interrupt(context.Background(), request)
 				} else {

@@ -420,7 +420,7 @@ func TestCodexCompanionPromptRPCScopesAndCorrelates(t *testing.T) {
 	h.conns["work"] = cc
 	done := make(chan control.Result, 1)
 	go func() {
-		done <- h.DeliverPrompt(context.Background(), "work", "work/codex:thread", "codex", "secret text")
+		done <- h.DeliverPrompt(context.Background(), "work", "work/codex:thread", "codex", "secret text", false)
 	}()
 	var request map[string]any
 	select {
@@ -443,7 +443,7 @@ func TestCodexCompanionPromptRPCScopesAndCorrelates(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("delivery result did not resolve")
 	}
-	if got := h.DeliverPrompt(context.Background(), "work", "other/codex:thread", "codex", "x"); got.OK || got.Reason != "bad-session" {
+	if got := h.DeliverPrompt(context.Background(), "work", "other/codex:thread", "codex", "x", false); got.OK || got.Reason != "bad-session" {
 		t.Fatalf("foreign session result = %+v", got)
 	}
 }

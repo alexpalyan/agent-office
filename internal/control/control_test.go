@@ -13,7 +13,8 @@ func fakeCodex(t *testing.T, body string) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "codex")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+	wrapped := "if [ \"$1\" = app-server ]; then printf 'not running\\n'; exit 0; fi\n" + body + "\n"
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+wrapped), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)

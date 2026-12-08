@@ -2,6 +2,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -18,9 +19,10 @@ const codexTimeout = 15 * time.Second
 
 // Request identifies a tool session and the prompt to deliver.
 type Request struct {
-	SessionID string
-	Tool      string
-	Text      string
+	SessionID      string
+	Tool           string
+	Text           string
+	AfterInterrupt bool
 }
 
 // Result reports whether delivery was accepted by the tool.
@@ -60,6 +62,12 @@ func Interrupt(parent context.Context, req Request) Result {
 	case "running":
 	default:
 		return Result{Reason: "not-running"}
+	}
+	if req.Tool == "codex" {
+		screen, err := readCodexScreen(parent, cli, record)
+		if err != nil || ParseCodexScreen(screen).Kind != CodexScreenRunning {
+			return Result{Reason: "screen-unknown"}
+		}
 	}
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
@@ -162,6 +170,9 @@ func deliverCodex(ctx context.Context, req Request) Result {
 	if !ok || threadID == "" || strings.Contains(threadID, "/") {
 		return Result{Reason: "bad-session"}
 	}
+	if req.AfterInterrupt {
+		return deliverCodexToPane(ctx, req)
+	}
 	bin, err := codexPath()
 	if err != nil {
 		return Result{Reason: "codex-not-found"}
@@ -170,20 +181,156 @@ func deliverCodex(ctx context.Context, req Request) Result {
 	ctx, cancel := context.WithTimeout(ctx, codexTimeout)
 	defer cancel()
 	home, _ := os.UserHomeDir()
+	if codexDaemonRunning(ctx, bin, home) {
+		result := queueCodex(ctx, bin, home, "--remote=unix://", threadID, req.Text)
+		if result.Reason == "no-rollout" {
+			return deliverCodexToPane(ctx, req)
+		}
+		return result
+	}
 	cmd := exec.CommandContext(ctx, bin, "queue", "--thread="+threadID, "--message="+req.Text)
 	if home != "" {
 		cmd.Dir = home
 	}
-	// Capture output only to discard it: CLI diagnostics may contain the prompt.
-	cmd.Stdout = nil
-	cmd.Stderr = nil
+	// Capture diagnostics only for route selection; never return or log them because they may contain the prompt.
+	var diagnostics bytes.Buffer
+	cmd.Stdout = &diagnostics
+	cmd.Stderr = &diagnostics
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return Result{Reason: "timeout"}
 		}
+		if isNoRolloutError(diagnostics.String()) {
+			return deliverCodexToPane(ctx, req)
+		}
+		if isEmbeddedDaemonError(diagnostics.String()) || codexDaemonRunning(ctx, bin, home) {
+			if result := queueCodex(ctx, bin, home, "--remote=unix://", threadID, req.Text); result.OK {
+				return result
+			} else if result.Reason == "no-rollout" {
+				return deliverCodexToPane(ctx, req)
+			} else {
+				return result
+			}
+		}
 		return Result{Reason: "codex-failed"}
 	}
 	return Result{OK: true}
+}
+
+func queueCodex(parent context.Context, bin, home, remote, threadID, text string) Result {
+	ctx, cancel := context.WithTimeout(parent, codexTimeout)
+	defer cancel()
+	args := []string{"queue", "--thread=" + threadID, "--message=" + text}
+	if remote != "" {
+		args = append([]string{"--remote=unix://"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	if home != "" {
+		cmd.Dir = home
+	}
+	var diagnostics bytes.Buffer
+	cmd.Stdout = &diagnostics
+	cmd.Stderr = &diagnostics
+	if err := cmd.Run(); err == nil {
+		return Result{OK: true}
+	}
+	if ctx.Err() != nil {
+		return Result{Reason: "timeout"}
+	}
+	if isNoRolloutError(diagnostics.String()) {
+		return Result{Reason: "no-rollout"}
+	}
+	return Result{Reason: "codex-failed"}
+}
+
+func isNoRolloutError(output string) bool {
+	return strings.Contains(strings.ToLower(output), "no rollout found for thread id")
+}
+
+func isEmbeddedDaemonError(output string) bool {
+	return strings.Contains(strings.ToLower(output), "cannot queue through an embedded app server while a local app-server daemon is running")
+}
+
+func codexDaemonRunning(parent context.Context, bin, home string) bool {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "app-server", "daemon", "version")
+	if home != "" {
+		cmd.Dir = home
+	}
+	output, err := cmd.CombinedOutput()
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(string(output)))
+	return strings.Contains(lower, "running") && !strings.Contains(lower, "not running")
+}
+
+func deliverCodexToPane(parent context.Context, req Request) Result {
+	record, target, cli, result := findZenttyPane(parent, req)
+	if !result.OK {
+		return result
+	}
+	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Codex") {
+		return Result{Reason: "not-in-zentty"}
+	}
+	screen, err := readCodexScreen(parent, cli, record)
+	if err != nil {
+		return Result{Reason: "zentty-failed"}
+	}
+	state := ParseCodexScreen(screen)
+	if state.Kind != CodexScreenEmptyInput || (target.AgentTool == "" && !state.CodexComposer) {
+		return Result{Reason: "screen-unknown"}
+	}
+
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	send := exec.CommandContext(ctx, cli, "pane", "send", "--no-enter", "--pane-id="+record.PaneID, "--pane-token="+record.Token, "--", req.Text)
+	send.Env = zentty.CommandEnv(record.Socket)
+	if err := send.Run(); err != nil {
+		if ctx.Err() != nil {
+			return Result{Reason: "timeout"}
+		}
+		return Result{Reason: "zentty-failed"}
+	}
+	time.Sleep(300 * time.Millisecond)
+	updatedScreen, err := readCodexScreen(parent, cli, record)
+	if err != nil {
+		return Result{Reason: "zentty-failed"}
+	}
+	updated := ParseCodexScreen(updatedScreen)
+	if updated.Kind != CodexScreenInputWithText || updated.InputText != req.Text {
+		return Result{Reason: "screen-unknown"}
+	}
+	enterCtx, cancelEnter := context.WithTimeout(parent, 3*time.Second)
+	defer cancelEnter()
+	enter := exec.CommandContext(enterCtx, cli, "pane", "send-key", "--pane-id="+record.PaneID, "--pane-token="+record.Token, "Enter")
+	enter.Env = zentty.CommandEnv(record.Socket)
+	if err := enter.Run(); err != nil {
+		if enterCtx.Err() != nil {
+			return Result{Reason: "timeout"}
+		}
+		return Result{Reason: "zentty-failed"}
+	}
+	return Result{OK: true}
+}
+
+func readCodexScreen(parent context.Context, cli string, record zentty.PaneRecord) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "pane", "read", "--json", "--pane-id="+record.PaneID, "--pane-token="+record.Token)
+	cmd.Env = zentty.CommandEnv(record.Socket)
+	output, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	var screen struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(output, &screen) != nil || screen.Text == "" {
+		return "", os.ErrInvalid
+	}
+	return screen.Text, nil
 }
 
 type paneStatus struct {

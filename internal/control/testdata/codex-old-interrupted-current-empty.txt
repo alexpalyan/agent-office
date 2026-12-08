@@ -1,0 +1,10 @@
+■ Conversation interrupted - use /feedback if something went wrong
+Earlier transcript row 1
+Earlier transcript row 2
+Earlier transcript row 3
+Earlier transcript row 4
+Earlier transcript row 5
+  >_ OpenAI Codex (v0.174.0)
+temporary-test-project
+›
+GPT-6.2-Sol default · temporary-test-project

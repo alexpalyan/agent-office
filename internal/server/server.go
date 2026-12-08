@@ -995,9 +995,9 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 	for claimed != nil {
 		var result control.Result
 		if session.Origin != "" {
-			result = s.companion.DeliverPrompt(context.Background(), session.Origin, session.ID, session.Client, claimed.Text)
+			result = s.companion.DeliverPrompt(context.Background(), session.Origin, session.ID, session.Client, claimed.Text, session.LastStatus == "interrupted from the office")
 		} else if session.Client == "codex" {
-			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "codex", Text: claimed.Text})
+			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "codex", Text: claimed.Text, AfterInterrupt: session.LastStatus == "interrupted from the office"})
 		} else {
 			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "antigravity", Text: claimed.Text})
 		}

@@ -1,0 +1,6 @@
+  >_ OpenAI Codex (v0.174.0)
+     temporary-test-project
+
+› -office prompt
+
+  GPT-6.2-Sol default · temporary-test-project

@@ -1,0 +1,6 @@
+Computer Use permission request
+
+Allow this computer action?
+› 1. Allow
+  2. Always allow
+  3. Cancel

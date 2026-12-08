@@ -1,0 +1,9 @@
+Would you like to run the following command?
+$ old-command
+› 1. Yes, proceed
+  2. No
+Transcript row 1
+Transcript row 2
+Transcript row 3
+› Review requested changes
+Enter to submit | Esc to cancel

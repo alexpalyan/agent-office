@@ -1604,6 +1604,7 @@ func (o *Office) MentionTargets() []chat.MentionTarget {
 			Origin:       s.Origin,
 			Hooked:       s.Hooked,
 			MainState:    s.Main.State,
+			LastStatus:   s.Main.LastStatus,
 			Controllable: s.Controllable,
 			RegistryName: regName,
 			Title:        s.Title,
