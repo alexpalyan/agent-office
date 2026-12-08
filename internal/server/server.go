@@ -31,18 +31,20 @@ const (
 
 // Server serves the embedded Agent Office UI, HTTP API, and /ws stream.
 type Server struct {
-	rt            config.Runtime
-	bootAt        time.Time
-	uiFS          fs.FS
-	boundPort     int
-	tokens        *auth.Tokens
-	clients       *auth.ClientStore
-	office        *state.Office
-	hub           *Hub
-	companion     *CompanionHub
-	videoPaused   bool
-	promptLocksMu sync.Mutex
-	promptLocks   map[string]*sessionPromptLock
+	rt               config.Runtime
+	bootAt           time.Time
+	uiFS             fs.FS
+	boundPort        int
+	tokens           *auth.Tokens
+	clients          *auth.ClientStore
+	office           *state.Office
+	hub              *Hub
+	companion        *CompanionHub
+	videoPaused      bool
+	promptLocksMu    sync.Mutex
+	promptLocks      map[string]*sessionPromptLock
+	interruptWaitMu  sync.Mutex
+	interruptWaiters map[string]chan struct{}
 }
 
 type sessionPromptLock struct {
@@ -115,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	if s.office != nil {
 		mux.HandleFunc("POST /event", s.requireToken(maxEventBodyBytes, s.handleEvent))
 		mux.HandleFunc("POST /prompt-claim", s.requireToken(maxJSONBodyBytes, s.handlePromptClaim))
+		mux.HandleFunc("POST /mod-ping", s.requireToken(maxJSONBodyBytes, s.handleModPing))
 		mux.HandleFunc("POST /hook/{tool}", s.requireToken(maxToolBodyBytes, s.handleHookTool))
 		mux.HandleFunc("POST /signal", s.requireToken(maxJSONBodyBytes, s.handleSignal))
 		mux.HandleFunc("GET /signals", s.handleGetSignals)
@@ -175,6 +178,32 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	return s.securityMiddleware(mux)
+}
+
+func (s *Server) handleModPing(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	var body struct {
+		SessionID string `json:"session_id"`
+	}
+	if json.Unmarshal(rawBody, &body) != nil || body.SessionID == "" || strings.Contains(body.SessionID, "/") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed mod ping"})
+		return
+	}
+	ar := authFromRequest(r)
+	origin := ""
+	sessionID := body.SessionID
+	if ar.kind == authClient {
+		if ar.clientName == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed mod ping"})
+			return
+		}
+		origin = ar.clientName
+		sessionID = scopeClientSessionID(origin, sessionID)
+	}
+	if !chat.SessionIDPattern.MatchString(sessionID) || !s.office.NoteModControlPing(sessionID, origin) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown Claude session"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -272,24 +301,40 @@ func (s *Server) handlePromptClaim(w http.ResponseWriter, r *http.Request, rawBo
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
 		return
 	}
-	item := s.office.DeliverQueuedPrompt(sessionID)
-	if item == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"prompt": nil})
-		return
-	}
 	key := s.proofKey(ar)
 	if key == "" {
-		s.office.PromptQueue.Requeue(sessionID, *item)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"prompt": map[string]string{
-			"id":    item.ID,
-			"text":  item.Text,
-			"proof": auth.PromptProofWithKey(key, body.Nonce, item.ID, item.Text),
-		},
-	})
+	interrupt := chat.ClaimInterruptMarker(s.rt.HomeDir, sessionID)
+	if interrupt {
+		name := s.office.NoteSessionInterrupted(sessionID)
+		s.office.SystemLine(s.office.T("server.system.interruptedFromOffice", map[string]any{"name": name}))
+	}
+	var item *chat.QueuedPrompt
+	if s.office.PromptQueue != nil {
+		item = s.office.PromptQueue.Claim(sessionID)
+		if item != nil {
+			s.office.NotePromptDelivered(sessionID, *item)
+		}
+	}
+	if !interrupt && item == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"interrupt": false})
+		return
+	}
+	if interrupt {
+		s.notifyInterruptClaimed(sessionID)
+	}
+	itemID, text := "", ""
+	if item != nil {
+		itemID, text = item.ID, item.Text
+	}
+	proof := auth.PromptClaimProofWithKey(key, body.Nonce, body.SessionID, itemID, text, interrupt)
+	response := map[string]any{"sessionId": body.SessionID, "interrupt": interrupt, "proof": proof}
+	if item != nil {
+		response["id"], response["text"] = item.ID, item.Text
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody []byte) {
@@ -627,11 +672,11 @@ func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ [
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "reason": "not-found"})
 		return
 	}
-	if !session.Controllable || !ownedInterruptSession(*session) {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "not-controllable"})
+	if !session.Stoppable || !ownedInterruptSession(*session) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
 		return
 	}
-	if session.Origin != "" && !s.CompanionOnline(session.Origin) {
+	if session.Controllable && session.Origin != "" && !s.CompanionOnline(session.Origin) {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "companion-offline"})
 		return
 	}
@@ -641,6 +686,32 @@ func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ [
 	}
 	unlock := s.lockPromptSession(session.ID)
 	defer unlock()
+	if tool == "claude" && session.ModControlUntil > time.Now().UnixMilli() {
+		waiter := s.registerInterruptWaiter(session.ID)
+		defer s.removeInterruptWaiter(session.ID, waiter)
+		if err := chat.WriteInterruptMarker(s.rt.HomeDir, session.ID); err == nil {
+			timer := time.NewTimer(5 * time.Second)
+			select {
+			case <-waiter:
+				timer.Stop()
+				writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
+				return
+			case <-timer.C:
+			}
+			if !chat.HasInterruptMarker(s.rt.HomeDir, session.ID) {
+				writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
+				return
+			}
+			_ = chat.RemoveInterruptMarker(s.rt.HomeDir, session.ID)
+		} else if !session.Controllable {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
+			return
+		}
+		if !session.Controllable {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
+			return
+		}
+	}
 	var result control.Result
 	if session.Origin != "" {
 		result = s.companion.InterruptSession(r.Context(), session.Origin, session.ID, tool)
@@ -656,6 +727,35 @@ func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ [
 		s.office.SystemLine(s.office.T("server.system.interruptedFromOffice", map[string]any{"name": name}))
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) registerInterruptWaiter(sessionID string) chan struct{} {
+	s.interruptWaitMu.Lock()
+	defer s.interruptWaitMu.Unlock()
+	if s.interruptWaiters == nil {
+		s.interruptWaiters = make(map[string]chan struct{})
+	}
+	ch := make(chan struct{})
+	s.interruptWaiters[sessionID] = ch
+	return ch
+}
+
+func (s *Server) removeInterruptWaiter(sessionID string, ch chan struct{}) {
+	s.interruptWaitMu.Lock()
+	if s.interruptWaiters[sessionID] == ch {
+		delete(s.interruptWaiters, sessionID)
+	}
+	s.interruptWaitMu.Unlock()
+}
+
+func (s *Server) notifyInterruptClaimed(sessionID string) {
+	s.interruptWaitMu.Lock()
+	ch := s.interruptWaiters[sessionID]
+	if ch != nil {
+		close(ch)
+		delete(s.interruptWaiters, sessionID)
+	}
+	s.interruptWaitMu.Unlock()
 }
 
 func ownedInterruptSession(session state.Session) bool {

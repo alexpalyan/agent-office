@@ -575,6 +575,7 @@
       "controllable": "This agent can be controlled from the office",
       "stop": "Stop",
       "stopErrors": {
+        "no-channel": "No stop channel is available for this session.",
         "not-running": "This agent is not running now.",
         "not-in-zentty": "This session is no longer in Zentty.",
         "companion-offline": "The agent's companion is offline.",

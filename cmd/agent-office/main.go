@@ -72,6 +72,8 @@ func main() {
 		runStatusLine(os.Args[2:])
 	case "prompt-claim":
 		runPromptClaim(os.Args[2:])
+	case "mod-ping":
+		runModPing(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -94,6 +96,7 @@ func printUsage() {
 	fmt.Println("  agent-office hook <claude|codex|antigravity|gemini> [<Event>]")
 	fmt.Println("  agent-office status-line [--subagents]")
 	fmt.Println("  agent-office prompt-claim")
+	fmt.Println("  agent-office mod-ping")
 	fmt.Println("  agent-office --version")
 }
 
@@ -133,6 +136,16 @@ func runPromptClaim(args []string) {
 	}
 	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
 	hook.RunPromptClaim(c, os.Stdin, os.Stdout)
+}
+
+func runModPing(args []string) {
+	if len(args) != 0 {
+		return
+	}
+	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
+	if code := hook.RunModPing(c, os.Stdin); code != 0 {
+		os.Exit(code)
+	}
 }
 
 func runRotateToken(args []string) {
@@ -189,6 +202,7 @@ func runStart(args []string) {
 
 	pq := chat.NewPromptQueue(filepath.Join(rt.HomeDir, chat.MarkerDirName))
 	pq.ClearMarkers()
+	chat.ClearInterruptMarkers(rt.HomeDir)
 	defer pq.ClearMarkers()
 
 	claudeDir := os.Getenv("CLAUDE_CONFIG_DIR")
@@ -342,6 +356,19 @@ func runStart(args []string) {
 						}
 					}
 				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				office.ExpireModControl(time.Now())
 			case <-ctx.Done():
 				return
 			}

@@ -106,6 +106,8 @@ type Session struct {
 	Client                   string         `json:"client,omitempty"`
 	Origin                   string         `json:"origin,omitempty"`
 	Controllable             bool           `json:"controllable,omitempty"`
+	Stoppable                bool           `json:"stoppable"`
+	ModControlUntil          int64          `json:"-"`
 	TranscriptPath           string         `json:"transcriptPath,omitempty"`
 	StartedAt                int64          `json:"startedAt"`
 	LastActivityAt           int64          `json:"lastActivityAt"`
@@ -925,8 +927,10 @@ func (o *Office) SessionsList(withText bool) []Session {
 	defer o.mu.Unlock()
 	o.recomputeCountsLocked()
 	out := make([]Session, 0, len(o.sessions))
+	nowMs := time.Now().UnixMilli()
 	for _, s := range o.sessions {
 		copySess := *s
+		copySess.Stoppable = copySess.Controllable || copySess.ModControlUntil > nowMs
 		if !withText {
 			copySess.Main.LastPrompt = ""
 			copySess.Main.LastReply = ""
@@ -1012,15 +1016,71 @@ func (o *Office) refreshControllableLocked() []map[string]any {
 				}
 			}
 		}
-		if session.Controllable == controllable {
+		stoppable := controllable || session.ModControlUntil > nowMs
+		if session.Controllable == controllable && session.Stoppable == stoppable {
 			continue
 		}
 		session.Controllable = controllable
+		session.Stoppable = stoppable
 		event := o.sessionEventLocked(session, "session_registry", nowMs)
 		event["controllable"] = controllable
+		event["stoppable"] = stoppable
 		events = append(events, event)
 	}
 	return events
+}
+
+const ModControlTTL = 150 * time.Second
+
+// NoteModControlPing marks an actively-mod-controlled Claude session as stoppable.
+// The empty origin identifies the primary account; clients may only renew their own.
+func (o *Office) NoteModControlPing(sessionID, origin string) bool {
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	o.mu.Lock()
+	s := o.sessions[sessionID]
+	if s == nil || s.State != "active" || s.Origin != origin || s.Client != "" && s.Client != "claude" {
+		o.mu.Unlock()
+		return false
+	}
+	wasStoppable := s.Stoppable
+	s.ModControlUntil = now.Add(ModControlTTL).UnixMilli()
+	s.Stoppable = true
+	var event map[string]any
+	if !wasStoppable {
+		event = o.sessionEventLocked(s, "session_registry", nowMs)
+	}
+	bcast := o.broadcast
+	o.mu.Unlock()
+	if event != nil && bcast != nil {
+		bcast(event)
+	}
+	return true
+}
+
+// ExpireModControl clears stale mod presence and broadcasts button visibility changes.
+func (o *Office) ExpireModControl(now time.Time) {
+	nowMs := now.UnixMilli()
+	var events []map[string]any
+	o.mu.Lock()
+	for _, s := range o.sessions {
+		if s.ModControlUntil == 0 || s.ModControlUntil > nowMs {
+			continue
+		}
+		s.ModControlUntil = 0
+		stoppable := s.Controllable
+		if s.Stoppable != stoppable {
+			s.Stoppable = stoppable
+			events = append(events, o.sessionEventLocked(s, "session_registry", nowMs))
+		}
+	}
+	bcast := o.broadcast
+	o.mu.Unlock()
+	if bcast != nil {
+		for _, event := range events {
+			bcast(event)
+		}
+	}
 }
 
 func (o *Office) isControllableLocked(id string) bool {
@@ -2184,6 +2244,7 @@ func (o *Office) createSessionLocked(id string, body map[string]any, nowMs int64
 		LastActivityAt: nowMs,
 		Main:           SessionMain{State: "idle", UpdatedAt: nowMs},
 		Controllable:   o.isControllableLocked(id),
+		Stoppable:      o.isControllableLocked(id),
 	}
 	if pid, ok := toInt(body["pid"]); ok && pid > 0 {
 		s.HookPID = pid
@@ -2352,6 +2413,7 @@ func (o *Office) sessionEventLocked(s *Session, typ string, nowMs int64) map[str
 		"client":         s.Client,
 		"origin":         s.Origin,
 		"controllable":   s.Controllable,
+		"stoppable":      s.Stoppable || s.Controllable || s.ModControlUntil > nowMs,
 		"startedAt":      s.StartedAt,
 		"lastActivityAt": s.LastActivityAt,
 		"endedAt":        s.EndedAt,

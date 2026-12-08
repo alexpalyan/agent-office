@@ -52,6 +52,89 @@ func TestInterruptEndpointRequiresUIAndControllableOwnedSession(t *testing.T) {
 	}
 }
 
+func TestModPingMakesClaudeSessionStoppable(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
+	const sid = "claude-mod-ping"
+	if _, msg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": sid, "client": "claude"}); msg != "" {
+		t.Fatal(msg)
+	}
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
+	body := []byte(`{"session_id":"` + sid + `"}`)
+	req := httptest.NewRequest(http.MethodPost, "/mod-ping", strings.NewReader(string(body)))
+	req.Host = "127.0.0.1"
+	req.Header.Set("Authorization", "Bearer "+tokens.OfficeToken)
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("mod ping status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var found *state.Session
+	for _, session := range office.SessionsList(false) {
+		if session.ID == sid {
+			copy := session
+			found = &copy
+			break
+		}
+	}
+	if found == nil || !found.Stoppable || found.Controllable {
+		t.Fatalf("unexpected Claude stop state: %+v", found)
+	}
+}
+
+func TestPromptClaimConsumesInterruptMarker(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := chat.OpenDB(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
+	office.ConfigureStorage(home, nil, db, nil)
+	const sid = "claude-interrupt-claim"
+	if _, msg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": sid, "client": "claude"}); msg != "" {
+		t.Fatal(msg)
+	}
+	_, _ = office.IngestEvent(map[string]any{"type": "agent_working", "sessionId": sid, "status": "working"})
+	if err := chat.WriteInterruptMarker(home, sid); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
+	body := []byte(`{"session_id":"` + sid + `","nonce":"0123456789abcdef0123456789abcdef"}`)
+	req := httptest.NewRequest(http.MethodPost, "/prompt-claim", strings.NewReader(string(body)))
+	req.Host = "127.0.0.1"
+	req.Header.Set("Authorization", "Bearer "+tokens.OfficeToken)
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	var got struct {
+		SessionID string `json:"sessionId"`
+		Interrupt bool   `json:"interrupt"`
+		Proof     string `json:"proof"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code != http.StatusOK || !got.Interrupt || got.SessionID != sid || !auth.VerifyPromptClaimProof(tokens.OfficeToken, "0123456789abcdef0123456789abcdef", sid, "", "", true, got.Proof) {
+		t.Fatalf("claim=%d %+v", rr.Code, got)
+	}
+	if chat.HasInterruptMarker(home, sid) {
+		t.Fatal("interrupt marker was not consumed")
+	}
+	for _, session := range office.SessionsList(false) {
+		if session.ID == sid && session.Main.LastStatus != "interrupted from the office" {
+			t.Fatalf("session was not marked interrupted: %+v", session.Main)
+		}
+	}
+}
+
 func TestInterruptEndpointUpdatesStateOnlyAfterEscape(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENT_OFFICE_HOME", home)

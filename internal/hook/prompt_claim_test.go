@@ -52,13 +52,13 @@ func TestRunPromptClaimVerifiesProofAndFormatsExplanation(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Nonce == "" {
 					t.Errorf("request body nonce invalid: %v", err)
 				}
-				proof := auth.PromptProofWithKey(token, request.Nonce, "p1", "continue work")
+				proof := auth.PromptClaimProofWithKey(token, request.Nonce, "claude-session", "p1", "continue work", false)
 				if !valid {
 					proof = "invalid"
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"prompt": map[string]string{
-					"id": "p1", "text": "continue work", "proof": proof,
-				}})
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": "p1", "sessionId": "claude-session", "text": "continue work", "interrupt": false, "proof": proof,
+				})
 			}))
 			defer ts.Close()
 			c := &Client{HomeDir: home, BaseURL: ts.URL, Token: token}
@@ -81,6 +81,34 @@ func TestRunPromptClaimVerifiesProofAndFormatsExplanation(t *testing.T) {
 				t.Fatalf("text=%q, want %q", got.Text, want)
 			}
 		})
+	}
+}
+
+func TestRunPromptClaimReturnsSignedInterrupt(t *testing.T) {
+	home := t.TempDir()
+	const sessionID = "claude-session"
+	path, _ := chat.InterruptMarkerPath(home, sessionID)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Nonce string `json:"nonce"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		proof := auth.PromptClaimProofWithKey(token, req.Nonce, sessionID, "", "", true)
+		_ = json.NewEncoder(w).Encode(map[string]any{"sessionId": sessionID, "interrupt": true, "proof": proof})
+	}))
+	defer ts.Close()
+	c := &Client{HomeDir: home, BaseURL: ts.URL, Token: token}
+	var out strings.Builder
+	RunPromptClaim(c, strings.NewReader(`{"session_id":"`+sessionID+`"}`), &out)
+	if out.String() != "{\"interrupt\":true}\n" {
+		t.Fatalf("got %q", out.String())
 	}
 }
 

@@ -231,6 +231,8 @@ export interface SessionInfo {
   origin?: string
   /** true when the session's live pane is in a local Zentty instance */
   controllable?: boolean
+  /** true when a Claude mod or controllable terminal can stop the session */
+  stoppable?: boolean
   state: 'active' | 'ended'
   reason?: string           // why it ended
   startedAt?: number

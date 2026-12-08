@@ -645,19 +645,19 @@ func TestPromptClaimEndpointReturnsSignedQueueItem(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	var got struct {
-		Prompt *struct {
-			ID    string `json:"id"`
-			Text  string `json:"text"`
-			Proof string `json:"proof"`
-		} `json:"prompt"`
+		ID        string `json:"id"`
+		SessionID string `json:"sessionId"`
+		Text      string `json:"text"`
+		Interrupt bool   `json:"interrupt"`
+		Proof     string `json:"proof"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusOK || got.Prompt == nil || got.Prompt.ID != added.Item.ID || got.Prompt.Text != added.Item.Text {
+	if resp.StatusCode != http.StatusOK || got.ID != added.Item.ID || got.Text != added.Item.Text || got.SessionID != "claude-prompt-1" || got.Interrupt {
 		t.Fatalf("prompt-claim response=%d %+v", resp.StatusCode, got)
 	}
-	if !hook.VerifyPromptProof(tokens.OfficeToken, nonce, got.Prompt.ID, got.Prompt.Text, got.Prompt.Proof) {
+	if !auth.VerifyPromptClaimProof(tokens.OfficeToken, nonce, got.SessionID, got.ID, got.Text, got.Interrupt, got.Proof) {
 		t.Fatal("prompt-claim proof was invalid")
 	}
 	if len(pq.List("claude-prompt-1")) != 0 {

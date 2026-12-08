@@ -139,7 +139,7 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   const tool = isMain ? clientLabel(insp.sessionId, session?.client) : undefined
   const name = tool ?? insp.name
   const mainState = session?.main?.state ?? insp.main?.state
-  const canInterrupt = isMain && !!session?.controllable && mainState === 'working'
+  const canInterrupt = isMain && !!(session?.stoppable ?? session?.controllable) && mainState === 'working'
   const stopSession = async () => {
     if (!session || interruptPending) return
     setInterruptPending(true)

@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
+import { heldTurnAfterComplete, heldTurnAfterStart, shouldResumeAfterPrompt } from './register'
 
 describe('agent-office status reporting', () => {
   test('sends active local agents, clears finished agents, and deduplicates snapshots', {
@@ -152,6 +153,63 @@ describe('agent-office status reporting', () => {
 })
 
 describe('agent-office prompt delivery', () => {
+  test('subagent events preserve the active main turn id', async () => {
+    const mainTurn = heldTurnAfterStart(undefined, { turnId: 'main-turn' })
+    const subagentTurn = heldTurnAfterStart(mainTurn, { turnId: 'sub-turn', agentId: 'agent-1' })
+    const afterSubagent = heldTurnAfterComplete(subagentTurn, { turnId: 'sub-turn', agentId: 'agent-1' })
+    expect(afterSubagent).toBe('main-turn')
+    expect(heldTurnAfterComplete(afterSubagent, { turnId: 'main-turn' })).toBeUndefined()
+  })
+
+  test('only a non-meta non-task prompt clears the stop guard', async () => {
+    expect(shouldResumeAfterPrompt({ text: 'tool metadata', isMeta: true })).toBe(false)
+    expect(shouldResumeAfterPrompt({ text: '<task-notification>done</task-notification>' })).toBe(false)
+    expect(shouldResumeAfterPrompt({ text: 'a new user prompt', isMeta: false })).toBe(true)
+  })
+
+  test('claims office interrupts, aborts the active main turn, and drops task notifications', {
+    options: { binPath: '/opt/agent-office' },
+  }, async ($, on) => {
+    const clock = mock.clock(on)
+    let interrupted = false
+    let deliverPrompt = false
+    const aborted: string[] = []
+    const receivedPrompts: string[] = []
+    on('session.id', () => ({ value: 'claude-interrupt-session' }))
+    on('agent.list', () => ({ value: [] }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('turn.abort', (_api, event) => { aborted.push(event.turnId); return { value: undefined } })
+    on('turn.start', (_api, event) => ({ turnId: event.turnId, agentId: event.agentId, text: event.text }))
+    on('prompt.submit', (_api, event) => { receivedPrompts.push(event.text); return { text: event.text } })
+    on('ui.log', () => ({ value: undefined }))
+    on('process.run', (_api, event) => ({ value: {
+      exitCode: 0,
+      stdout: event.argv[1] === 'prompt-claim'
+        ? JSON.stringify({ interrupt: interrupted, text: deliverPrompt ? 'The office sent this prompt.' : undefined })
+        : '',
+      stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+    } }))
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/tmp' })
+    await $.turn.start({ turnId: 'turn-main', text: 'long task' })
+    await $.turn.start({ turnId: 'turn-subagent', agentId: 'agent-1', text: 'subagent work' })
+    await clock.advance(0)
+    interrupted = true
+    await clock.advance(2000)
+    expect(aborted).toEqual(['turn-main'])
+    const dropped = await $.prompt.submit({ text: '<task-notification>finished background task</task-notification>' }) as unknown as { drop?: string }
+    expect(dropped.drop).toBe('Stopped from the office')
+    expect(receivedPrompts).toEqual([])
+    interrupted = false
+    deliverPrompt = true
+    await clock.advance(2000)
+    expect(receivedPrompts).toEqual(['The office sent this prompt.'])
+    await $.prompt.submit({ text: 'continue with a new request' })
+    expect(receivedPrompts).toEqual([
+      'The office sent this prompt.',
+      'continue with a new request',
+    ])
+  })
+
   test('claims queued prompts every two seconds and submits the verified text', {
     options: { binPath: '/opt/agent-office' },
   }, async ($, on) => {
