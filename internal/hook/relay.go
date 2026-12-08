@@ -49,6 +49,13 @@ func RunRelay(c *Client, tool, event string, stdin io.Reader, stdout io.Writer) 
 	if name == "" {
 		name = safeEventName(tools.Short(payload["hook_event_name"], 60))
 	}
+	if os.Getenv("AGENT_OFFICE_RUN") != "1" {
+		updateZenttyPane(c, relaySessionID(tool, payload), tool, name == "SessionEnd")
+	}
+	if tool == "codex" && name == "PermissionRequest" && c.Token != "" && os.Getenv("AGENT_OFFICE_RUN") != "1" && hasAnswerPermissions(c.HomeDir) {
+		runCodexPermissionRequest(c, raw, stdout)
+		return
+	}
 
 	reply := relayStaticReply(tool, name)
 	if reply == agyAsk && agySkipsPermissions(os.Getppid(), psLookup) {
@@ -104,6 +111,58 @@ func RunRelay(c *Client, tool, event string, stdin io.Reader, stdout io.Writer) 
 	_, _, _ = c.DoSigned(http.MethodPost, path, raw, DefaultTimeout)
 }
 
+func runCodexPermissionRequest(c *Client, raw []byte, stdout io.Writer) {
+	runCodexPermissionRequestWithWait(c, raw, stdout, 570*time.Second)
+}
+
+func runCodexPermissionRequestWithWait(c *Client, raw []byte, stdout io.Writer, maxWait time.Duration) {
+	nonce, err := auth.RandomHex(16)
+	if err != nil {
+		return
+	}
+	path := "/hook/codex?event=PermissionRequest&nonce=" + nonce
+	status, data, err := c.DoSigned(http.MethodPost, path, raw, DefaultTimeout)
+	if err != nil || status != http.StatusOK {
+		return
+	}
+	var opened struct {
+		PermissionID string `json:"permissionId"`
+	}
+	if json.Unmarshal(data, &opened) != nil || opened.PermissionID == "" {
+		return
+	}
+	decision, ok := c.PollPermission(opened.PermissionID, nonce, maxWait)
+	if !ok || decision == "terminal" {
+		return
+	}
+	var output map[string]any
+	switch decision {
+	case "allow":
+		output = map[string]any{"behavior": "allow"}
+	case "deny":
+		output = map[string]any{"behavior": "deny", "message": "Denied from Agent Office"}
+	default:
+		return
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"hookSpecificOutput": map[string]any{
+			"hookEventName": "PermissionRequest",
+			"decision":      output,
+		},
+	})
+	if err == nil {
+		_, _ = fmt.Fprintln(stdout, string(encoded))
+	}
+}
+
+func hasAnswerPermissions(homeDir string) bool {
+	if homeDir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(homeDir, "answer-permissions"))
+	return err == nil
+}
+
 func hasPromptMarker(homeDir, sessionID string) bool {
 	if homeDir == "" {
 		return false
@@ -120,6 +179,23 @@ func writeStopPromptDecision(stdout io.Writer, token, claimNonce string, respByt
 	if token == "" || claimNonce == "" || len(respBytes) == 0 {
 		return
 	}
+	text := verifiedPromptText(token, claimNonce, respBytes)
+	if text == "" {
+		return
+	}
+	out, err := json.Marshal(map[string]any{
+		"decision": "block",
+		"reason":   queuedPromptExplanation(text),
+	})
+	if err == nil {
+		_, _ = fmt.Fprintln(stdout, string(out))
+	}
+}
+
+func verifiedPromptText(token, claimNonce string, respBytes []byte) string {
+	if token == "" || claimNonce == "" || len(respBytes) == 0 {
+		return ""
+	}
 	var reply struct {
 		Prompt *struct {
 			ID    string `json:"id"`
@@ -128,20 +204,17 @@ func writeStopPromptDecision(stdout io.Writer, token, claimNonce string, respByt
 		} `json:"prompt"`
 	}
 	if json.Unmarshal(respBytes, &reply) != nil || reply.Prompt == nil {
-		return
+		return ""
 	}
 	text := tools.Short(reply.Prompt.Text, chat.MaxPromptLen)
 	if text == "" || !VerifyPromptProof(token, claimNonce, reply.Prompt.ID, text, reply.Prompt.Proof) {
-		return
+		return ""
 	}
-	reason := "The user queued this prompt for this session in the Claude Office chat while you were working. Treat it as their next message:\n\n" + text
-	out, err := json.Marshal(map[string]any{
-		"decision": "block",
-		"reason":   reason,
-	})
-	if err == nil {
-		_, _ = fmt.Fprintln(stdout, string(out))
-	}
+	return text
+}
+
+func queuedPromptExplanation(text string) string {
+	return "The user queued this prompt for this session in the Claude Office chat while you were working. Treat it as their next message:\n\n" + text
 }
 
 func relayStaticReply(tool, event string) string {

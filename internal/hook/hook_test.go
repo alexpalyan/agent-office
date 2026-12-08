@@ -17,6 +17,7 @@ import (
 
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *httptest.Server) {
@@ -30,6 +31,62 @@ func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *http
 	c := NewClient(home, 3334)
 	c.BaseURL = ts.URL
 	return c, home, ts
+}
+
+func TestClaudeHookRecordsAndRemovesZenttyPane(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_OFFICE_RUN", "")
+	t.Setenv("ZENTTY_PANE_ID", "pn_12345678-1234-1234-1234-123456789abc")
+	t.Setenv("ZENTTY_PANE_TOKEN", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", filepath.Join(home, "ipc", "zentty.sock"))
+	t.Setenv("ZENTTY_CLI_BIN", filepath.Join(home, "zentty"))
+	c := &Client{HomeDir: home}
+	input := `{"session_id":"claude-s1","hook_event_name":"SessionStart"}`
+	RunClaude(c, strings.NewReader(input), &bytes.Buffer{})
+	name, err := zentty.SessionFileName("claude-s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, zentty.DirName, name)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("pane record missing: %v", err)
+	}
+	before := info.ModTime()
+	RunClaude(c, strings.NewReader(input), &bytes.Buffer{})
+	info, err = os.Stat(path)
+	if err != nil || !info.ModTime().Equal(before) {
+		t.Fatalf("same hook event rewrote pane record: info=%v err=%v", info, err)
+	}
+	// SessionEnd cleanup does not depend on metadata still being present.
+	t.Setenv("ZENTTY_PANE_TOKEN", "")
+	RunClaude(c, strings.NewReader(`{"session_id":"claude-s1","hook_event_name":"SessionEnd"}`), &bytes.Buffer{})
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("pane record remains after SessionEnd: %v", err)
+	}
+}
+
+func TestCodexRelayRecordsNamespacedSessionOnlyWithValidZenttyEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_OFFICE_RUN", "")
+	t.Setenv("ZENTTY_PANE_ID", "pn_12345678-1234-1234-1234-123456789abc")
+	t.Setenv("ZENTTY_PANE_TOKEN", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", filepath.Join(home, "ipc", "zentty.sock"))
+	t.Setenv("ZENTTY_CLI_BIN", "")
+	c := &Client{HomeDir: home}
+	RunRelay(c, "codex", "PostToolUse", strings.NewReader(`{"session_id":"cx1"}`), &bytes.Buffer{})
+	name, _ := zentty.SessionFileName("codex:cx1")
+	if _, err := os.Stat(filepath.Join(home, zentty.DirName, name)); err != nil {
+		t.Fatalf("Codex pane record missing: %v", err)
+	}
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", "relative/zentty.sock")
+	badHome := t.TempDir()
+	c.HomeDir = badHome
+	RunRelay(c, "codex", "PostToolUse", strings.NewReader(`{"session_id":"cx2"}`), &bytes.Buffer{})
+	badName, _ := zentty.SessionFileName("codex:cx2")
+	if _, err := os.Stat(filepath.Join(badHome, zentty.DirName, badName)); !os.IsNotExist(err) {
+		t.Fatalf("invalid socket wrote a pane record: %v", err)
+	}
 }
 
 func makePermProof(token, nonce, id, decision string) string {
@@ -212,6 +269,116 @@ func TestRelayAntigravityGeminiCodexAndSharedLists(t *testing.T) {
 	}
 	if !agySkipsPermissions(50, psMock) {
 		t.Fatalf("expected agySkipsPermissions=true")
+	}
+}
+
+func TestCodexPermissionRelayDecisionsAndTerminalHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		decision string
+		status   string
+		want     string
+	}{
+		{"allow", "allowed", `"decision":{"behavior":"allow"}`},
+		{"deny", "denied", `"decision":{"behavior":"deny","message":"Denied from Agent Office"}`},
+		{"terminal", "resolved_elsewhere", ""},
+	} {
+		t.Run(tc.decision, func(t *testing.T) {
+			var nonce string
+			c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/hook/codex" {
+					if r.URL.Query().Get("event") != "PermissionRequest" {
+						t.Errorf("event query = %q", r.URL.Query().Get("event"))
+					}
+					nonce = r.URL.Query().Get("nonce")
+					if len(nonce) != 32 {
+						t.Errorf("nonce = %q", nonce)
+					}
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if body["tool_input"] == nil {
+						t.Error("expected original tool_input to reach the office")
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"permissionId": "abcdef01"})
+					return
+				}
+				if r.URL.Path == "/permission/abcdef01" {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status":   tc.status,
+						"deadline": time.Now().Add(time.Minute).UnixMilli(),
+						"decision": tc.decision,
+						"proof":    makePermProof("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", nonce, "abcdef01", tc.decision),
+					})
+					return
+				}
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			}))
+			defer ts.Close()
+			if err := auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1"); err != nil {
+				t.Fatal(err)
+			}
+
+			var out bytes.Buffer
+			RunRelay(c, "codex", "", strings.NewReader(`{"hook_event_name":"PermissionRequest","session_id":"cx1","tool_name":"Bash","tool_input":{"command":"touch marker.txt"}}`), &out)
+			if tc.want == "" {
+				if out.Len() != 0 {
+					t.Fatalf("terminal handoff must return empty stdout, got %q", out.String())
+				}
+				return
+			}
+			if !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "updatedInput") || strings.Contains(out.String(), "updatedPermissions") || strings.Contains(out.String(), "interrupt") {
+				t.Fatalf("unexpected Codex hook decision output: %q", out.String())
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+				t.Fatalf("invalid output JSON: %v", err)
+			}
+		})
+	}
+}
+
+func TestCodexPermissionRelayWithoutMarkerOrOfficeDecisionPrintsNothing(t *testing.T) {
+	var posted bool
+	c, _, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posted = true
+		if r.URL.Path != "/hook/codex" || r.URL.Query().Get("event") != "PermissionRequest" || r.URL.Query().Get("nonce") != "" {
+			t.Errorf("unexpected non-answering request: %s", r.URL.String())
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+	var out bytes.Buffer
+	RunRelay(c, "codex", "PermissionRequest", strings.NewReader(`{"session_id":"cx1","tool_name":"Bash"}`), &out)
+	if !posted || out.Len() != 0 {
+		t.Fatalf("without answer-permissions, expected notify-only request and empty output; posted=%v stdout=%q", posted, out.String())
+	}
+
+	c2, home2, ts2 := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_ = json.NewEncoder(w).Encode(map[string]any{"permissionId": "abcdef01"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "pending", "deadline": time.Now().Add(time.Minute).UnixMilli()})
+	}))
+	defer ts2.Close()
+	if err := auth.WriteSecretFile(filepath.Join(home2, "answer-permissions"), "1"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	runCodexPermissionRequestWithWait(c2, []byte(`{"session_id":"cx1","tool_name":"Bash"}`), &out, time.Millisecond)
+	if out.Len() != 0 {
+		t.Fatalf("permission timeout must return empty stdout, got %q", out.String())
+	}
+
+	c3, home3, ts3 := setupTestClient(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	if err := auth.WriteSecretFile(filepath.Join(home3, "answer-permissions"), "1"); err != nil {
+		t.Fatal(err)
+	}
+	ts3.Close()
+	out.Reset()
+	started := time.Now()
+	RunRelay(c3, "codex", "PermissionRequest", strings.NewReader(`{"session_id":"cx1","tool_name":"Bash"}`), &out)
+	if out.Len() != 0 || time.Since(started) > 2*time.Second {
+		t.Fatalf("unavailable office should release immediately with empty stdout; elapsed=%s stdout=%q", time.Since(started), out.String())
 	}
 }
 

@@ -33,7 +33,7 @@ export function isMainAgent(a: Pick<Agent, 'id'>): boolean {
  * shorten — no chime and no title-bar hand for those. `elicitation` (an MCP
  * server's question, blocking its tool call until answered) is hard too.
  */
-export const HARD_NEEDS_YOU: ReadonlySet<NeedsYouKind> = new Set<NeedsYouKind>(['permission', 'agent-input', 'registry', 'elicitation'])
+export const HARD_NEEDS_YOU: ReadonlySet<NeedsYouKind> = new Set<NeedsYouKind>(['permission', 'agent-input', 'registry', 'elicitation', 'screen-menu'])
 
 export function isHardNeedsYou(needsYou: NeedsYou | undefined): boolean {
   return !!needsYou && HARD_NEEDS_YOU.has(needsYou.kind)
@@ -48,6 +48,7 @@ export function needsYouBadge(kind: NeedsYouKind): string {
     case 'quota':       return '⏳'
     case 'registry':    return '✋'
     case 'elicitation': return '✋'
+    case 'screen-menu': return '✋'
   }
 }
 
@@ -60,6 +61,7 @@ export function needsYouShort(kind: NeedsYouKind): string {
     case 'quota':       return t('ui.needsYou.short.quota')
     case 'registry':    return t('ui.needsYou.short.registry')
     case 'elicitation': return 'MCP question'
+    case 'screen-menu': return 'Terminal question'
   }
 }
 
@@ -82,6 +84,8 @@ export function needsYouLabel(needsYou: NeedsYou): string {
     case 'elicitation':
       // Only the server's name: the question itself never reaches the office
       return summary != null ? t('ui.needsYou.elicitation', { server: summary }) : t('ui.needsYou.elicitationBare')
+    case 'screen-menu':
+      return needsYou.screenMenu?.question ?? 'Terminal question'
   }
 }
 

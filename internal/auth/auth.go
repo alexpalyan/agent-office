@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -280,6 +281,36 @@ func (t *Tokens) PromptProof(nonce, itemID, text string) string {
 func PromptProofWithKey(key, nonce, itemID, text string) string {
 	msg := "office-prompt\n" + nonce + "\n" + itemID + "\n" + text
 	return hmacHex(key, []byte(msg))
+}
+
+// PromptClaimProofWithKey binds every field returned by the mod prompt claim,
+// including the interrupt bit, so neither command can be substituted in transit.
+func PromptClaimProofWithKey(key, nonce, sessionID, itemID, text string, interrupt bool) string {
+	payload, _ := json.Marshal(struct {
+		Purpose   string `json:"purpose"`
+		Nonce     string `json:"nonce"`
+		SessionID string `json:"sessionId"`
+		ItemID    string `json:"itemId"`
+		Text      string `json:"text"`
+		Interrupt bool   `json:"interrupt"`
+	}{"office-prompt-claim", nonce, sessionID, itemID, text, interrupt})
+	return hmacHex(key, payload)
+}
+
+// VerifyPromptClaimProof verifies the signed prompt/interrupt pair from the server.
+func VerifyPromptClaimProof(key, nonce, sessionID, itemID, text string, interrupt bool, proofHex string) bool {
+	if key == "" || nonce == "" || sessionID == "" || !interrupt && (itemID == "" || strings.TrimSpace(text) == "") {
+		return false
+	}
+	if interrupt && itemID == "" && text != "" {
+		return false
+	}
+	given, err := hex.DecodeString(proofHex)
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(PromptClaimProofWithKey(key, nonce, sessionID, itemID, text, interrupt))
+	return err == nil && hmac.Equal(given, want)
 }
 
 // PermissionProof computes HMAC-SHA256(OfficeToken, nonce+permID+decision) as lowercase hex.

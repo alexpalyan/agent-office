@@ -1,5 +1,5 @@
 /**
- * permissions.ts — answer a Claude Code permission dialog from the office.
+ * permissions.ts — answer a Claude Code or Codex permission dialog from the office.
  *
  * The server (server/permissions.js) broadcasts a `permission_request` when
  * a session's PermissionRequest hook is waiting on the office, a
@@ -24,7 +24,7 @@ import { getPhoneSecret, onPhoneFullPage } from './phoneSecret'
 import { t } from './i18n'
 import { clientLabel } from './tools'
 
-export type PermissionDecision = 'allow' | 'allow-remember' | 'deny'
+export type PermissionDecision = 'allow' | 'allow-remember' | 'deny' | 'terminal'
 
 /** A pending permission as the page shows it: the server's record plus what happened here. */
 export interface PermissionCardState extends PendingPermission {
@@ -171,6 +171,48 @@ export function answerPermission(permissionId: string, decision: PermissionDecis
 /** Change an office setting (answerPermissions, notifyPermissions, logPrompts). */
 export function postSetting(body: Record<string, unknown>): Promise<boolean> {
   return postWithUiToken('/settings', body)
+}
+
+/** Send Escape to a controllable live Zentty session. */
+export async function interruptSession(sessionId: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const uiToken = getUiToken()
+  if (!uiToken) return { ok: false, reason: 'unauthorized' }
+  try {
+    const res = await fetch(`${officeHttpBase()}/sessions/${encodeURIComponent(sessionId)}/interrupt`, {
+      method: 'POST', headers: { Authorization: `Bearer ${uiToken}` }, signal: AbortSignal.timeout(12000),
+    })
+    const body = await res.json().catch(() => ({})) as { ok?: boolean; reason?: string }
+    return res.ok ? { ok: true } : { ok: false, reason: body.reason ?? 'request-failed' }
+  } catch {
+    return { ok: false, reason: 'request-failed' }
+  }
+}
+
+export async function answerScreenMenu(sessionId: string, label: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const uiToken = getUiToken()
+  if (!uiToken) return { ok: false, reason: 'unauthorized' }
+  try {
+    const res = await fetch(`${officeHttpBase()}/sessions/${encodeURIComponent(sessionId)}/screen-answer`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${uiToken}` },
+      body: JSON.stringify({ label }), signal: AbortSignal.timeout(10000),
+    })
+    const body = await res.json().catch(() => ({})) as { reason?: string }
+    return res.ok ? { ok: true } : { ok: false, reason: body.reason ?? 'request-failed' }
+  } catch { return { ok: false, reason: 'request-failed' } }
+}
+
+/** Append text to a running Codex turn after the server verifies the live pane. */
+export async function steerCodexSession(sessionId: string, text: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const uiToken = getUiToken()
+  if (!uiToken) return { ok: false, reason: 'unauthorized' }
+  try {
+    const res = await fetch(`${officeHttpBase()}/sessions/${encodeURIComponent(sessionId)}/steer`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${uiToken}` },
+      body: JSON.stringify({ text }), signal: AbortSignal.timeout(12000),
+    })
+    const body = await res.json().catch(() => ({})) as { reason?: string }
+    return res.ok ? { ok: true } : { ok: false, reason: body.reason ?? 'request-failed' }
+  } catch { return { ok: false, reason: 'request-failed' } }
 }
 
 // ---------------------------------------------------------------------------

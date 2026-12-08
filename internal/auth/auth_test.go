@@ -238,3 +238,18 @@ func TestRotateToken(t *testing.T) {
 		t.Fatalf("auth-token should have been deleted")
 	}
 }
+
+func TestPromptClaimProofBindsInterruptFlagAndSession(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const nonce = "00112233445566778899aabbccddeeff"
+	proof := PromptClaimProofWithKey(key, nonce, "claude-session", "", "", true)
+	if !VerifyPromptClaimProof(key, nonce, "claude-session", "", "", true, proof) {
+		t.Fatal("valid interrupt proof was rejected")
+	}
+	if VerifyPromptClaimProof(key, nonce, "claude-session", "", "", false, proof) {
+		t.Fatal("proof accepted after interrupt flag was changed")
+	}
+	if VerifyPromptClaimProof(key, nonce, "other-session", "", "", true, proof) {
+		t.Fatal("proof accepted after session id was changed")
+	}
+}

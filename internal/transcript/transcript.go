@@ -50,6 +50,124 @@ type Entry struct {
 	Input string   `json:"input,omitempty"`
 }
 
+// AsyncQuestion is a non-blocking Codex question emitted during a turn.
+type AsyncQuestion struct {
+	Question string   `json:"question"`
+	Options  []string `json:"options"`
+}
+
+// ReadCodexAsyncQuestions returns structured async questions still newer than
+// the last user message in a Codex rollout. It exposes only question text and
+// choices, never the surrounding rollout data.
+func ReadCodexAsyncQuestions(path string, allowedRoots []string, sinceAtMs int64) []AsyncQuestion {
+	raw, ok := readAllowedTail(path, allowedRoots, CodexTailBytes)
+	if !ok {
+		return nil
+	}
+	var pending []AsyncQuestion
+	for _, line := range strings.Split(string(raw), "\n") {
+		var row map[string]any
+		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if isCodexUserMessage(row) {
+			pending = nil
+		}
+		at := parseTime(row["timestamp"])
+		fresh := sinceAtMs == 0 || at != nil && *at >= sinceAtMs
+		walkCodexAsyncQuestions(row, &pending, fresh)
+	}
+	return clampAsyncQuestions(pending, 500)
+}
+
+func isCodexUserMessage(row map[string]any) bool {
+	if row["type"] != "response_item" {
+		return false
+	}
+	payload, _ := row["payload"].(map[string]any)
+	return payload != nil && payload["type"] == "message" && payload["role"] == "user"
+}
+
+func walkCodexAsyncQuestions(value any, pending *[]AsyncQuestion, fresh bool) {
+	switch v := value.(type) {
+	case map[string]any:
+		delivery, _ := v["delivery"].(string)
+		kind, _ := v["type"].(string)
+		isAgentMessage := strings.EqualFold(kind, "agentMessage") || strings.EqualFold(kind, "agent_message")
+		if fresh && isAgentMessage && strings.EqualFold(delivery, "async") {
+			if questions, ok := v["questions"].([]any); ok {
+				for _, rawQuestion := range questions {
+					q, _ := rawQuestion.(map[string]any)
+					if q == nil {
+						continue
+					}
+					title, _ := q["title"].(string)
+					if strings.TrimSpace(title) == "" {
+						continue
+					}
+					item := AsyncQuestion{Question: strings.TrimSpace(title), Options: []string{}}
+					if options, ok := q["options"].([]any); ok {
+						for _, rawOption := range options {
+							if option, ok := rawOption.(string); ok && strings.TrimSpace(option) != "" {
+								item.Options = append(item.Options, strings.TrimSpace(option))
+							}
+						}
+					}
+					item = clampAsyncQuestion(item, 500)
+					*pending = append(*pending, item)
+				}
+			}
+		}
+		for _, child := range v {
+			walkCodexAsyncQuestions(child, pending, fresh)
+		}
+	case []any:
+		for _, child := range v {
+			walkCodexAsyncQuestions(child, pending, fresh)
+		}
+	}
+}
+
+func clampAsyncQuestion(q AsyncQuestion, limit int) AsyncQuestion {
+	remaining := limit
+	clamp := func(text string) string {
+		runes := []rune(text)
+		if len(runes) > remaining {
+			runes = runes[:remaining]
+		}
+		remaining -= len(runes)
+		return string(runes)
+	}
+	q.Question = clamp(q.Question)
+	options := q.Options[:0]
+	for _, option := range q.Options {
+		if remaining <= 0 {
+			break
+		}
+		options = append(options, clamp(option))
+	}
+	q.Options = options
+	return q
+}
+
+func clampAsyncQuestions(questions []AsyncQuestion, limit int) []AsyncQuestion {
+	remaining := limit
+	var out []AsyncQuestion
+	for _, q := range questions {
+		if remaining <= 0 {
+			break
+		}
+		q = clampAsyncQuestion(q, remaining)
+		used := len([]rune(q.Question))
+		for _, option := range q.Options {
+			used += len([]rune(option))
+		}
+		remaining -= used
+		out = append(out, q)
+	}
+	return out
+}
+
 // ReadTail reads Claude-formatted assistant entries for callers that do not
 // identify the source CLI.
 func ReadTail(path string, allowedRoots []string, maxEntries int) []Entry {

@@ -42,7 +42,7 @@ func CodexRoleFor(agentType string) string {
 }
 
 // TranslateCodex converts a raw Codex CLI hook payload into office events.
-func TranslateCodex(p map[string]any, event string) []map[string]any {
+func TranslateCodex(p map[string]any, event string, askOffice bool) []map[string]any {
 	if p == nil {
 		return nil
 	}
@@ -121,6 +121,10 @@ func TranslateCodex(p map[string]any, event string) []map[string]any {
 			"kind":     "permission",
 			"toolName": tool,
 			"summary":  summary,
+			"detail":   codexPermissionDetail(toolInput),
+		}
+		if askOffice {
+			fields["answerable"] = true
 		}
 		if agentID != "" {
 			fields["agentId"] = agentID
@@ -178,4 +182,15 @@ func TranslateCodex(p map[string]any, event string) []map[string]any {
 	default:
 		return nil
 	}
+}
+
+// codexPermissionDetail extracts only a short command or path from tool_input.
+// Arbitrary payloads are deliberately omitted to avoid exposing full inputs.
+func codexPermissionDetail(input map[string]any) string {
+	for _, key := range []string{"command", "cmd", "path", "file_path", "target_file", "filename", "url"} {
+		if value, ok := input[key].(string); ok && strings.TrimSpace(value) != "" {
+			return Short(strings.TrimSpace(value), 400)
+		}
+	}
+	return ""
 }

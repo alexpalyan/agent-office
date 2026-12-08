@@ -10,11 +10,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/perms"
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/tools"
@@ -22,23 +24,33 @@ import (
 )
 
 const (
-	maxJSONBodyBytes  = 10 * 1024
-	maxEventBodyBytes = 64 * 1024
-	maxToolBodyBytes  = 1 << 20 // 1 MiB (TOOL_JSON_LIMIT)
+	maxJSONBodyBytes      = 10 * 1024
+	maxEventBodyBytes     = 64 * 1024
+	maxToolBodyBytes      = 1 << 20 // 1 MiB (TOOL_JSON_LIMIT)
+	codexPermissionWaitMs = 600_000
 )
 
 // Server serves the embedded Agent Office UI, HTTP API, and /ws stream.
 type Server struct {
-	rt          config.Runtime
-	bootAt      time.Time
-	uiFS        fs.FS
-	boundPort   int
-	tokens      *auth.Tokens
-	clients     *auth.ClientStore
-	office      *state.Office
-	hub         *Hub
-	companion   *CompanionHub
-	videoPaused bool
+	rt               config.Runtime
+	bootAt           time.Time
+	uiFS             fs.FS
+	boundPort        int
+	tokens           *auth.Tokens
+	clients          *auth.ClientStore
+	office           *state.Office
+	hub              *Hub
+	companion        *CompanionHub
+	videoPaused      bool
+	promptLocksMu    sync.Mutex
+	promptLocks      map[string]*sessionPromptLock
+	interruptWaitMu  sync.Mutex
+	interruptWaiters map[string]chan struct{}
+}
+
+type sessionPromptLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // Options configures optional runtime subsystems for Server.
@@ -78,6 +90,11 @@ func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
 			return s.companion.RequestTranscript(context.Background(), origin, sessionID, client)
 		}
 	}
+	if s.office != nil && s.office.RemoteAsyncQuestions == nil {
+		s.office.RemoteAsyncQuestions = func(origin, sessionID, client, transcriptPath string, sinceAtMs int64) []transcript.AsyncQuestion {
+			return s.companion.RequestAsyncQuestions(context.Background(), origin, sessionID, client, transcriptPath, sinceAtMs)
+		}
+	}
 	return s
 }
 
@@ -105,6 +122,8 @@ func (s *Server) Handler() http.Handler {
 
 	if s.office != nil {
 		mux.HandleFunc("POST /event", s.requireToken(maxEventBodyBytes, s.handleEvent))
+		mux.HandleFunc("POST /prompt-claim", s.requireToken(maxJSONBodyBytes, s.handlePromptClaim))
+		mux.HandleFunc("POST /mod-ping", s.requireToken(maxJSONBodyBytes, s.handleModPing))
 		mux.HandleFunc("POST /hook/{tool}", s.requireToken(maxToolBodyBytes, s.handleHookTool))
 		mux.HandleFunc("POST /signal", s.requireToken(maxJSONBodyBytes, s.handleSignal))
 		mux.HandleFunc("GET /signals", s.handleGetSignals)
@@ -124,6 +143,9 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /permissions", s.handleGetPermissions)
 		mux.HandleFunc("GET /permission/{id}", s.requireToken(0, s.handleGetPermissionByID))
 		mux.HandleFunc("POST /permission/{id}", s.requireUi(maxJSONBodyBytes, s.handlePostPermissionByID))
+		mux.HandleFunc("POST /sessions/{id}/interrupt", s.requireUi(0, s.handlePostInterrupt))
+		mux.HandleFunc("POST /sessions/{id}/screen-answer", s.requireUi(maxJSONBodyBytes, s.handlePostScreenAnswer))
+		mux.HandleFunc("POST /sessions/{id}/steer", s.requireUi(maxJSONBodyBytes, s.handlePostCodexSteer))
 
 		// Chat
 		mux.HandleFunc("GET /chat", s.handleGetChat)
@@ -164,6 +186,68 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	return s.securityMiddleware(mux)
+}
+
+func (s *Server) handlePostCodexSteer(w http.ResponseWriter, r *http.Request, body []byte) {
+	var request struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(body, &request) != nil || strings.TrimSpace(request.Text) == "" || len([]rune(request.Text)) > 4000 {
+		writeJSON(w, http.StatusBadRequest, control.Result{Reason: "bad-request"})
+		return
+	}
+	id := r.PathValue("id")
+	var session *state.Session
+	for _, candidate := range s.office.SessionsList(false) {
+		if candidate.ID == id {
+			copy := candidate
+			session = &copy
+			break
+		}
+	}
+	if session == nil || session.State != "active" || session.Client != "codex" || !session.Controllable || session.Main.State != "working" {
+		writeJSON(w, http.StatusConflict, control.Result{Reason: "screen-changed"})
+		return
+	}
+	unlock := s.lockPromptSession(id)
+	defer unlock()
+	var result control.Result
+	if session.Origin != "" {
+		result = s.companion.SteerCodexDuringTurn(r.Context(), session.Origin, id, request.Text)
+	} else {
+		result = control.SteerCodexDuringTurn(r.Context(), id, request.Text)
+	}
+	if !result.OK {
+		writeJSON(w, http.StatusConflict, result)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleModPing(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	var body struct {
+		SessionID string `json:"session_id"`
+	}
+	if json.Unmarshal(rawBody, &body) != nil || body.SessionID == "" || strings.Contains(body.SessionID, "/") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed mod ping"})
+		return
+	}
+	ar := authFromRequest(r)
+	origin := ""
+	sessionID := body.SessionID
+	if ar.kind == authClient {
+		if ar.clientName == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed mod ping"})
+			return
+		}
+		origin = ar.clientName
+		sessionID = scopeClientSessionID(origin, sessionID)
+	}
+	if !chat.SessionIDPattern.MatchString(sessionID) || !s.office.NoteModControlPing(sessionID, origin) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown Claude session"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +320,67 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request, rawBody []b
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handlePromptClaim(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	var body struct {
+		SessionID string `json:"session_id"`
+		Nonce     string `json:"nonce"`
+	}
+	if json.Unmarshal(rawBody, &body) != nil || body.SessionID == "" || len(body.Nonce) != 32 || !isHexString(body.Nonce) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
+		return
+	}
+	ar := authFromRequest(r)
+	sessionID := body.SessionID
+	if ar.kind == authClient {
+		if strings.Contains(sessionID, "/") || ar.clientName == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
+			return
+		}
+		sessionID = scopeClientSessionID(ar.clientName, sessionID)
+	} else if strings.Contains(sessionID, "/") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
+		return
+	}
+	if !chat.SessionIDPattern.MatchString(sessionID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Malformed prompt claim"})
+		return
+	}
+	key := s.proofKey(ar)
+	if key == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
+		return
+	}
+	interrupt := chat.ClaimInterruptMarker(s.rt.HomeDir, sessionID)
+	if interrupt {
+		name := s.office.NoteSessionInterrupted(sessionID)
+		s.office.SystemLine(s.office.T("server.system.interruptedFromOffice", map[string]any{"name": name}))
+	}
+	var item *chat.QueuedPrompt
+	if s.office.PromptQueue != nil {
+		item = s.office.PromptQueue.Claim(sessionID)
+		if item != nil {
+			s.office.NotePromptDelivered(sessionID, *item)
+		}
+	}
+	if !interrupt && item == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"interrupt": false})
+		return
+	}
+	if interrupt {
+		s.notifyInterruptClaimed(sessionID)
+	}
+	itemID, text := "", ""
+	if item != nil {
+		itemID, text = item.ID, item.Text
+	}
+	proof := auth.PromptClaimProofWithKey(key, body.Nonce, body.SessionID, itemID, text, interrupt)
+	response := map[string]any{"sessionId": body.SessionID, "interrupt": interrupt, "proof": proof}
+	if item != nil {
+		response["id"], response["text"] = item.ID, item.Text
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
 func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody []byte) {
 	tool := r.PathValue("tool")
 	var payload map[string]any
@@ -265,6 +410,9 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 	isClaim := claimParam == "1" || claimParam == "true"
 	ar := authFromRequest(r)
 	toolWaitMs := toolPermissionWaitMs()
+	if tool == "codex" && event == "PermissionRequest" {
+		toolWaitMs = codexPermissionWaitMs
+	}
 	for _, ev := range events {
 		ev["client"] = tool
 		if ar.kind == authClient {
@@ -557,6 +705,175 @@ func (s *Server) handlePostPermissionByID(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ []byte) {
+	id := r.PathValue("id")
+	var session *state.Session
+	for _, candidate := range s.office.SessionsList(false) {
+		if candidate.ID == id {
+			copy := candidate
+			session = &copy
+			break
+		}
+	}
+	if session == nil || session.State != "active" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "reason": "not-found"})
+		return
+	}
+	if !session.Stoppable || !ownedInterruptSession(*session) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
+		return
+	}
+	if session.Controllable && session.Origin != "" && !s.CompanionOnline(session.Origin) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "companion-offline"})
+		return
+	}
+	tool := session.Client
+	if tool == "" {
+		tool = "claude"
+	}
+	unlock := s.lockPromptSession(session.ID)
+	defer unlock()
+	if tool == "claude" && session.ModControlUntil > time.Now().UnixMilli() {
+		waiter := s.registerInterruptWaiter(session.ID)
+		defer s.removeInterruptWaiter(session.ID, waiter)
+		if err := chat.WriteInterruptMarker(s.rt.HomeDir, session.ID); err == nil {
+			timer := time.NewTimer(5 * time.Second)
+			select {
+			case <-waiter:
+				timer.Stop()
+				writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
+				return
+			case <-timer.C:
+			}
+			if !chat.HasInterruptMarker(s.rt.HomeDir, session.ID) {
+				writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
+				return
+			}
+			_ = chat.RemoveInterruptMarker(s.rt.HomeDir, session.ID)
+		} else if !session.Controllable {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
+			return
+		}
+		if !session.Controllable {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
+			return
+		}
+	}
+	var result control.Result
+	if session.Origin != "" {
+		result = s.companion.InterruptSession(r.Context(), session.Origin, session.ID, tool)
+	} else {
+		result = control.Interrupt(r.Context(), control.Request{SessionID: session.ID, Tool: tool})
+	}
+	if !result.OK {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": result.Reason})
+		return
+	}
+	if result.Reason != "already-idle" {
+		name := s.office.NoteSessionInterrupted(session.ID)
+		s.office.SystemLine(s.office.T("server.system.interruptedFromOffice", map[string]any{"name": name}))
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handlePostScreenAnswer(w http.ResponseWriter, r *http.Request, body []byte) {
+	var request struct {
+		Label string `json:"label"`
+	}
+	if json.Unmarshal(body, &request) != nil || request.Label == "" {
+		writeJSON(w, http.StatusBadRequest, control.Result{Reason: "bad-request"})
+		return
+	}
+	id := r.PathValue("id")
+	var session *state.Session
+	for _, candidate := range s.office.SessionsList(false) {
+		if candidate.ID == id {
+			copy := candidate
+			session = &copy
+			break
+		}
+	}
+	if session == nil || session.State != "active" || session.Client != "codex" || session.Origin != "" || !session.Controllable || session.Main.NeedsYou == nil || session.Main.NeedsYou.Kind != "screen-menu" || session.Main.NeedsYou.ScreenMenu == nil {
+		writeJSON(w, http.StatusConflict, control.Result{Reason: "screen-changed"})
+		return
+	}
+	menu := session.Main.NeedsYou.ScreenMenu
+	expected := control.ScreenMenu{Kind: menu.Kind, Question: menu.Question}
+	for _, option := range menu.Options {
+		expected.Options = append(expected.Options, control.ScreenOption{Key: option.Key, Label: option.Label, Shortcut: option.Shortcut, Safe: option.Safe, Selected: option.Selected})
+	}
+	unlock := s.lockPromptSession(id)
+	defer unlock()
+	result := control.AnswerCodexMenu(r.Context(), id, expected, request.Label)
+	if !result.OK {
+		writeJSON(w, http.StatusConflict, result)
+		return
+	}
+	s.office.SetScreenMenu(id, nil)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) registerInterruptWaiter(sessionID string) chan struct{} {
+	s.interruptWaitMu.Lock()
+	defer s.interruptWaitMu.Unlock()
+	if s.interruptWaiters == nil {
+		s.interruptWaiters = make(map[string]chan struct{})
+	}
+	ch := make(chan struct{})
+	s.interruptWaiters[sessionID] = ch
+	return ch
+}
+
+func (s *Server) removeInterruptWaiter(sessionID string, ch chan struct{}) {
+	s.interruptWaitMu.Lock()
+	if s.interruptWaiters[sessionID] == ch {
+		delete(s.interruptWaiters, sessionID)
+	}
+	s.interruptWaitMu.Unlock()
+}
+
+func (s *Server) notifyInterruptClaimed(sessionID string) {
+	s.interruptWaitMu.Lock()
+	ch := s.interruptWaiters[sessionID]
+	if ch != nil {
+		close(ch)
+		delete(s.interruptWaiters, sessionID)
+	}
+	s.interruptWaitMu.Unlock()
+}
+
+func ownedInterruptSession(session state.Session) bool {
+	tool := session.Client
+	if tool == "" {
+		tool = "claude"
+	}
+	validTool := tool == "claude" || tool == "codex" || tool == "antigravity"
+	if !validTool {
+		return false
+	}
+	id := session.ID
+	if session.Origin != "" {
+		prefix := session.Origin + "/"
+		if !strings.HasPrefix(id, prefix) {
+			return false
+		}
+		id = strings.TrimPrefix(id, prefix)
+	}
+	if id == "" || strings.Contains(id, "/") {
+		return false
+	}
+	switch tool {
+	case "claude":
+		return !strings.Contains(id, ":")
+	case "codex":
+		return strings.HasPrefix(id, "codex:")
+	case "antigravity":
+		return strings.HasPrefix(id, "antigravity:")
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
 	if s.office.ChatDB == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"messages": []any{}})
@@ -689,10 +1006,17 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 					break
 				}
 			}
+			immediateCodex := added.Position == 1 && isOwnedCodexSession(*res.Session)
+			immediateAgy := added.Position == 1 && isOwnedAntigravitySession(*res.Session) && res.Session.MainState != "working" && res.Session.Controllable
 			if added.Position > 1 {
 				s.office.SystemLine(s.office.T("server.system.queuedInLine", map[string]any{"name": name, "position": added.Position, "when": when}))
-			} else {
+			} else if !immediateCodex && !immediateAgy {
 				s.office.SystemLine(s.office.T("server.system.queued", map[string]any{"name": name, "when": when}))
+			}
+			if immediateCodex || immediateAgy {
+				target := *res.Session
+				item := *added.Item
+				go s.deliverPrompt(target, item)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": true,
@@ -723,6 +1047,100 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPrompt) {
+	if !isOwnedCodexSession(session) && !isOwnedAntigravitySession(session) {
+		return
+	}
+	unlock := s.lockPromptSession(session.ID)
+	defer unlock()
+	claim := func() *chat.QueuedPrompt {
+		if session.Client == "antigravity" {
+			if s.office.PromptQueue == nil {
+				return nil
+			}
+			return s.office.PromptQueue.Claim(session.ID)
+		}
+		return s.office.DeliverQueuedPrompt(session.ID)
+	}
+	claimed := claim()
+	if claimed == nil {
+		return // Another delivery path won the atomic claim.
+	}
+	if claimed.ID != item.ID {
+		s.office.PromptQueue.Requeue(session.ID, *claimed)
+		return // A previous delivery worker already claimed this prompt.
+	}
+	for claimed != nil {
+		var result control.Result
+		if session.Origin != "" {
+			result = s.companion.DeliverPrompt(context.Background(), session.Origin, session.ID, session.Client, claimed.Text, session.LastStatus == "interrupted from the office")
+		} else if session.Client == "codex" {
+			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "codex", Text: claimed.Text, AfterInterrupt: session.LastStatus == "interrupted from the office"})
+		} else {
+			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "antigravity", Text: claimed.Text})
+		}
+		if !result.OK {
+			if s.office.PromptQueue != nil {
+				s.office.PromptQueue.Requeue(session.ID, *claimed)
+			}
+			if result.Reason != "not-idle" {
+				s.office.SystemLine(s.office.T("server.system.immediateDeliveryFailed", map[string]any{"name": chat.MentionName(session)}))
+			}
+			return
+		}
+		if session.Client == "antigravity" {
+			s.office.NotePromptDelivered(session.ID, *claimed)
+		}
+		claimed = claim()
+	}
+}
+
+func (s *Server) lockPromptSession(sessionID string) func() {
+	s.promptLocksMu.Lock()
+	if s.promptLocks == nil {
+		s.promptLocks = make(map[string]*sessionPromptLock)
+	}
+	lock := s.promptLocks[sessionID]
+	if lock == nil {
+		lock = &sessionPromptLock{}
+		s.promptLocks[sessionID] = lock
+	}
+	lock.refs++
+	s.promptLocksMu.Unlock()
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		s.promptLocksMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(s.promptLocks, sessionID)
+		}
+		s.promptLocksMu.Unlock()
+	}
+}
+
+func isOwnedCodexSession(session chat.MentionTarget) bool {
+	if session.Client != "codex" {
+		return false
+	}
+	if session.Origin == "" {
+		return strings.HasPrefix(session.ID, "codex:") && !strings.Contains(session.ID, "/")
+	}
+	prefix := session.Origin + "/"
+	return strings.HasPrefix(session.ID, prefix) && !strings.Contains(strings.TrimPrefix(session.ID, prefix), "/")
+}
+
+func isOwnedAntigravitySession(session chat.MentionTarget) bool {
+	if session.Client != "antigravity" {
+		return false
+	}
+	if session.Origin == "" {
+		return strings.HasPrefix(session.ID, "antigravity:") && !strings.Contains(session.ID, "/")
+	}
+	prefix := session.Origin + "/"
+	return strings.HasPrefix(session.ID, prefix) && !strings.Contains(strings.TrimPrefix(session.ID, prefix), "/")
 }
 
 func (s *Server) handleSlashCommand(cmd string) string {

@@ -6,14 +6,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/agy"
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/transcript"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/coder/websocket"
 )
 
@@ -187,6 +190,9 @@ func (r *Runner) runOnce(ctx context.Context) error {
 	if r.cfg.AgyPresenceDir != "" {
 		go r.presenceLoop(connCtx)
 	}
+	if r.cfg.HomeDir != "" {
+		go r.zenttyPanesLoop(connCtx)
+	}
 
 	go func() {
 		for {
@@ -208,6 +214,31 @@ func (r *Runner) runOnce(ctx context.Context) error {
 			return err
 		}
 		r.handleServerMessage(data)
+	}
+}
+
+func (r *Runner) zenttyPanesLoop(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	var previous string
+	sent := false
+	for {
+		live := zentty.LivePanes(ctx, filepath.Join(r.cfg.HomeDir, zentty.DirName))
+		ids := make([]string, 0, len(live))
+		for id := range live {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		key := strings.Join(ids, "\n")
+		if !sent || key != previous {
+			r.enqueue(map[string]any{"type": "zentty_panes", "sessionIds": ids})
+			previous, sent = key, true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -291,15 +322,65 @@ func (r *Runner) sendTaskBoard(rawSID string, board *state.TaskBoard) {
 
 func (r *Runner) handleServerMessage(data []byte) {
 	var msg struct {
-		Type      string `json:"type"`
-		RequestID string `json:"requestId"`
-		SessionID string `json:"sessionId"`
-		Client    string `json:"client"`
+		Type           string `json:"type"`
+		RequestID      string `json:"requestId"`
+		SessionID      string `json:"sessionId"`
+		Client         string `json:"client"`
+		Tool           string `json:"tool"`
+		Text           string `json:"text"`
+		AfterInterrupt bool   `json:"afterInterrupt"`
+		TranscriptPath string `json:"transcriptPath"`
+		SinceAtMs      int64  `json:"sinceAtMs"`
 	}
 	if json.Unmarshal(data, &msg) != nil {
 		return
 	}
-	if msg.Type != "transcript_request" || msg.RequestID == "" || msg.SessionID == "" {
+	if msg.RequestID == "" || msg.SessionID == "" {
+		return
+	}
+	if msg.Type == "deliver_prompt" || msg.Type == "interrupt" || msg.Type == "steer_codex" {
+		go func() {
+			result := control.Result{Reason: "bad-session"}
+			if strings.Contains(msg.SessionID, "/") {
+				result = control.Result{Reason: "bad-session"}
+			} else if msg.Type == "interrupt" && msg.Tool != "claude" && msg.Tool != "codex" && msg.Tool != "antigravity" {
+				result = control.Result{Reason: "unsupported-tool"}
+			} else if (msg.Type == "deliver_prompt" && msg.Tool != "codex" && msg.Tool != "antigravity") || (msg.Type == "steer_codex" && msg.Tool != "codex") {
+				result = control.Result{Reason: "unsupported-tool"}
+			} else {
+				request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text, AfterInterrupt: msg.AfterInterrupt}
+				if msg.Type == "steer_codex" {
+					result = control.SteerCodexDuringTurn(context.Background(), msg.SessionID, msg.Text)
+				} else if msg.Type == "interrupt" {
+					result = control.Interrupt(context.Background(), request)
+				} else {
+					request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text, AfterInterrupt: msg.AfterInterrupt}
+					result = control.Deliver(context.Background(), request)
+				}
+			}
+			responseType := "deliver_result"
+			if msg.Type == "interrupt" || msg.Type == "steer_codex" {
+				responseType = "interrupt_result"
+			}
+			if msg.Type == "steer_codex" {
+				responseType = "steer_result"
+			}
+			r.enqueue(map[string]any{"type": responseType, "requestId": msg.RequestID, "ok": result.OK, "reason": result.Reason})
+		}()
+		return
+	}
+	if msg.Type == "async_questions_request" {
+		if msg.Client != "codex" || !strings.HasPrefix(msg.SessionID, r.cfg.Client.Name+"/") || !transcript.Exists(msg.TranscriptPath, r.cfg.TranscriptRoots) {
+			return
+		}
+		questions := transcript.ReadCodexAsyncQuestions(msg.TranscriptPath, r.cfg.TranscriptRoots, msg.SinceAtMs)
+		r.enqueue(map[string]any{
+			"type": "async_questions_response", "requestId": msg.RequestID,
+			"sessionId": msg.SessionID, "asyncQuestions": questions,
+		})
+		return
+	}
+	if msg.Type != "transcript_request" {
 		return
 	}
 	if !strings.HasPrefix(msg.SessionID, r.cfg.Client.Name+"/") {

@@ -185,6 +185,26 @@ func (q *PromptQueue) Claim(sessionID string) *QueuedPrompt {
 	return &item
 }
 
+// Requeue places a previously claimed prompt at the front of its session queue.
+// It intentionally preserves accepted work even if concurrent Adds filled the queue.
+func (q *PromptQueue) Requeue(sessionID string, item QueuedPrompt) bool {
+	if !SessionIDPattern.MatchString(sessionID) || item.ID == "" || item.Text == "" {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.pruneLocked(sessionID)
+	items := q.queues[sessionID]
+	for _, existing := range items {
+		if existing.ID == item.ID {
+			return true
+		}
+	}
+	q.queues[sessionID] = append([]QueuedPrompt{item}, items...)
+	q.syncMarkerLocked(sessionID)
+	return true
+}
+
 // List returns copies of all live prompts waiting for sessionID.
 func (q *PromptQueue) List(sessionID string) []QueuedPrompt {
 	q.mu.Lock()

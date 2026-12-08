@@ -1,0 +1,10 @@
+■ Conversation interrupted - use /feedback if something went wrong
+Earlier transcript row 1
+Earlier transcript row 2
+Earlier transcript row 3
+Earlier transcript row 4
+Would you like to run the following command?
+$ rm -rf /tmp/no
+› 1. Yes, proceed
+  2. No
+Press enter to confirm

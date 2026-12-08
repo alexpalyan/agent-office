@@ -1,0 +1,10 @@
+• Working (3s · esc to interrupt)
+Earlier assistant response row 1
+Earlier assistant response row 2
+Earlier assistant response row 3
+Earlier assistant response row 4
+Earlier assistant response row 5
+  >_ OpenAI Codex (v0.174.0)
+temporary-test-project
+›
+GPT-6.2-Sol default · temporary-test-project

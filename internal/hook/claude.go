@@ -51,6 +51,7 @@ func RunClaude(c *Client, stdin io.Reader, stdout io.Writer) {
 	hookEvent := tools.Short(d["hook_event_name"], 80)
 	toolName := tools.Short(d["tool_name"], 80)
 	sid := tools.Short(d["session_id"], 200)
+	updateZenttyPane(c, sid, "claude", hookEvent == "SessionEnd")
 	cwd := tools.Short(d["cwd"], 400)
 	proj := ""
 	if cwd != "" {

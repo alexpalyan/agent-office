@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
+import { heldTurnAfterComplete, heldTurnAfterStart, shouldResumeAfterPrompt } from './register'
 
 describe('agent-office status reporting', () => {
   test('sends active local agents, clears finished agents, and deduplicates snapshots', {
@@ -24,7 +25,8 @@ describe('agent-office status reporting', () => {
     })
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/tmp' })
     await clock.advance(0)
-    expect(calls).toEqual([{
+    const statusCalls = () => calls.filter((call) => call.argv[1] === 'status-line')
+    expect(statusCalls()).toEqual([{
       argv: ['/opt/agent-office', 'status-line', '--subagents'],
       stdin: JSON.stringify({ session_id: 'session-1', tasks: [{
         id: 'b', tokenCount: 12, contextWindowSize: 100, status: 'running',
@@ -33,19 +35,19 @@ describe('agent-office status reporting', () => {
     }])
 
     await clock.advance(5000)
-    expect(calls).toHaveLength(1)
+    expect(statusCalls()).toHaveLength(1)
 
     listedAgents = listedAgents.filter((agent) => agent.id !== 'b')
     await clock.advance(5000)
-    expect(JSON.parse(calls[1]!.stdin)).toEqual({ session_id: 'session-1', tasks: [] })
+    expect(JSON.parse(statusCalls()[1]!.stdin)).toEqual({ session_id: 'session-1', tasks: [] })
     await clock.advance(5000)
-    expect(calls).toHaveLength(2)
+    expect(statusCalls()).toHaveLength(2)
 
     sessionId = 'session-after-clear'
     await clock.advance(5000)
-    expect(JSON.parse(calls[2]!.stdin)).toEqual({ session_id: 'session-after-clear', tasks: [] })
+    expect(JSON.parse(statusCalls()[2]!.stdin)).toEqual({ session_id: 'session-after-clear', tasks: [] })
     await clock.advance(5000)
-    expect(calls).toHaveLength(3)
+    expect(statusCalls()).toHaveLength(3)
   })
 
   test('sends an empty initial snapshot once and retries a failed snapshot', {
@@ -59,7 +61,7 @@ describe('agent-office status reporting', () => {
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('ui.log', () => ({ value: undefined }))
     on('process.run', (_api, event) => {
-      inputs.push(event.init?.stdin ?? '')
+      if (event.argv[1] === 'status-line') inputs.push(event.init?.stdin ?? '')
       return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     })
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/tmp' })
@@ -88,7 +90,10 @@ describe('agent-office status reporting', () => {
       logs.push(event.text)
       return { value: undefined }
     })
-    on('process.run', () => {
+    on('process.run', (_api, event) => {
+      if (event.argv[1] !== 'status-line') {
+        return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      }
       calls++
       if (shouldThrow) throw new Error('offline')
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -143,6 +148,120 @@ describe('agent-office status reporting', () => {
     await clock.advance(0)
     await clock.advance(10000)
     expect(calls).toEqual([])
+    expect(logs).toHaveLength(2)
+  })
+})
+
+describe('agent-office prompt delivery', () => {
+  test('subagent events preserve the active main turn id', async () => {
+    const mainTurn = heldTurnAfterStart(undefined, { turnId: 'main-turn' })
+    const subagentTurn = heldTurnAfterStart(mainTurn, { turnId: 'sub-turn', agentId: 'agent-1' })
+    const afterSubagent = heldTurnAfterComplete(subagentTurn, { turnId: 'sub-turn', agentId: 'agent-1' })
+    expect(afterSubagent).toBe('main-turn')
+    expect(heldTurnAfterComplete(afterSubagent, { turnId: 'main-turn' })).toBeUndefined()
+  })
+
+  test('only a non-meta non-task prompt clears the stop guard', async () => {
+    expect(shouldResumeAfterPrompt({ text: 'tool metadata', isMeta: true })).toBe(false)
+    expect(shouldResumeAfterPrompt({ text: '<task-notification>done</task-notification>' })).toBe(false)
+    expect(shouldResumeAfterPrompt({ text: 'a new user prompt', isMeta: false })).toBe(true)
+  })
+
+  test('claims office interrupts, aborts the active main turn, and drops task notifications', {
+    options: { binPath: '/opt/agent-office' },
+  }, async ($, on) => {
+    const clock = mock.clock(on)
+    let interrupted = false
+    let deliverPrompt = false
+    const aborted: string[] = []
+    const receivedPrompts: string[] = []
+    on('session.id', () => ({ value: 'claude-interrupt-session' }))
+    on('agent.list', () => ({ value: [] }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('turn.abort', (_api, event) => { aborted.push(event.turnId); return { value: undefined } })
+    on('turn.start', (_api, event) => ({ turnId: event.turnId, agentId: event.agentId, text: event.text }))
+    on('prompt.submit', (_api, event) => { receivedPrompts.push(event.text); return { text: event.text } })
+    on('ui.log', () => ({ value: undefined }))
+    on('process.run', (_api, event) => ({ value: {
+      exitCode: 0,
+      stdout: event.argv[1] === 'prompt-claim'
+        ? JSON.stringify({ interrupt: interrupted, text: deliverPrompt ? 'The office sent this prompt.' : undefined })
+        : '',
+      stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+    } }))
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/tmp' })
+    await $.turn.start({ turnId: 'turn-main', text: 'long task' })
+    await $.turn.start({ turnId: 'turn-subagent', agentId: 'agent-1', text: 'subagent work' })
+    await clock.advance(0)
+    interrupted = true
+    await clock.advance(2000)
+    expect(aborted).toEqual(['turn-main'])
+    const dropped = await $.prompt.submit({ text: '<task-notification>finished background task</task-notification>' }) as unknown as { drop?: string }
+    expect(dropped.drop).toBe('Stopped from the office')
+    expect(receivedPrompts).toEqual([])
+    interrupted = false
+    deliverPrompt = true
+    await clock.advance(2000)
+    expect(receivedPrompts).toEqual(['The office sent this prompt.'])
+    await $.prompt.submit({ text: 'continue with a new request' })
+    expect(receivedPrompts).toEqual([
+      'The office sent this prompt.',
+      'continue with a new request',
+    ])
+  })
+
+  test('claims queued prompts every two seconds and submits the verified text', {
+    options: { binPath: '/opt/agent-office' },
+  }, async ($, on) => {
+    const clock = mock.clock(on)
+    const submissions: string[] = []
+    const calls: string[][] = []
+    on('session.id', () => ({ value: 'claude-session-1' }))
+    on('agent.list', () => ({ value: [] }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('prompt.submit', (_api, event) => {
+      submissions.push(event.text)
+      return { text: event.text }
+    })
+    on('process.run', (_api, event) => {
+      calls.push([...event.argv])
+      const output = event.argv[1] === 'prompt-claim'
+        ? JSON.stringify({ text: 'The user queued this prompt.\n\ncontinue' })
+        : ''
+      return { value: { exitCode: 0, stdout: output, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/tmp' })
+    await clock.advance(0)
+    expect(calls).toContainEqual(['/opt/agent-office', 'prompt-claim'])
+    expect(submissions).toEqual(['The user queued this prompt.\n\ncontinue'])
+    await clock.advance(2000)
+    expect(submissions).toHaveLength(2)
+    expect(calls.filter((argv) => argv[1] === 'prompt-claim')).toHaveLength(2)
+  })
+
+  test('logs prompt-claim failures once until a successful check', {
+    options: { binPath: '/opt/agent-office' },
+  }, async ($, on) => {
+    const clock = mock.clock(on)
+    const logs: string[] = []
+    let failClaim = true
+    on('session.id', () => ({ value: 'claude-session-2' }))
+    on('agent.list', () => ({ value: [] }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('ui.log', (_api, event) => { logs.push(event.text); return { value: undefined } })
+    on('process.run', (_api, event) => ({
+      value: {
+        exitCode: event.argv[1] === 'prompt-claim' && failClaim ? 1 : 0,
+        stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+      },
+    }))
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/tmp' })
+    await clock.advance(0)
+    await clock.advance(2000)
     expect(logs).toHaveLength(1)
+    failClaim = false
+    await clock.advance(2000)
+    expect(logs).toHaveLength(2)
+    expect(logs[1]).toContain('prompt delivery recovered')
   })
 })

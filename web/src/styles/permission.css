@@ -127,6 +127,9 @@
 .perm-btn.allow    { background: var(--perm-allow); }
 .perm-btn.remember { background: transparent; color: var(--perm-remember); border-color: var(--perm-remember); }
 .perm-btn.deny     { background: transparent; color: var(--perm-deny); border-color: var(--perm-deny); margin-left: auto; }
+.perm-btn.terminal { background: transparent; color: var(--meter-fg, #e6e6e6); border-color: var(--meter-sub, #8b8d91); }
+.perm-actions.codex .perm-btn.deny { margin-left: 0; }
+.perm-actions.codex .perm-btn.terminal { margin-left: auto; }
 .perm-btn:hover:not(:disabled) { filter: brightness(1.15); }
 .perm-btn:disabled { opacity: 0.45; cursor: default; }
 .perm-sending, .perm-outcome {

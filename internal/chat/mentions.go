@@ -19,6 +19,9 @@ type MentionTarget struct {
 	Client       string
 	Origin       string
 	Hooked       bool
+	MainState    string
+	LastStatus   string
+	Controllable bool
 	RegistryName string
 	Title        string
 	Project      string
@@ -47,7 +50,7 @@ func MentionSlug(value string) string {
 
 // SupportsPromptQueue reports whether chat @mentions and prompt queuing are supported for client.
 func SupportsPromptQueue(client string) bool {
-	return client == "" || client == "codex"
+	return client == "" || client == "codex" || client == "antigravity"
 }
 
 // MentionName returns the chat @-autocomplete name for a session that supports prompt queuing,

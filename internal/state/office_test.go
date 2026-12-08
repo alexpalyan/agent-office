@@ -11,6 +11,25 @@ import (
 	"github.com/alexpalyan/agent-office/internal/transcript"
 )
 
+func TestScreenMenuSetsAndClearsNeedsYou(t *testing.T) {
+	var count int
+	o := NewOffice(120, nil, nil, func(any) { count++ })
+	if _, msg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "codex:screen-menu", "client": "codex"}); msg != "" {
+		t.Fatal(msg)
+	}
+	o.SetScreenMenu("codex:screen-menu", &ScreenMenu{Kind: "permission-menu", Question: "Run command?", Options: []ScreenMenuOption{{Key: "1", Label: "Yes"}}})
+	sess := o.SessionsList(false)[0]
+	if sess.Main.State != "needs-you" || sess.Main.NeedsYou == nil || sess.Main.NeedsYou.ScreenMenu == nil {
+		t.Fatalf("menu state = %+v", sess.Main)
+	}
+	n := count
+	o.SetScreenMenu("codex:screen-menu", nil)
+	sess = o.SessionsList(false)[0]
+	if sess.Main.State != "idle" || sess.Main.NeedsYou != nil || count != n+1 {
+		t.Fatalf("cleared state = %+v broadcasts=%d", sess.Main, count)
+	}
+}
+
 func TestSessionModelFallsBackToClaudeTranscript(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")
@@ -83,6 +102,88 @@ func TestSessionModelFallsBackToClaudeTranscript(t *testing.T) {
 	if fileGone["transcriptReason"] != "transcript file not found" {
 		t.Fatalf("missing-file reason = %v", fileGone["transcriptReason"])
 	}
+}
+
+func TestInspectCodexMainShowsAsyncQuestionsOnlyWithTextAccess(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout-test.jsonl")
+	office := NewOffice(120, nil, nil, nil)
+	office.ConfigureStorage(root, []string{root}, nil, nil)
+	if _, msg := office.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": "codex:async-question", "client": "codex", "transcriptPath": path,
+	}); msg != "" {
+		t.Fatal(msg)
+	}
+	if _, msg := office.IngestEvent(map[string]any{
+		"type": "session_prompt", "sessionId": "codex:async-question", "text": "continue the current task",
+	}); msg != "" {
+		t.Fatal(msg)
+	}
+	rolloutAt := time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
+	rollout := `{"type":"event_msg","timestamp":"` + rolloutAt + `","payload":{"type":"item_completed","item":{"id":"q1","type":"agentMessage","delivery":"async","questions":[{"title":"Which route?","options":["Local","Remote"]}]}}}` + "\n"
+	if err := os.WriteFile(path, []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	private, ok := office.InspectAgent("main:codex:async-question", false)
+	if !ok {
+		t.Fatal("private inspect missing")
+	}
+	privateMain := private["main"].(SessionMain)
+	if len(privateMain.AsyncQuestions) != 0 {
+		t.Fatalf("private inspection leaked questions: %+v", privateMain.AsyncQuestions)
+	}
+	public, ok := office.InspectAgent("main:codex:async-question", true)
+	if !ok {
+		t.Fatal("text-enabled inspect missing")
+	}
+	main := public["main"].(SessionMain)
+	if len(main.AsyncQuestions) != 1 || main.AsyncQuestions[0].Question != "Which route?" || len(main.AsyncQuestions[0].Options) != 2 {
+		t.Fatalf("async questions = %+v", main.AsyncQuestions)
+	}
+}
+
+func TestControllableSessionsTrackLocalRemoteAndDisconnect(t *testing.T) {
+	var broadcasts []map[string]any
+	o := NewOffice(120, nil, nil, func(value any) {
+		if event, ok := value.(map[string]any); ok {
+			broadcasts = append(broadcasts, event)
+		}
+	})
+	o.SetLocalControllableSessions(map[string]string{"local-s1": "pn_12345678-1234-1234-1234-123456789abc"})
+	if _, errMsg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "local-s1"}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	if got := sessionControllable(o.SessionsList(false), "local-s1"); !got {
+		t.Fatal("local Zentty session was not marked controllable")
+	}
+	o.SetLocalControllableSessions(nil)
+	if got := sessionControllable(o.SessionsList(false), "local-s1"); got {
+		t.Fatal("local session remained controllable after pane disappeared")
+	}
+	if len(broadcasts) == 0 || broadcasts[len(broadcasts)-1]["type"] != "session_registry" || broadcasts[len(broadcasts)-1]["controllable"] != false {
+		t.Fatalf("control removal broadcast = %#v", broadcasts)
+	}
+
+	if _, errMsg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "work/codex:remote-1", "origin": "work", "client": "codex"}); errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	o.SetRemoteControllableSessions("work", []string{"evil/codex:remote-1", "work/other/nested", "work/codex:remote-1"})
+	if got := sessionControllable(o.SessionsList(false), "work/codex:remote-1"); !got {
+		t.Fatal("own-origin companion session was not marked controllable")
+	}
+	o.ClearRemoteControllableSessions("work")
+	if got := sessionControllable(o.SessionsList(false), "work/codex:remote-1"); got {
+		t.Fatal("remote session remained controllable after companion disconnect")
+	}
+}
+
+func sessionControllable(sessions []Session, id string) bool {
+	for _, session := range sessions {
+		if session.ID == id {
+			return session.Controllable
+		}
+	}
+	return false
 }
 
 func TestTranscriptModelFallbackIsClaudeOnlyAndRateLimited(t *testing.T) {

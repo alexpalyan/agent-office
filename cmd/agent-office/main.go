@@ -25,10 +25,12 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/server"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/alexpalyan/agent-office/web"
 )
 
@@ -69,6 +71,10 @@ func main() {
 		runHook(os.Args[2:])
 	case "status-line":
 		runStatusLine(os.Args[2:])
+	case "prompt-claim":
+		runPromptClaim(os.Args[2:])
+	case "mod-ping":
+		runModPing(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -90,6 +96,8 @@ func printUsage() {
 	fmt.Println("  agent-office uninstall-hooks [--tool all|claude|codex|antigravity|gemini] [--dry-run]")
 	fmt.Println("  agent-office hook <claude|codex|antigravity|gemini> [<Event>]")
 	fmt.Println("  agent-office status-line [--subagents]")
+	fmt.Println("  agent-office prompt-claim")
+	fmt.Println("  agent-office mod-ping")
 	fmt.Println("  agent-office --version")
 }
 
@@ -119,6 +127,24 @@ func runStatusLine(args []string) {
 	}
 	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
 	if code := hook.RunStatusLine(c, subagents, os.Stdin, os.Stdout); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func runPromptClaim(args []string) {
+	if len(args) != 0 {
+		return
+	}
+	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
+	hook.RunPromptClaim(c, os.Stdin, os.Stdout)
+}
+
+func runModPing(args []string) {
+	if len(args) != 0 {
+		return
+	}
+	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
+	if code := hook.RunModPing(c, os.Stdin); code != 0 {
 		os.Exit(code)
 	}
 }
@@ -177,6 +203,7 @@ func runStart(args []string) {
 
 	pq := chat.NewPromptQueue(filepath.Join(rt.HomeDir, chat.MarkerDirName))
 	pq.ClearMarkers()
+	chat.ClearInterruptMarkers(rt.HomeDir)
 	defer pq.ClearMarkers()
 
 	claudeDir := os.Getenv("CLAUDE_CONFIG_DIR")
@@ -301,6 +328,47 @@ func runStart(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			live := zentty.LivePanes(ctx, filepath.Join(rt.HomeDir, zentty.DirName))
+			office.SetLocalControllableSessions(live)
+			pending := make(map[string]bool)
+			for _, permission := range office.Perms.Pending() {
+				pending[permission.SessionID] = true
+			}
+			for _, session := range office.SessionsList(false) {
+				if session.Client != "codex" || !session.Controllable || session.Origin != "" {
+					continue
+				}
+				if pending[session.ID] {
+					office.SetScreenMenu(session.ID, nil)
+					continue
+				}
+				if _, ok := live[session.ID]; !ok {
+					office.SetScreenMenu(session.ID, nil)
+					continue
+				}
+				menu, result := control.InspectCodexMenu(ctx, session.ID)
+				if result.OK && menu != nil {
+					options := make([]state.ScreenMenuOption, 0, len(menu.Options))
+					for _, option := range menu.Options {
+						options = append(options, state.ScreenMenuOption{Key: option.Key, Label: option.Label, Shortcut: option.Shortcut, Safe: option.Safe, Selected: option.Selected})
+					}
+					office.SetScreenMenu(session.ID, &state.ScreenMenu{Kind: menu.Kind, Question: menu.Question, Options: options})
+				} else {
+					office.SetScreenMenu(session.ID, nil)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
 	// Stale sweep & agy presence ticker.
 	go func() {
 		ticker := time.NewTicker(1 * time.Minute)
@@ -317,6 +385,19 @@ func runStart(args []string) {
 						}
 					}
 				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				office.ExpireModControl(time.Now())
 			case <-ctx.Done():
 				return
 			}

@@ -1,0 +1,6 @@
+Would you like to run the following command?
+Environment: local
+Reason: Create the requested empty marker.
+$ touch /tmp/marker-a
+› 1. Yes, proceed
+  2. No

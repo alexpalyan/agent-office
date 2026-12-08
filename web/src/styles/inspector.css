@@ -121,6 +121,24 @@
 .ac-state.state-error             { color: var(--ac-danger); }
 .ac-state.state-completed         { color: var(--ac-quote); }
 .ac-elapsed { color: var(--ac-dim); font-size: 10px; }
+.ac-controllable {
+  color: var(--ac-ok);
+  font-size: 9px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+.ac-stop {
+  color: var(--ac-danger);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 1px 5px;
+  font: inherit;
+  cursor: pointer;
+}
+.ac-stop:disabled { opacity: 0.55; cursor: wait; }
+.ac-stop-error { color: var(--ac-danger); padding: 3px 0; }
 
 .ac-section {
   padding: 5px 0 4px;
@@ -170,10 +188,12 @@
 /* A question another tool (Antigravity) asks in its terminal: the question and its choices */
 .ac-asks-h { color: var(--ac-warn); font-weight: 700; }
 .ac-ask + .ac-ask { margin-top: 5px; }
-.ac-ask-q { color: var(--ac-fg); font-weight: 700; overflow-wrap: anywhere; }
+.ac-ask-q { color: var(--ac-fg); font-weight: 700; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ac-ask-options { list-style: none; margin: 3px 0 3px; padding: 0; }
 .ac-ask-options li { color: var(--ac-quote); overflow-wrap: anywhere; padding-left: 14px; text-indent: -14px; }
 .ac-ask-mark { display: inline-block; width: 14px; text-indent: 0; color: var(--ac-muted); }
+.ac-steer input { box-sizing: border-box; width: 100%; margin: 4px 0; }
+.ac-steer button { cursor: pointer; }
 
 .ac-chips {
   display: flex;

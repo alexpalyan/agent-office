@@ -105,7 +105,7 @@ func ToolStatus(tool string, input map[string]any) string {
 func Translate(tool string, payload map[string]any, event string, askOffice bool) (events []map[string]any, ok bool) {
 	switch tool {
 	case "codex":
-		return safelyCall(func() []map[string]any { return TranslateCodex(payload, event) }), true
+		return safelyCall(func() []map[string]any { return TranslateCodex(payload, event, askOffice) }), true
 	case "antigravity":
 		return safelyCall(func() []map[string]any { return TranslateAntigravity(payload, event, askOffice) }), true
 	case "gemini":

@@ -1,6 +1,6 @@
 /**
- * PermissionCard — one card per Claude Code permission dialog waiting on the
- * office (see src/permissions.ts for the state and server/permissions.js for
+ * PermissionCard — one card per Claude Code or Codex permission dialog waiting
+ * on the office (see src/permissions.ts for the state and server/permissions.js for
  * the contract). A fixed stack beside the chat column, independent of where
  * any character stands.
  *
@@ -115,10 +115,11 @@ const PermissionCards: React.FC<PermissionCardsProps> = ({ cards, dispatch, read
         const where = [card.project ?? card.sessionId.slice(0, 8), card.sessionTitle].filter(Boolean).join(' · ')
         const busy = !!card.sent || !!card.resolved
         const suggestions = Array.isArray(card.suggestions) ? card.suggestions : []
+        const isCodex = card.sessionId.startsWith('codex:')
         return (
           <ErrorBoundary key={card.id} name={`PermissionCard:${card.id}`}>
             <div
-              className={`perm-card${card.resolved ? ' resolved' : ''}${card.sent ? ' sent' : ''}`}
+              className={`perm-card${isCodex ? ' codex' : ''}${card.resolved ? ' resolved' : ''}${card.sent ? ' sent' : ''}`}
               data-testid="permission-card"
             >
               <div className="perm-head">
@@ -136,7 +137,7 @@ const PermissionCards: React.FC<PermissionCardsProps> = ({ cards, dispatch, read
                   {tr('ui.permission.readOnly')}
                 </div>
               ) : (
-                <div className="perm-actions">
+                <div className={`perm-actions${isCodex ? ' codex' : ''}`}>
                   <button className="perm-btn allow" disabled={busy} onClick={() => decide(card, 'allow')} title={tr('ui.permission.allowTitle', { key: 'y' })}>
                     {tr('ui.permission.allow')}
                   </button>
@@ -148,7 +149,12 @@ const PermissionCards: React.FC<PermissionCardsProps> = ({ cards, dispatch, read
                   <button className="perm-btn deny" disabled={busy} onClick={() => decide(card, 'deny')} title={tr('ui.permission.denyTitle', { key: 'n' })}>
                     {tr('ui.permission.deny')}
                   </button>
-                  {card.sent && <span className="perm-sending">{card.sent === 'deny' ? tr('ui.permission.sendingDeny') : tr('ui.permission.sendingAllow')}</span>}
+                  {isCodex && (
+                    <button className="perm-btn terminal" disabled={busy} onClick={() => decide(card, 'terminal')} title={tr('ui.permission.terminalTitle')}>
+                      {tr('ui.permission.terminal')}
+                    </button>
+                  )}
+                  {card.sent && <span className="perm-sending">{card.sent === 'deny' ? tr('ui.permission.sendingDeny') : card.sent === 'terminal' ? tr('ui.permission.sendingTerminal') : tr('ui.permission.sendingAllow')}</span>}
                 </div>
               )}
               {explainRemember && !readOnly && !card.resolved && suggestions.length > 0 && (

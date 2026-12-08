@@ -1,0 +1,11 @@
+Would you like to run the following command?
+› 1. Yes, proceed
+  2. No
+Transcript row 1
+Transcript row 2
+Transcript row 3
+Transcript row 4
+  >_ OpenAI Codex (v0.174.0)
+temporary-test-project
+›
+GPT-6.2-Sol default · temporary-test-project

@@ -173,6 +173,7 @@ function toSessionInfo(id: string, src: SessionPatch, prev?: SessionInfo): Sessi
     lastStatusAt:   src.lastStatusAt   ?? prev?.lastStatusAt,
     main:           src.main           ?? prev?.main,
     hooked:         src.hooked         ?? prev?.hooked,
+    controllable:   src.controllable   ?? prev?.controllable,
     registry:       src.registry === null ? undefined : (src.registry ?? prev?.registry),
     mention:        src.mention        ?? prev?.mention,
   }

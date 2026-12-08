@@ -62,14 +62,28 @@ type Settings struct {
 
 // NeedsYou describes why a session's main agent is waiting for the user.
 type NeedsYou struct {
-	Kind             string `json:"kind"`
-	ToolName         string `json:"toolName,omitempty"`
-	Summary          string `json:"summary,omitempty"`
-	Message          string `json:"message,omitempty"`
-	NotificationType string `json:"notificationType,omitempty"`
-	AgentID          string `json:"agentId,omitempty"`
-	CallKey          string `json:"callKey,omitempty"`
-	Since            int64  `json:"since"`
+	Kind             string      `json:"kind"`
+	ToolName         string      `json:"toolName,omitempty"`
+	Summary          string      `json:"summary,omitempty"`
+	Message          string      `json:"message,omitempty"`
+	NotificationType string      `json:"notificationType,omitempty"`
+	AgentID          string      `json:"agentId,omitempty"`
+	CallKey          string      `json:"callKey,omitempty"`
+	Since            int64       `json:"since"`
+	ScreenMenu       *ScreenMenu `json:"screenMenu,omitempty"`
+}
+
+type ScreenMenu struct {
+	Kind     string             `json:"kind"`
+	Question string             `json:"question"`
+	Options  []ScreenMenuOption `json:"options"`
+}
+type ScreenMenuOption struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Shortcut string `json:"shortcut,omitempty"`
+	Safe     bool   `json:"safe"`
+	Selected bool   `json:"selected,omitempty"`
 }
 
 // SessionError describes an API/turn error on a session.
@@ -81,16 +95,17 @@ type SessionError struct {
 
 // SessionMain holds the state of a session's primary agent.
 type SessionMain struct {
-	State         string        `json:"state"`
-	LastPrompt    string        `json:"lastPrompt,omitempty"`
-	LastReply     string        `json:"lastReply,omitempty"`
-	LastStatus    string        `json:"lastStatus,omitempty"`
-	LastTool      string        `json:"lastTool,omitempty"`
-	NeedsYou      *NeedsYou     `json:"needsYou,omitempty"`
-	Error         *SessionError `json:"error,omitempty"`
-	UpdatedAt     int64         `json:"updatedAt"`
-	LastPromptAt  int64         `json:"lastPromptAt,omitempty"`
-	LastTurnEndAt int64         `json:"lastTurnEndAt,omitempty"`
+	State          string                     `json:"state"`
+	LastPrompt     string                     `json:"lastPrompt,omitempty"`
+	LastReply      string                     `json:"lastReply,omitempty"`
+	LastStatus     string                     `json:"lastStatus,omitempty"`
+	LastTool       string                     `json:"lastTool,omitempty"`
+	NeedsYou       *NeedsYou                  `json:"needsYou,omitempty"`
+	AsyncQuestions []transcript.AsyncQuestion `json:"asyncQuestions,omitempty"`
+	Error          *SessionError              `json:"error,omitempty"`
+	UpdatedAt      int64                      `json:"updatedAt"`
+	LastPromptAt   int64                      `json:"lastPromptAt,omitempty"`
+	LastTurnEndAt  int64                      `json:"lastTurnEndAt,omitempty"`
 }
 
 // Session represents one AI CLI session in the office.
@@ -105,6 +120,9 @@ type Session struct {
 	Title                    string         `json:"title,omitempty"`
 	Client                   string         `json:"client,omitempty"`
 	Origin                   string         `json:"origin,omitempty"`
+	Controllable             bool           `json:"controllable,omitempty"`
+	Stoppable                bool           `json:"stoppable"`
+	ModControlUntil          int64          `json:"-"`
 	TranscriptPath           string         `json:"transcriptPath,omitempty"`
 	StartedAt                int64          `json:"startedAt"`
 	LastActivityAt           int64          `json:"lastActivityAt"`
@@ -170,33 +188,36 @@ type agyOpenStep struct {
 
 // Office coordinates sessions, agents, signals, status, recap, and broadcasts.
 type Office struct {
-	mu               sync.Mutex
-	homeDir          string
-	transcriptRoots  []string
-	sessions         map[string]*Session
-	agents           map[string]*Agent
-	subagentMap      map[string]string // subagentId -> officeAgentId
-	agyOpenSteps     map[string]agyOpenStep
-	activity         map[string][]ActivityEntry
-	toolCounts       map[string]map[string]int
-	agentSeq         int64
-	staleAfter       time.Duration
-	settings         Settings
-	broadcast        func(any)
-	i18n             *i18n.Store
-	Signals          *SignalStore
-	Status           *StatusStore
-	Recap            *Recap
-	Health           *Health
-	Registry         RegistrySource
-	Tasks            TasksSource
-	Transcript       transcript.Source
-	RemoteTranscript func(origin, sessionID, client string) []transcript.Entry
-	companionBoards  map[string]TaskBoard
-	Perms            *perms.Store
-	Notifier         *perms.Notifier
-	ChatDB           *chat.DB
-	PromptQueue      *chat.PromptQueue
+	mu                   sync.Mutex
+	homeDir              string
+	transcriptRoots      []string
+	sessions             map[string]*Session
+	agents               map[string]*Agent
+	subagentMap          map[string]string // subagentId -> officeAgentId
+	agyOpenSteps         map[string]agyOpenStep
+	activity             map[string][]ActivityEntry
+	toolCounts           map[string]map[string]int
+	agentSeq             int64
+	staleAfter           time.Duration
+	settings             Settings
+	broadcast            func(any)
+	i18n                 *i18n.Store
+	Signals              *SignalStore
+	Status               *StatusStore
+	Recap                *Recap
+	Health               *Health
+	Registry             RegistrySource
+	Tasks                TasksSource
+	Transcript           transcript.Source
+	RemoteTranscript     func(origin, sessionID, client string) []transcript.Entry
+	RemoteAsyncQuestions func(origin, sessionID, client, transcriptPath string, sinceAtMs int64) []transcript.AsyncQuestion
+	companionBoards      map[string]TaskBoard
+	localControllable    map[string]bool
+	remoteControllable   map[string]map[string]bool
+	Perms                *perms.Store
+	Notifier             *perms.Notifier
+	ChatDB               *chat.DB
+	PromptQueue          *chat.PromptQueue
 }
 
 // NewOffice creates the central Office state coordinator.
@@ -222,13 +243,15 @@ func NewOffice(
 			AnswerPermissions: true,
 			NotifyPermissions: true,
 		},
-		broadcast:       broadcast,
-		i18n:            i18nStore,
-		Signals:         NewSignalStore(),
-		Recap:           recap,
-		Transcript:      transcript.LocalSource{},
-		companionBoards: make(map[string]TaskBoard),
-		Perms:           perms.NewStore(broadcast),
+		broadcast:          broadcast,
+		i18n:               i18nStore,
+		Signals:            NewSignalStore(),
+		Recap:              recap,
+		Transcript:         transcript.LocalSource{},
+		companionBoards:    make(map[string]TaskBoard),
+		localControllable:  make(map[string]bool),
+		remoteControllable: make(map[string]map[string]bool),
+		Perms:              perms.NewStore(broadcast),
 	}
 	o.Status = NewStatusStore(func(sessionID string, cost float64) {
 		if o.Recap != nil {
@@ -920,8 +943,10 @@ func (o *Office) SessionsList(withText bool) []Session {
 	defer o.mu.Unlock()
 	o.recomputeCountsLocked()
 	out := make([]Session, 0, len(o.sessions))
+	nowMs := time.Now().UnixMilli()
 	for _, s := range o.sessions {
 		copySess := *s
+		copySess.Stoppable = copySess.Controllable || copySess.ModControlUntil > nowMs
 		if !withText {
 			copySess.Main.LastPrompt = ""
 			copySess.Main.LastReply = ""
@@ -930,6 +955,209 @@ func (o *Office) SessionsList(withText bool) []Session {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt < out[j].StartedAt })
 	return out
+}
+
+// SetLocalControllableSessions replaces the live local Zentty session set.
+func (o *Office) SetLocalControllableSessions(sessions map[string]string) {
+	set := make(map[string]bool, len(sessions))
+	for id := range sessions {
+		if id != "" {
+			set[id] = true
+		}
+	}
+	o.mu.Lock()
+	o.localControllable = set
+	events := o.refreshControllableLocked()
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	for _, event := range events {
+		if broadcast != nil {
+			broadcast(event)
+		}
+	}
+}
+
+// SetScreenMenu updates the fallback terminal question without retaining screen contents.
+func (o *Office) SetScreenMenu(sessionID string, menu *ScreenMenu) {
+	o.mu.Lock()
+	sess := o.sessions[sessionID]
+	if sess == nil || sess.State != "active" {
+		o.mu.Unlock()
+		return
+	}
+	if menu == nil {
+		if sess.Main.NeedsYou == nil || sess.Main.NeedsYou.Kind != "screen-menu" {
+			o.mu.Unlock()
+			return
+		}
+		sess.Main.NeedsYou = nil
+		if sess.Main.State == "needs-you" {
+			sess.Main.State = "idle"
+		}
+	} else {
+		if sess.Main.NeedsYou != nil && sess.Main.NeedsYou.Kind == "screen-menu" && sess.Main.NeedsYou.ScreenMenu != nil &&
+			sess.Main.NeedsYou.ScreenMenu.Kind == menu.Kind && sess.Main.NeedsYou.ScreenMenu.Question == menu.Question && equalScreenOptions(sess.Main.NeedsYou.ScreenMenu.Options, menu.Options) {
+			o.mu.Unlock()
+			return
+		}
+		copyMenu := *menu
+		copyMenu.Options = append([]ScreenMenuOption(nil), menu.Options...)
+		sess.Main.NeedsYou = &NeedsYou{Kind: "screen-menu", Since: time.Now().UnixMilli(), ScreenMenu: &copyMenu}
+		sess.Main.State = "needs-you"
+	}
+	sess.Main.UpdatedAt = time.Now().UnixMilli()
+	event := o.mainEventLocked(sess, "screen-menu", sess.Main.UpdatedAt)
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	if broadcast != nil {
+		broadcast(event)
+	}
+}
+
+func equalScreenOptions(a, b []ScreenMenuOption) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Key != b[i].Key || a[i].Label != b[i].Label || a[i].Shortcut != b[i].Shortcut || a[i].Safe != b[i].Safe || a[i].Selected != b[i].Selected {
+			return false
+		}
+	}
+	return true
+}
+
+// SetRemoteControllableSessions replaces one companion's scoped live session set.
+// IDs without this origin's prefix, or carrying another path component, are ignored.
+func (o *Office) SetRemoteControllableSessions(origin string, sessionIDs []string) {
+	if origin == "" {
+		return
+	}
+	prefix := origin + "/"
+	set := make(map[string]bool, len(sessionIDs))
+	for _, id := range sessionIDs {
+		if strings.HasPrefix(id, prefix) && len(id) > len(prefix) && !strings.Contains(strings.TrimPrefix(id, prefix), "/") {
+			set[id] = true
+		}
+	}
+	o.mu.Lock()
+	o.remoteControllable[origin] = set
+	events := o.refreshControllableLocked()
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	for _, event := range events {
+		if broadcast != nil {
+			broadcast(event)
+		}
+	}
+}
+
+// ClearRemoteControllableSessions removes a disconnected companion's live set.
+func (o *Office) ClearRemoteControllableSessions(origin string) {
+	if origin == "" {
+		return
+	}
+	o.mu.Lock()
+	delete(o.remoteControllable, origin)
+	events := o.refreshControllableLocked()
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	for _, event := range events {
+		if broadcast != nil {
+			broadcast(event)
+		}
+	}
+}
+
+func (o *Office) refreshControllableLocked() []map[string]any {
+	nowMs := time.Now().UnixMilli()
+	var events []map[string]any
+	for id, session := range o.sessions {
+		controllable := o.localControllable[id]
+		if !controllable {
+			for _, remote := range o.remoteControllable {
+				if remote[id] {
+					controllable = true
+					break
+				}
+			}
+		}
+		stoppable := controllable || session.ModControlUntil > nowMs
+		if session.Controllable == controllable && session.Stoppable == stoppable {
+			continue
+		}
+		session.Controllable = controllable
+		session.Stoppable = stoppable
+		event := o.sessionEventLocked(session, "session_registry", nowMs)
+		event["controllable"] = controllable
+		event["stoppable"] = stoppable
+		events = append(events, event)
+	}
+	return events
+}
+
+const ModControlTTL = 150 * time.Second
+
+// NoteModControlPing marks an actively-mod-controlled Claude session as stoppable.
+// The empty origin identifies the primary account; clients may only renew their own.
+func (o *Office) NoteModControlPing(sessionID, origin string) bool {
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	o.mu.Lock()
+	s := o.sessions[sessionID]
+	if s == nil || s.State != "active" || s.Origin != origin || s.Client != "" && s.Client != "claude" {
+		o.mu.Unlock()
+		return false
+	}
+	wasStoppable := s.Stoppable
+	s.ModControlUntil = now.Add(ModControlTTL).UnixMilli()
+	s.Stoppable = true
+	var event map[string]any
+	if !wasStoppable {
+		event = o.sessionEventLocked(s, "session_registry", nowMs)
+	}
+	bcast := o.broadcast
+	o.mu.Unlock()
+	if event != nil && bcast != nil {
+		bcast(event)
+	}
+	return true
+}
+
+// ExpireModControl clears stale mod presence and broadcasts button visibility changes.
+func (o *Office) ExpireModControl(now time.Time) {
+	nowMs := now.UnixMilli()
+	var events []map[string]any
+	o.mu.Lock()
+	for _, s := range o.sessions {
+		if s.ModControlUntil == 0 || s.ModControlUntil > nowMs {
+			continue
+		}
+		s.ModControlUntil = 0
+		stoppable := s.Controllable
+		if s.Stoppable != stoppable {
+			s.Stoppable = stoppable
+			events = append(events, o.sessionEventLocked(s, "session_registry", nowMs))
+		}
+	}
+	bcast := o.broadcast
+	o.mu.Unlock()
+	if bcast != nil {
+		for _, event := range events {
+			bcast(event)
+		}
+	}
+}
+
+func (o *Office) isControllableLocked(id string) bool {
+	if o.localControllable[id] {
+		return true
+	}
+	for _, remote := range o.remoteControllable {
+		if remote[id] {
+			return true
+		}
+	}
+	return false
 }
 
 // ActiveSessionProjects returns active sessionId -> project map for TasksWatcher.
@@ -969,12 +1197,14 @@ func (o *Office) InspectAgent(ref string, withText bool) (map[string]any, bool) 
 		sOrigin := s.Origin
 		sID := s.ID
 		sClient := s.Client
+		sinceAtMs := s.Main.LastPromptAt
 		remoteFn := o.RemoteTranscript
 		trSrc := o.Transcript
 		if !withText {
 			mainCopy.LastPrompt = ""
 			mainCopy.LastReply = ""
 			mainCopy.LastStatus = ""
+			mainCopy.AsyncQuestions = nil
 		}
 		activity := append([]ActivityEntry(nil), o.activity[ref]...)
 		toolCounts := make(map[string]int, len(o.toolCounts[ref]))
@@ -1021,7 +1251,18 @@ func (o *Office) InspectAgent(ref string, withText bool) (map[string]any, bool) 
 				} else {
 					resp["transcriptReason"] = "transcript file not found"
 				}
+				if sClient == "codex" && tp != "" && o.settings.LogPrompts != "off" && o.RemoteAsyncQuestions != nil {
+					questionFn := o.RemoteAsyncQuestions
+					o.mu.Unlock()
+					mainCopy.AsyncQuestions = questionFn(sOrigin, sID, sClient, tp, sinceAtMs)
+					o.mu.Lock()
+					resp["main"] = mainCopy
+				}
 			} else {
+				if sClient == "codex" && tp != "" && o.settings.LogPrompts != "off" {
+					mainCopy.AsyncQuestions = transcript.ReadCodexAsyncQuestions(tp, roots, sinceAtMs)
+					resp["main"] = mainCopy
+				}
 				if trSrc == nil {
 					trSrc = transcript.LocalSource{}
 				}
@@ -1440,6 +1681,9 @@ func (o *Office) MentionTargets() []chat.MentionTarget {
 			Client:       s.Client,
 			Origin:       s.Origin,
 			Hooked:       s.Hooked,
+			MainState:    s.Main.State,
+			LastStatus:   s.Main.LastStatus,
+			Controllable: s.Controllable,
 			RegistryName: regName,
 			Title:        s.Title,
 			Project:      s.Project,
@@ -1457,6 +1701,12 @@ func (o *Office) DeliverQueuedPrompt(sessionID string) *chat.QueuedPrompt {
 	if item == nil {
 		return nil
 	}
+	o.NotePromptDelivered(sessionID, *item)
+	return item
+}
+
+// NotePromptDelivered updates session state and emits the receipt after an external delivery succeeds.
+func (o *Office) NotePromptDelivered(sessionID string, item chat.QueuedPrompt) {
 	nowMs := time.Now().UnixMilli()
 	name := sessionID
 	o.mu.Lock()
@@ -1477,14 +1727,39 @@ func (o *Office) DeliverQueuedPrompt(sessionID string) *chat.QueuedPrompt {
 		o.mu.Unlock()
 	}
 	if o.i18n != nil {
-		left := len(o.PromptQueue.List(sessionID))
+		left := 0
+		if o.PromptQueue != nil {
+			left = len(o.PromptQueue.List(sessionID))
+		}
 		if left > 0 {
 			o.SystemLine(o.i18n.T("server.system.pickedUpMore", map[string]any{"name": name, "count": left}))
 		} else {
 			o.SystemLine(o.i18n.T("server.system.pickedUp", map[string]any{"name": name}))
 		}
 	}
-	return item
+}
+
+// NoteSessionInterrupted marks only the session's main agent idle after an
+// office-originated Escape. Later real agent events may replace this state.
+func (o *Office) NoteSessionInterrupted(sessionID string) string {
+	nowMs := time.Now().UnixMilli()
+	o.mu.Lock()
+	s := o.sessions[sessionID]
+	if s == nil {
+		o.mu.Unlock()
+		return sessionID
+	}
+	s.Main.State = "idle"
+	s.Main.LastStatus = "interrupted from the office"
+	s.Main.UpdatedAt = nowMs
+	ev := o.mainEventLocked(s, s.Main.LastStatus, nowMs)
+	bcast := o.broadcast
+	name := o.mentionNameForSession(s)
+	o.mu.Unlock()
+	if bcast != nil {
+		bcast(ev)
+	}
+	return name
 }
 
 // SystemLine persists and broadcasts a system chat message.
@@ -2047,6 +2322,8 @@ func (o *Office) createSessionLocked(id string, body map[string]any, nowMs int64
 		StartedAt:      nowMs,
 		LastActivityAt: nowMs,
 		Main:           SessionMain{State: "idle", UpdatedAt: nowMs},
+		Controllable:   o.isControllableLocked(id),
+		Stoppable:      o.isControllableLocked(id),
 	}
 	if pid, ok := toInt(body["pid"]); ok && pid > 0 {
 		s.HookPID = pid
@@ -2214,6 +2491,8 @@ func (o *Office) sessionEventLocked(s *Session, typ string, nowMs int64) map[str
 		"title":          s.Title,
 		"client":         s.Client,
 		"origin":         s.Origin,
+		"controllable":   s.Controllable,
+		"stoppable":      s.Stoppable || s.Controllable || s.ModControlUntil > nowMs,
 		"startedAt":      s.StartedAt,
 		"lastActivityAt": s.LastActivityAt,
 		"endedAt":        s.EndedAt,
