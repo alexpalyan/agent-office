@@ -1104,7 +1104,7 @@ html[data-fit] .app-wrapper {
   color: #4e5157;
 }
 
-/* Slash command autocomplete hint */
+/* Chat autocomplete list */
 .slack-slash-hint {
   position: absolute;
   bottom: calc(100% + 5px);
@@ -1115,8 +1115,8 @@ html[data-fit] .app-wrapper {
   border-radius: 7px;
   padding: 5px 6px;
   display: flex;
+  flex-direction: column;
   gap: 4px;
-  flex-wrap: wrap;
   box-shadow: 0 -4px 12px rgba(0,0,0,0.35);
   animation: slashHintIn 0.12s ease-out both;
   z-index: 10;
@@ -1139,7 +1139,7 @@ html[data-fit] .app-wrapper {
   transition: background 0.1s, border-color 0.1s;
 }
 
-.slack-slash-cmd:hover {
+.slack-slash-cmd[aria-selected="true"] {
   background: rgba(204, 120, 92, 0.22);
   border-color: rgba(204, 120, 92, 0.45);
 }
