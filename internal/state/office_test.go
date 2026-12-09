@@ -794,7 +794,6 @@ func TestHandleAgyLogEntryCancelledEndsOnlyMatchingWorkingSession(t *testing.T) 
 	}
 	office.mu.Lock()
 	office.agyOpenSteps[sid] = agyOpenStep{step: 12, tool: "read_file", summary: "file", at: time.Now().UnixMilli()}
-	office.sessions[sid].Main.NeedsYou = &NeedsYou{Kind: "permission", ToolName: "read_file"}
 	office.mu.Unlock()
 
 	office.HandleAgyLogEntryForOrigin(origin, agy.LogEntry{Kind: "cancelled", ConversationID: id})
@@ -817,6 +816,28 @@ func TestHandleAgyLogEntryCancelledEndsOnlyMatchingWorkingSession(t *testing.T) 
 	if !foundTurnEnd {
 		t.Fatalf("cancel did not use the session_turn_end path: %+v", broadcasts)
 	}
+
+	t.Run("needs-you", func(t *testing.T) {
+		var events []any
+		waitingOffice := NewOffice(120, nil, nil, func(ev any) { events = append(events, ev) })
+		for _, event := range []map[string]any{
+			{"type": "session_started", "sessionId": sid, "origin": origin, "client": "antigravity"},
+			{"type": "session_needs_you", "sessionId": sid, "origin": origin, "kind": "permission", "toolName": "read_file"},
+		} {
+			if _, errMsg := waitingOffice.IngestEvent(event); errMsg != "" {
+				t.Fatal(errMsg)
+			}
+		}
+		waitingOffice.mu.Lock()
+		waitingOffice.agyOpenSteps[sid] = agyOpenStep{step: 12, tool: "read_file", summary: "file", at: time.Now().UnixMilli()}
+		waitingOffice.mu.Unlock()
+
+		waitingOffice.HandleAgyLogEntryForOrigin(origin, agy.LogEntry{Kind: "cancelled", ConversationID: id})
+		waitingSession := waitingOffice.sessions[sid]
+		if waitingSession == nil || waitingSession.Main.State != "idle" || waitingSession.Main.NeedsYou != nil {
+			t.Fatalf("cancel did not clear the needs-you state: %+v", waitingSession)
+		}
+	})
 
 	for _, tc := range []struct {
 		name   string

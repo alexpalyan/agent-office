@@ -2026,7 +2026,8 @@ func (o *Office) HandleAgyLogEntryForOrigin(origin string, ent agy.LogEntry) {
 
 		o.mu.Lock()
 		s := o.sessions[sid]
-		if s == nil || s.State != "active" || s.Client != "antigravity" || s.Origin != origin || s.Main.State != "working" {
+		if s == nil || s.State != "active" || s.Client != "antigravity" || s.Origin != origin ||
+			(s.Main.State != "working" && s.Main.State != "needs-you") {
 			o.mu.Unlock()
 			return
 		}
