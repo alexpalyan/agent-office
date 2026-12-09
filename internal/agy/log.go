@@ -21,10 +21,11 @@ const (
 var (
 	surfacingRe = regexp.MustCompile(`^Surfacing tool confirmation:\s*"[^"]*"\s+at step (\d+)\b`)
 	resolvedRe  = regexp.MustCompile(`^Tool confirmation for conversation (\S+) step (\d+)\b(.*)$`)
+	cancelledRe = regexp.MustCompile(`^Cancel requested for cascade ([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:\s|$)`)
 	approvedRe  = regexp.MustCompile(`\bapproved=(true|false)\b`)
 )
 
-// LogEntry represents a parsed confirmation event from agy's cli-*.log.
+// LogEntry represents a parsed event from agy's cli-*.log.
 type LogEntry struct {
 	Kind           string
 	ConversationID string
@@ -65,6 +66,9 @@ func ParseLogLine(line string) *LogEntry {
 			ent.Approved = app[1] == "true"
 		}
 		return ent
+	}
+	if m := cancelledRe.FindStringSubmatch(text); m != nil {
+		return &LogEntry{Kind: "cancelled", ConversationID: m[1]}
 	}
 	return nil
 }

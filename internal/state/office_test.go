@@ -778,6 +778,85 @@ func TestHandleAgyLogEntrySurfacingAndResolved(t *testing.T) {
 	}
 }
 
+func TestHandleAgyLogEntryCancelledEndsOnlyMatchingWorkingSession(t *testing.T) {
+	const id = "0dbb9062-8eef-4391-88ea-8bbbd3432d82"
+	const origin = "remote-work"
+	sid := origin + "/" + agy.SessionPrefix + id
+	var broadcasts []any
+	office := NewOffice(120, nil, nil, func(ev any) { broadcasts = append(broadcasts, ev) })
+	for _, event := range []map[string]any{
+		{"type": "session_started", "sessionId": sid, "origin": origin, "client": "antigravity"},
+		{"type": "session_prompt", "sessionId": sid, "origin": origin, "text": "working"},
+	} {
+		if _, errMsg := office.IngestEvent(event); errMsg != "" {
+			t.Fatal(errMsg)
+		}
+	}
+	office.mu.Lock()
+	office.agyOpenSteps[sid] = agyOpenStep{step: 12, tool: "read_file", summary: "file", at: time.Now().UnixMilli()}
+	office.sessions[sid].Main.NeedsYou = &NeedsYou{Kind: "permission", ToolName: "read_file"}
+	office.mu.Unlock()
+
+	office.HandleAgyLogEntryForOrigin(origin, agy.LogEntry{Kind: "cancelled", ConversationID: id})
+	session := office.sessions[sid]
+	if session == nil || session.State != "active" || session.Main.State != "idle" || session.Main.NeedsYou != nil || session.Main.LastTurnEndAt == 0 {
+		t.Fatalf("cancel did not end the active turn cleanly: %+v", session)
+	}
+	office.mu.Lock()
+	_, hasOpenStep := office.agyOpenSteps[sid]
+	office.mu.Unlock()
+	if hasOpenStep {
+		t.Fatal("cancel left an agy open step")
+	}
+	foundTurnEnd := false
+	for _, raw := range broadcasts {
+		if ev, ok := raw.(map[string]any); ok && ev["type"] == "session_turn_end" && ev["sessionId"] == sid {
+			foundTurnEnd = true
+		}
+	}
+	if !foundTurnEnd {
+		t.Fatalf("cancel did not use the session_turn_end path: %+v", broadcasts)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		origin string
+		id     string
+		state  string
+	}{
+		{name: "wrong origin", origin: "another-origin", id: id, state: "working"},
+		{name: "unknown id", origin: origin, id: "ffffffff-ffff-4fff-8fff-ffffffffffff", state: "working"},
+		{name: "inactive session", origin: origin, id: id, state: "ended"},
+		{name: "already idle", origin: origin, id: id, state: "idle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []any
+			candidateOffice := NewOffice(120, nil, nil, func(ev any) { events = append(events, ev) })
+			for _, event := range []map[string]any{
+				{"type": "session_started", "sessionId": sid, "origin": origin, "client": "antigravity"},
+				{"type": "session_prompt", "sessionId": sid, "origin": origin, "text": "working"},
+			} {
+				if _, errMsg := candidateOffice.IngestEvent(event); errMsg != "" {
+					t.Fatal(errMsg)
+				}
+			}
+			candidateOffice.mu.Lock()
+			if tc.state == "idle" {
+				candidateOffice.sessions[sid].Main.State = "idle"
+			}
+			candidateOffice.mu.Unlock()
+			if tc.state == "ended" {
+				_, _ = candidateOffice.IngestEvent(map[string]any{"type": "session_ended", "sessionId": sid, "origin": origin})
+			}
+			before := len(events)
+			candidateOffice.HandleAgyLogEntryForOrigin(tc.origin, agy.LogEntry{Kind: "cancelled", ConversationID: tc.id})
+			if len(events) != before {
+				t.Fatalf("non-matching cancellation emitted events: %+v", events[before:])
+			}
+		})
+	}
+}
+
 func TestInspectTranscriptStatsAndHookPrecedence(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "fixture.jsonl")

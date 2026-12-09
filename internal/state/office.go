@@ -2018,6 +2018,28 @@ func (o *Office) HandleAgyLogEntry(ent agy.LogEntry) {
 
 // HandleAgyLogEntryForOrigin processes a parsed confirmation event for sessions belonging to origin.
 func (o *Office) HandleAgyLogEntryForOrigin(origin string, ent agy.LogEntry) {
+	if ent.Kind == "cancelled" && ent.ConversationID != "" {
+		sid := agy.SessionPrefix + ent.ConversationID
+		if origin != "" {
+			sid = origin + "/" + sid
+		}
+
+		o.mu.Lock()
+		s := o.sessions[sid]
+		if s == nil || s.State != "active" || s.Client != "antigravity" || s.Origin != origin || s.Main.State != "working" {
+			o.mu.Unlock()
+			return
+		}
+		o.mu.Unlock()
+
+		endEvent := map[string]any{"type": "session_turn_end", "sessionId": sid}
+		if origin != "" {
+			endEvent["origin"] = origin
+		}
+		_, _ = o.IngestEvent(endEvent)
+		return
+	}
+
 	if ent.Kind == "surfacing" {
 		o.mu.Lock()
 		var activeAgy []*Session
