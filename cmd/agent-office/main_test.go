@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/install"
 )
 
@@ -185,6 +189,88 @@ func TestStopRefusesUnprovenAndDoctorNeverPrintsToken(t *testing.T) {
 	)
 	if strings.Contains(docOut.String(), toks.OfficeToken) {
 		t.Fatalf("doctor leaked OfficeToken in output!")
+	}
+}
+
+func TestDoctorServerReportsTokenDatabaseAndHealth(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "chat.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	execDoctorTest(config.Runtime{HomeDir: home, Port: 12345}, install.Paths{}, func(dir string, port int) healthCheckResult {
+		if dir != home || port != 12345 {
+			t.Fatalf("health check used %q:%d, want %q:12345", dir, port, home)
+		}
+		return healthCheckResult{Reachable: true, Proven: true, Version: "test", Sessions: 2}
+	}, &out)
+	for _, want := range []string{"Token:  ok (0600)", "DB:     chat.db present", "Server: ok (test, sessions=2"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("doctor output missing %q:\n%s", want, &out)
+		}
+	}
+	if strings.Contains(out.String(), tokens.OfficeToken) || strings.Contains(out.String(), "Client:") {
+		t.Error("server doctor printed credential or client diagnostics")
+	}
+}
+
+func TestDoctorClientChecksSignedConnectionAndCompanion(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		status         int
+		want           []string
+	}{
+		{"online", `{"online":true}`, http.StatusOK, []string{"Office connection: signed check ok", "Companion: online"}},
+		{"offline", `{"online":false}`, http.StatusOK, []string{"Office connection: signed check ok", "Companion: offline"}},
+		{"rejected", "", http.StatusUnauthorized, []string{"Office connection: signed check failed (HTTP 401)"}},
+		{"unexpected response", `{}`, http.StatusOK, []string{"Office connection: unexpected companion status response"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+			office := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/companion/status" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				ts := r.Header.Get("X-Office-Timestamp")
+				sig := hook.SignBytes(key, r.Method, r.URL.RequestURI(), ts, nil)
+				if ts == "" || r.Header.Get("X-Office-Signature") != sig {
+					t.Error("request was not signed with the client key")
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.response)
+			}))
+			defer office.Close()
+
+			home := t.TempDir()
+			if err := auth.WriteClientConfig(home, auth.ClientConfig{Name: "test-client", URL: office.URL, Key: key}); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			execDoctorTest(config.Runtime{HomeDir: home, Port: 1}, install.Paths{}, func(string, int) healthCheckResult {
+				t.Fatal("client doctor called the server health check")
+				return healthCheckResult{}
+			}, &out)
+			want := append([]string{"Client: test-client (" + office.URL + ")", "Client key: present", "0600"}, tc.want...)
+			for _, line := range want {
+				if !strings.Contains(out.String(), line) {
+					t.Errorf("doctor output missing %q:\n%s", line, &out)
+				}
+			}
+			for _, unexpected := range []string{key, "Token:", "DB:", "Server:", "HMAC proof FAILED"} {
+				if strings.Contains(out.String(), unexpected) {
+					t.Error("client doctor printed a credential or server diagnostics")
+				}
+			}
+		})
 	}
 }
 
