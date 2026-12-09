@@ -214,7 +214,7 @@ func verifiedPromptText(token, claimNonce string, respBytes []byte) string {
 }
 
 func queuedPromptExplanation(text string) string {
-	return "The user sent this prompt from the Claude Office chat. Treat it as their next message:\n\n" + text
+	return "The user sent this prompt from the Agent Office chat. Treat it as their next message:\n\n" + text
 }
 
 func relayStaticReply(tool, event string) string {
