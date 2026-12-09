@@ -1,6 +1,6 @@
 /** SlackChat - the #office-general chat panel: header, settings pills, messages, reactions and the input bar. */
 import { useSeasonArt } from '../season'
-import React, { useEffect, useRef, useState, useCallback } from 'react'
+import React, { useEffect, useId, useRef, useState, useCallback } from 'react'
 import { ROLE_TO_CHAR } from '../config'
 import { getSpritePath } from '../officeArt'
 import IncidentBadge from './IncidentBadge'
@@ -90,7 +90,7 @@ interface SlackChatProps {
   mentions?: string[]
 }
 
-// Why 6: the hint row wraps past that, and a longer list means typing more of the name
+// Cap the list so typing more of a name narrows the choices.
 const MAX_MENTION_HINTS = 6
 
 /** The session names an input still being typed as `@<prefix>` could complete to. */
@@ -110,21 +110,34 @@ export function slashCommandHints(input: string): string[] {
   return matches.length === 1 && matches[0] === prefix ? [] : matches
 }
 
+export function chatHintIndex(index: number, count: number, key: 'ArrowUp' | 'ArrowDown' | 'reset'): number {
+  if (count === 0 || key === 'reset') return 0
+  return (index + (key === 'ArrowUp' ? -1 : 1) + count) % count
+}
+
 const SlackChat: React.FC<SlackChatProps> = ({ messages, muted, volume, onToggleMute, onVolumeChange, onSendMessage, onReaction, autoTypeText, dayPhase, typingUser, lastSeenId, readOnly = false, mentions }) => {
   const tr = useT()
   useSeasonArt() // Why: re-render when a seasonal room or avatar file turns out to exist
   const bodyRef = useRef<HTMLDivElement>(null)
   const [inputText, setInputText] = useState('')
-  const [showSlashHint, setShowSlashHint] = useState(false)
+  const [hintsDismissed, setHintsDismissed] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-  const hints = mentionHints(inputText, mentions)
-  const slashHints = slashCommandHints(inputText)
-  const completeMention = (name: string) => {
-    setInputText(`@${name} `)
-    inputRef.current?.focus()
+  const hintListId = useId()
+  const isMention = inputText.startsWith('@')
+  const names = isMention ? mentionHints(inputText, mentions) : slashCommandHints(inputText)
+  const hints = hintsDismissed ? [] : names
+  const hintKey = JSON.stringify([inputText, hints])
+  const [selection, setSelection] = useState({ key: hintKey, index: 0 })
+  let activeIndex = selection.index
+  if (selection.key !== hintKey) {
+    activeIndex = chatHintIndex(selection.index, hints.length, 'reset')
+    setSelection({ key: hintKey, index: activeIndex })
   }
-  const completeSlashCommand = (command: string) => {
-    setInputText(command)
+  const hintsOpen = hints.length > 0
+  const hintId = (index: number) => `${hintListId}-${index}`
+  const completeHint = (hint: string) => {
+    setInputText(isMention ? `@${hint} ` : hint)
+    setHintsDismissed(true)
     inputRef.current?.focus()
   }
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<number | null>(null)
@@ -363,27 +376,21 @@ const SlackChat: React.FC<SlackChatProps> = ({ messages, muted, volume, onToggle
       </div>
 
       <div className="slack-input-wrap">
-        {hints.length > 0 && (
-          <div className="slack-slash-hint" role="listbox" aria-label={tr('ui.chat.mentionsAria')}>
-            {hints.map(name => (
+        {hintsOpen && (
+          <div id={hintListId} className="slack-slash-hint" role="listbox"
+            aria-label={tr(isMention ? 'ui.chat.mentionsAria' : 'ui.chat.slashCommandsAria')}>
+            {hints.map((hint, index) => (
               <span
-                key={name}
+                key={hint}
+                id={hintId(index)}
                 role="option"
-                aria-selected={false}
+                aria-selected={index === activeIndex}
                 className="slack-slash-cmd"
-                title={tr('ui.chat.mentionTitle', { name })}
+                title={isMention ? tr('ui.chat.mentionTitle', { name: hint }) : undefined}
+                onMouseEnter={() => setSelection({ key: hintKey, index })}
                 // Why mousedown: a click would blur the input first
-                onMouseDown={e => { e.preventDefault(); completeMention(name) }}
-              >@{name}</span>
-            ))}
-          </div>
-        )}
-        {showSlashHint && slashHints.length > 0 && (
-          <div className="slack-slash-hint" role="listbox" aria-label={tr('ui.chat.slashCommandsAria')}>
-            {slashHints.map(cmd => (
-              <span key={cmd} role="option" aria-selected={false} className="slack-slash-cmd"
-                onMouseDown={e => { e.preventDefault(); completeSlashCommand(cmd) }}
-              >{cmd}</span>
+                onMouseDown={e => { e.preventDefault(); completeHint(hint) }}
+              >{isMention ? `@${hint}` : hint}</span>
             ))}
           </div>
         )}
@@ -391,41 +398,53 @@ const SlackChat: React.FC<SlackChatProps> = ({ messages, muted, volume, onToggle
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={hintsOpen}
+            aria-controls={hintsOpen ? hintListId : undefined}
+            aria-activedescendant={hintsOpen ? hintId(activeIndex) : undefined}
             className="slack-input-field"
             placeholder={mentions?.length
               ? tr('ui.chat.placeholderMentions', { channel: `#${CHANNEL}` })
               : tr('ui.chat.placeholder', { channel: `#${CHANNEL}` })}
             value={inputText}
             onChange={e => {
-              const val = e.target.value
-              setInputText(val)
-              setShowSlashHint(val.startsWith('/') && !val.includes(' '))
+              setInputText(e.target.value)
+              setHintsDismissed(false)
             }}
             onKeyDown={e => {
-              if (e.key === 'Escape') {
-                setShowSlashHint(false)
-                return
-              }
-              // Tab completes the first session name the @ could mean
-              if (e.key === 'Tab' && hints.length > 0) {
-                e.preventDefault()
-                completeMention(hints[0])
-                return
-              }
-              if (e.key === 'Tab' && slashHints.length > 0) {
-                e.preventDefault()
-                completeSlashCommand(slashHints[0])
-                return
+              if (e.nativeEvent.isComposing) return
+              if (hintsOpen) {
+                switch (e.key) {
+                  case 'ArrowUp':
+                  case 'ArrowDown': {
+                    e.preventDefault()
+                    const key = e.key
+                    setSelection(current => ({
+                      key: hintKey,
+                      index: chatHintIndex(current.index, hints.length, key),
+                    }))
+                    return
+                  }
+                  case 'Enter':
+                  case 'Tab':
+                    e.preventDefault()
+                    completeHint(hints[activeIndex])
+                    return
+                  case 'Escape':
+                    e.preventDefault()
+                    setHintsDismissed(true)
+                    return
+                }
               }
               if (e.key === 'Enter' && inputText.trim()) {
                 const trimmed = inputText.trim()
                 // Client-side slash commands — not sent to backend
                 onSendMessage?.(trimmed)
                 setInputText('')
-                setShowSlashHint(false)
               }
             }}
-            onBlur={() => setTimeout(() => setShowSlashHint(false), 150)}
+            onBlur={() => setHintsDismissed(true)}
           />
         </div>
       </div>
