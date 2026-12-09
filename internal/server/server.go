@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -944,7 +945,8 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 	}
 
 	if mention := chat.ParseMention(text); mention != nil {
-		if res := chat.ResolveMention(s.office.MentionTargets(), mention.Name); res != nil {
+		targets := s.office.MentionTargets()
+		if res := chat.ResolveMention(targets, mention.Name); res != nil {
 			if len(res.Ambiguous) > 0 {
 				var parts []string
 				for _, a := range res.Ambiguous {
@@ -1026,6 +1028,11 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 					"position":  added.Position,
 				},
 			})
+			return
+		} else if s.tokens != nil && s.tokens.UIAuthed(r) {
+			unknown := s.unknownMentionLine(mention.Name, targets)
+			s.office.SystemLine(unknown)
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": unknown})
 			return
 		}
 	}
@@ -1141,6 +1148,39 @@ func isOwnedAntigravitySession(session chat.MentionTarget) bool {
 	}
 	prefix := session.Origin + "/"
 	return strings.HasPrefix(session.ID, prefix) && !strings.Contains(strings.TrimPrefix(session.ID, prefix), "/")
+}
+
+func (s *Server) unknownMentionLine(name string, targets []chat.MentionTarget) string {
+	set := make(map[string]struct{})
+	for _, target := range targets {
+		if target.State != "active" {
+			continue
+		}
+		if mention := chat.MentionName(target); mention != "" {
+			set[mention] = struct{}{}
+		}
+	}
+	names := make([]string, 0, len(set))
+	for mention := range set {
+		names = append(names, mention)
+	}
+	sort.Strings(names)
+	available := s.office.T("server.system.noActiveMentions", nil)
+	if len(names) > 0 {
+		if len(names) > 6 {
+			names = append(names[:6], "…")
+		}
+		for i := range names {
+			if names[i] != "…" {
+				names[i] = "@" + names[i]
+			}
+		}
+		available = strings.Join(names, ", ")
+	}
+	return s.office.T("server.system.unknownMention", map[string]any{
+		"mention":   "@" + name,
+		"available": available,
+	})
 }
 
 func (s *Server) handleSlashCommand(cmd string) string {

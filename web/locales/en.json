@@ -1239,6 +1239,8 @@
       "dropped_other": "🗑️ {count} prompts queued for {name} dropped: {why}",
       "sessionEnded": "the session ended",
       "ambiguous": "🤔 {mention} matches {count} sessions: {names}. Use the session id instead.",
+      "unknownMention": "No session {mention}. Available: {available}",
+      "noActiveMentions": "no active sessions",
       "notTrusted": "🔒 Only the office page on this Mac can queue a prompt for {name} (not the phone, a page through a proxy, or a page without the office link)",
       "noHooks": "🔌 {name} has no office hooks, so nothing would deliver the prompt: run {command} and restart that session",
       "tooLong": "it is {length} characters, the limit is {limit}",
