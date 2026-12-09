@@ -266,7 +266,7 @@ func RunClaude(c *Client, stdin io.Reader, stdout io.Writer) {
 			// Echo ONLY the dialog's own permission_suggestions from stdin, never server JSON.
 			decObj = map[string]any{"behavior": "allow", "updatedPermissions": origSuggestions}
 		case "deny":
-			decObj = map[string]any{"behavior": "deny", "message": "Denied from Claude Office", "interrupt": false}
+			decObj = map[string]any{"behavior": "deny", "message": "Denied from Agent Office", "interrupt": false}
 		default:
 			return
 		}
