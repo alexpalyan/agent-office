@@ -64,9 +64,28 @@ With Claude Code selected, `install-hooks --tool claude --status-line-only` inst
 
 Hooks use the `agent-office` executable on `PATH` when available. Otherwise, the installer copies it to `~/.agent-office/bin/agent-office`; `--copy` forces this copy, and `--bin-path <path>` selects an explicit executable without copying. `uninstall-hooks` leaves the binary in place so other registrations or services can continue using it.
 
+## Remote office (clients)
+
+A client lets agents running under another OS user account on the same computer appear in the main office.
+
+1. With the office running, run `agent-office pair --name <name>` on the office account. The command prints a one-time code valid for five minutes and waits for the client to join. Use `--no-wait` to print the code and return immediately.
+2. On the client account, run `agent-office join <url> --code <code>` with the URL printed by `pair`. This saves the client credentials in `client.json` with mode `0600`. Run `agent-office install-hooks` on the client account to register hooks for its agents.
+
+On macOS, `join` registers and starts the companion as a per-user LaunchAgent. Use `--no-launch-agent` to skip registration and run `agent-office companion` yourself. Run the companion manually on Linux. For the companion executable, `--bin-path <path>` selects an existing executable without copying. Otherwise, `--copy` forces a copy of the current executable to `$AGENT_OFFICE_HOME/bin/agent-office`. By default, `join` reuses a stable PATH entry for the current executable when available and copies it otherwise.
+
+- On the office account, `agent-office clients` lists paired clients, and `agent-office revoke <name>` revokes a client's access.
+- On the client account, `agent-office leave` removes the local credentials and companion LaunchAgent. To revoke the server-side key, run `revoke` on the office account.
+- On the client account, `agent-office doctor` checks the signed connection to the office and shows the companion's status when the office responds.
+
+`join` currently accepts only loopback HTTP URLs (`127.0.0.1`, `localhost`, or `[::1]`). Follow [issue #7](https://github.com/alexpalyan/agent-office/issues/7) for pairing from another computer.
+
+**Network security.** The primary office listener binds to `127.0.0.1`. `AGENT_OFFICE_HOST` rejects non-loopback addresses and falls back to that binding. If you expose the office through your own tunnel or other forwarding, you are responsible for securing the network. Use your own VPN or a trusted local network. Agent Office does not encrypt client-to-office traffic.
+
 ## Privacy
 
 The office, hook server, and data stay on your machine. Agent Office does not send agent activity or telemetry to an external service. The page can show the office, agent roster, statuses, and chat without a token; sensitive prompt, response, and command text is redacted. Permission controls and prompt delivery require a trusted token. The translation-report link opens a GitHub issue form only if you choose it.
+
+See [Remote office (clients)](#remote-office-clients) for the network security requirements for client connections and forwarding.
 
 ## Development
 

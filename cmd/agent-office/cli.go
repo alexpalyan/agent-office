@@ -203,47 +203,13 @@ func execDoctorWithClaude(
 	}
 	_, _ = fmt.Fprintf(out, "Home:   %s\n", rt.HomeDir)
 
-	tok := auth.ReadSecretFile(filepath.Join(rt.HomeDir, auth.AuthTokenFile))
-	if tok != "" {
-		_, _ = fmt.Fprintln(out, "Token:  ok (0600)")
+	cfg, _, clientErr := auth.LoadClientConfig(rt.HomeDir)
+	if cfg != nil {
+		checkDoctorClient(out, cfg)
 	} else {
-		_, _ = fmt.Fprintln(out, "Token:  missing or insecure permissions")
-	}
-
-	if _, err := os.Stat(filepath.Join(rt.HomeDir, "chat.db")); err == nil {
-		_, _ = fmt.Fprintln(out, "DB:     chat.db present")
-	} else {
-		_, _ = fmt.Fprintln(out, "DB:     chat.db not created yet")
-	}
-
-	hc := healthFn(rt.HomeDir, rt.Port)
-	switch {
-	case !hc.Reachable:
-		_, _ = fmt.Fprintf(out, "Server: not running on 127.0.0.1:%d\n", rt.Port)
-	case !hc.Proven:
-		_, _ = fmt.Fprintf(out, "Server: port %d responded, but HMAC proof FAILED\n", rt.Port)
-	default:
-		_, _ = fmt.Fprintf(out, "Server: ok (%s, sessions=%d, agents=%d, hooksSeen=%d)\n", hc.Version, hc.Sessions, hc.Agents, hc.HooksSeen)
-	}
-
-	if cfg, exists, err := auth.LoadClientConfig(rt.HomeDir); exists {
-		if err != nil {
-			_, _ = fmt.Fprintf(out, "Client: invalid client.json (%v)\n", err)
-		} else {
-			_, _ = fmt.Fprintf(out, "Client: %s (%s)\n", cfg.Name, cfg.URL)
-			hcClient := hook.NewClient(rt.HomeDir, rt.Port)
-			if st, data, reqErr := hcClient.DoSigned(http.MethodGet, "/companion/status", nil, 2*time.Second); reqErr == nil && st == http.StatusOK {
-				var cs struct {
-					Online bool `json:"online"`
-				}
-				if json.Unmarshal(data, &cs) == nil && cs.Online {
-					_, _ = fmt.Fprintln(out, "Companion: online")
-				} else {
-					_, _ = fmt.Fprintln(out, "Companion: offline")
-				}
-			} else {
-				_, _ = fmt.Fprintln(out, "Companion: offline")
-			}
+		checkDoctorServer(out, rt, healthFn)
+		if clientErr != nil {
+			_, _ = fmt.Fprintf(out, "Client: invalid client.json (%v)\n", clientErr)
 		}
 	}
 
@@ -295,6 +261,61 @@ func execDoctorWithClaude(
 				}
 			}
 		}
+	}
+}
+
+func checkDoctorServer(out io.Writer, rt config.Runtime, healthFn func(string, int) healthCheckResult) {
+	tok := auth.ReadSecretFile(filepath.Join(rt.HomeDir, auth.AuthTokenFile))
+	if tok != "" {
+		_, _ = fmt.Fprintln(out, "Token:  ok (0600)")
+	} else {
+		_, _ = fmt.Fprintln(out, "Token:  missing or insecure permissions")
+	}
+
+	if _, err := os.Stat(filepath.Join(rt.HomeDir, "chat.db")); err == nil {
+		_, _ = fmt.Fprintln(out, "DB:     chat.db present")
+	} else {
+		_, _ = fmt.Fprintln(out, "DB:     chat.db not created yet")
+	}
+
+	hc := healthFn(rt.HomeDir, rt.Port)
+	switch {
+	case !hc.Reachable:
+		_, _ = fmt.Fprintf(out, "Server: not running on 127.0.0.1:%d\n", rt.Port)
+	case !hc.Proven:
+		_, _ = fmt.Fprintf(out, "Server: port %d responded, but HMAC proof FAILED\n", rt.Port)
+	default:
+		_, _ = fmt.Fprintf(out, "Server: ok (%s, sessions=%d, agents=%d, hooksSeen=%d)\n", hc.Version, hc.Sessions, hc.Agents, hc.HooksSeen)
+	}
+}
+
+func checkDoctorClient(out io.Writer, cfg *auth.ClientConfig) {
+	_, _ = fmt.Fprintf(out, "Client: %s (%s)\n", cfg.Name, cfg.URL)
+	_, _ = fmt.Fprintln(out, "Client key: present (private client.json, written as 0600 by join)")
+
+	client := hook.Client{BaseURL: cfg.URL, Token: cfg.Key}
+	status, data, err := client.DoSigned(http.MethodGet, "/companion/status", nil, 2*time.Second)
+	switch {
+	case err != nil:
+		_, _ = fmt.Fprintln(out, "Office connection: unavailable")
+		return
+	case status != http.StatusOK:
+		_, _ = fmt.Fprintf(out, "Office connection: signed check failed (HTTP %d)\n", status)
+		return
+	}
+
+	var companion struct {
+		Online *bool `json:"online"`
+	}
+	if json.Unmarshal(data, &companion) != nil || companion.Online == nil {
+		_, _ = fmt.Fprintln(out, "Office connection: unexpected companion status response")
+		return
+	}
+	_, _ = fmt.Fprintln(out, "Office connection: signed check ok")
+	if *companion.Online {
+		_, _ = fmt.Fprintln(out, "Companion: online")
+	} else {
+		_, _ = fmt.Fprintln(out, "Companion: offline")
 	}
 }
 
