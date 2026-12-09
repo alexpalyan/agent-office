@@ -1059,6 +1059,28 @@ func TestCompanionZenttyPaneMessageScopesSessionIDsToOrigin(t *testing.T) {
 	}
 }
 
+func TestCompanionAgyCancellationLogEntryEndsScopedSession(t *testing.T) {
+	const id = "0dbb9062-8eef-4391-88ea-8bbbd3432d82"
+	const origin = "work"
+	sid := origin + "/antigravity:" + id
+	office := state.NewOffice(120, nil, nil, nil)
+	for _, event := range []map[string]any{
+		{"type": "session_started", "sessionId": sid, "origin": origin, "client": "antigravity"},
+		{"type": "session_prompt", "sessionId": sid, "origin": origin, "text": "working"},
+	} {
+		if _, errMsg := office.IngestEvent(event); errMsg != "" {
+			t.Fatal(errMsg)
+		}
+	}
+	srv := &Server{office: office}
+	srv.handleCompanionMessage(origin, []byte(`{"type":"agy_log","entry":{"Kind":"cancelled","ConversationID":"`+id+`"}}`))
+
+	sessions := office.SessionsList(false)
+	if len(sessions) != 1 || sessions[0].ID != sid || sessions[0].State != "active" || sessions[0].Main.State != "idle" {
+		t.Fatalf("companion cancellation did not end the origin-scoped turn: %+v", sessions)
+	}
+}
+
 func hasControllableSession(sessions []state.Session, id string) bool {
 	for _, session := range sessions {
 		if session.ID == id {

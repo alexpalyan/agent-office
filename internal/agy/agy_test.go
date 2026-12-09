@@ -8,6 +8,33 @@ import (
 	"time"
 )
 
+func TestParseLogLineCancellation(t *testing.T) {
+	const id = "0dbb9062-8eef-4391-88ea-8bbbd3432d82"
+	lines := []string{
+		"I1209 22:58:13.248386 2037 conversation_manager.go:2685] Cancelling in-progress response for conversation " + id,
+		"I1209 22:58:13.248459 2037 server.go:2789] Cancelling conversation " + id + " (killBackgroundTasks=false)",
+		"I1209 22:58:13.248744 2037 rpcs_backend.go:916] CancelCascadeInvocation requested: cascade_id=\"" + id + "\" kill_background_tasks=false client=terminal",
+		"I1209 22:58:13.248798 2037 cascade_manager.go:2968] Cancel requested for cascade " + id + " (kill_background_tasks=false)",
+	}
+	for i, line := range lines[:len(lines)-1] {
+		if got := ParseLogLine(line); got != nil {
+			t.Errorf("line %d unexpectedly parsed as %+v", i, got)
+		}
+	}
+	got := ParseLogLine(lines[len(lines)-1])
+	if got == nil || got.Kind != "cancelled" || got.ConversationID != id {
+		t.Fatalf("cancel line parsed as %+v", got)
+	}
+	for _, line := range []string{
+		"I1209 22:58:13.248798 2037 cascade_manager.go:2968] Cancel requested for cascade not-a-uuid (kill_background_tasks=false)",
+		"I1209 22:58:13.248798 2037 cascade_manager.go:2968] unrelated cancellation for cascade " + id,
+	} {
+		if got := ParseLogLine(line); got != nil {
+			t.Errorf("non-cancel line unexpectedly parsed as %+v", got)
+		}
+	}
+}
+
 func TestParseLsofOutput(t *testing.T) {
 	byName := map[string]string{
 		"conv-1.lock": "conv-1",
