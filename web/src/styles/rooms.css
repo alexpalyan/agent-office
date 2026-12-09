@@ -136,6 +136,11 @@
   flex-shrink: 0;
 }
 
+/* Pixi positions this overlay in viewport coordinates via CanvasObserver. */
+.pixi-accessibility-overlay {
+  position: fixed !important;
+}
+
 .room-background {
   position: absolute;
   inset: 0;
