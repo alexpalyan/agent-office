@@ -136,6 +136,7 @@ type Session struct {
 	HookPID                  int            `json:"-"`
 	HookPIDStartMs           int64          `json:"-"`
 	transcriptModelCheckedAt int64          `json:"-"`
+	transcriptStats          *transcript.ClaudeStatsCache
 }
 
 // Agent represents a spawned subagent or MCP transient in the office.
@@ -168,6 +169,7 @@ type Agent struct {
 	LastActivityAt   int64  `json:"lastActivityAt"`
 	CompletedAt      int64  `json:"completedAt,omitempty"`
 	Unread           int    `json:"unread,omitempty"`
+	transcriptStats  *transcript.ClaudeStatsCache
 }
 
 // ActivityEntry is a timestamped status line for the agent inspector card.
@@ -748,6 +750,17 @@ func (o *Office) IngestEvent(body map[string]any) (map[string]any, string) {
 				if path := clampStr(body["agentTranscriptPath"], 400); strings.HasSuffix(path, ".jsonl") {
 					ag.TranscriptPath = path
 				}
+				for key, dest := range map[string]**int64{
+					"tokens": &ag.Tokens, "durationMs": &ag.DurationMs, "toolUses": &ag.ToolUses,
+				} {
+					if value, ok := toFloat(body[key]); ok && value >= 0 && value < 1<<63 && value == float64(int64(value)) {
+						n := int64(value)
+						*dest = &n
+					}
+				}
+				if model := clampStr(body["model"], 80); model != "" {
+					ag.Model = model
+				}
 				o.recordActivityLocked(ag.ID, "completed", result, nowMs)
 				if sess != nil && rawAgentID != "" {
 					subMapSnapshot := o.copySubagentMapLocked()
@@ -1229,14 +1242,41 @@ func (o *Office) InspectAgent(ref string, withText bool) (map[string]any, bool) 
 			"activity":   activity,
 			"toolCounts": toolCounts,
 		}
-		if o.settings.LogPrompts == "off" {
+		logPrompts := o.settings.LogPrompts
+		_, localSource := trSrc.(transcript.LocalSource)
+		cachedClaude := sOrigin == "" && (sClient == "" || sClient == "claude") && tp != ""
+		var entries []transcript.Entry
+		var found bool
+		if cachedClaude {
+			if s.transcriptStats == nil {
+				s.transcriptStats = &transcript.ClaudeStatsCache{}
+			}
+			cache := s.transcriptStats
+			var stats transcript.ClaudeStats
+			o.mu.Unlock()
+			stats, entries, found = cache.Read(tp, roots, false, withText && logPrompts != "off" && (localSource || trSrc == nil))
+			o.mu.Lock()
+			if o.settings.LogPrompts == "off" {
+				logPrompts = "off"
+			}
+			if stats.ContextTokens != nil {
+				resp["contextTokens"] = *stats.ContextTokens
+				if limit := o.Status.contextLimit(sID, stats.Model); limit > 0 {
+					resp["contextLimit"] = limit
+				}
+			}
+		}
+
+		if logPrompts == "off" {
 			resp["transcriptReason"] = "prompts off"
 		} else if !withText {
 			resp["transcriptReason"] = "needs the office token"
 		} else if tp == "" && sOrigin == "" {
 			resp["transcriptReason"] = "no transcript path yet"
-		} else if tp != "" && sOrigin == "" && !transcript.Exists(tp, roots) {
+		} else if sOrigin == "" && (cachedClaude && !found || !cachedClaude && !transcript.Exists(tp, roots)) {
 			resp["transcriptReason"] = "transcript file not found"
+		} else if entries != nil {
+			resp["transcript"] = entries
 		} else {
 			if sOrigin != "" {
 				// Client session: NEVER read local server disk; ask only this client's companion.
@@ -1269,7 +1309,7 @@ func (o *Office) InspectAgent(ref string, withText bool) (map[string]any, bool) 
 				}
 				var tr []transcript.Entry
 				if clientSrc, ok := trSrc.(transcript.ClientSource); ok {
-					tr = clientSrc.ReadTailFor(tp, roots, s.Client, transcript.DefaultMaxEntries)
+					tr = clientSrc.ReadTailFor(tp, roots, sClient, transcript.DefaultMaxEntries)
 				} else {
 					tr = trSrc.ReadTail(tp, roots, transcript.DefaultMaxEntries)
 				}
@@ -1317,35 +1357,78 @@ func (o *Office) InspectAgent(ref string, withText bool) (map[string]any, bool) 
 	if parentAgent := o.agents[parentID]; parentID != "" && parentAgent != nil && parentAgent.Server == "" {
 		parent = map[string]string{"id": parentAgent.ID, "name": parentAgent.Name}
 	}
-	resp := map[string]any{"agent": agCopy, "activity": activity, "toolCounts": toolCounts, "parent": parent}
-	if o.settings.LogPrompts == "off" {
-		resp["transcriptReason"] = "prompts off"
-	} else if !withText {
-		resp["transcriptReason"] = "needs the office token"
-	} else {
-		sess := o.sessions[ag.SessionID]
-		path := ag.TranscriptPath
-		if path == "" && sess != nil && sess.Origin == "" && (sess.Client == "" || sess.Client == "claude") {
-			path = inferredAgentTranscriptPath(sess.TranscriptPath, sess.ID, ag.SubagentID)
-		}
-		if sess != nil && sess.Origin != "" {
-			resp["transcriptReason"] = "transcript file not found"
-		} else if sess == nil || sess.Client != "" && sess.Client != "claude" || path == "" {
-			resp["transcriptReason"] = "no transcript path yet"
-		} else if !transcript.Exists(path, o.transcriptRoots) {
-			resp["transcriptReason"] = "transcript file not found"
-		} else {
-			tr := transcript.ReadTailFor(path, o.transcriptRoots, "claude", transcript.DefaultMaxEntries)
-			if tr == nil {
-				tr = []transcript.Entry{}
-			}
-			resp["transcript"] = tr
-		}
+	logPrompts := o.settings.LogPrompts
+	sess := o.sessions[ag.SessionID]
+	remote := ag.Origin != "" || sess != nil && sess.Origin != ""
+	localClaude := !remote && sess != nil && (sess.Client == "" || sess.Client == "claude")
+	path := ag.TranscriptPath
+	if path == "" && localClaude {
+		path = inferredAgentTranscriptPath(sess.TranscriptPath, sess.ID, ag.SubagentID)
 	}
-	if reason, ok := resp["transcriptReason"]; ok {
-		resp["transcriptReason"] = reason
+	var entries []transcript.Entry
+	var found bool
+	var derived []string
+	if localClaude && path != "" {
+		if ag.transcriptStats == nil {
+			ag.transcriptStats = &transcript.ClaudeStatsCache{}
+		}
+		cache, roots := ag.transcriptStats, o.transcriptRoots
+		var stats transcript.ClaudeStats
+		o.mu.Unlock()
+		stats, entries, found = cache.Read(path, roots, true, withText && logPrompts != "off")
+		o.mu.Lock()
+		if o.settings.LogPrompts == "off" {
+			logPrompts = "off"
+		}
+		derived = fillWorkerStats(&agCopy, stats)
+	}
+	resp := map[string]any{"agent": agCopy, "activity": activity, "toolCounts": toolCounts, "parent": parent}
+	if len(derived) > 0 {
+		resp["derived"] = derived
+	}
+	switch {
+	case logPrompts == "off":
+		resp["transcriptReason"] = "prompts off"
+	case !withText:
+		resp["transcriptReason"] = "needs the office token"
+	case remote:
+		resp["transcriptReason"] = "transcript file not found"
+	case !localClaude || path == "":
+		resp["transcriptReason"] = "no transcript path yet"
+	case !found:
+		resp["transcriptReason"] = "transcript file not found"
+	default:
+		resp["transcript"] = entries
 	}
 	return resp, true
+}
+
+func fillWorkerStats(agent *Agent, stats transcript.ClaudeStats) []string {
+	var derived []string
+	if agent.Tokens == nil && stats.Tokens != nil {
+		agent.Tokens = stats.Tokens
+		derived = append(derived, "tokens")
+	}
+	if agent.DurationMs == nil && stats.FirstAt != nil {
+		end := stats.LastAt
+		if agent.CompletedAt != 0 && agent.CompletedAt >= *stats.FirstAt {
+			end = &agent.CompletedAt
+		}
+		if end != nil && *end >= *stats.FirstAt {
+			duration := *end - *stats.FirstAt
+			agent.DurationMs = &duration
+			derived = append(derived, "durationMs")
+		}
+	}
+	if agent.ToolUses == nil && stats.ToolUses != nil {
+		agent.ToolUses = stats.ToolUses
+		derived = append(derived, "toolUses")
+	}
+	if agent.Model == "" && stats.Model != "" {
+		agent.Model = stats.Model
+		derived = append(derived, "model")
+	}
+	return derived
 }
 
 func inferredAgentTranscriptPath(sessionTranscriptPath, sessionID, subagentID string) string {

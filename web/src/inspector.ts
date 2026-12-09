@@ -62,6 +62,7 @@ export interface InspectStats {
   model?: string
   /** A session's Claude: the last message's usage, i.e. how full its context window is */
   contextTokens?: number
+  contextLimit?: number
   /** Fields the office worked out itself (transcript usage, its own clock, the calls the hook saw) rather than Claude Code reporting them */
   derived?: Array<'tokens' | 'durationMs' | 'toolUses' | 'model'>
   parent: { id: string; name: string } | null
@@ -199,12 +200,22 @@ export function finishedStats(stats: InspectStats): string[] {
 }
 
 // Why a function, not a table: a table built at import would never change language
+export function contextLabel(stats: InspectStats): string | null {
+  if (typeof stats.contextTokens !== 'number') return null
+  const tokens = formatTokensShort(stats.contextTokens)
+  if (typeof stats.contextLimit === 'number' && stats.contextLimit > 0) {
+    const percent = Math.round(100 * stats.contextTokens / stats.contextLimit)
+    return t('ui.agentCard.contextWithPercent', { tokens, percent })
+  }
+  return t('ui.agentCard.context', { tokens })
+}
+
 function derivedLabel(key: string): string {
   switch (key) {
-    case 'tokens':     return t('ui.inspector.derived.tokens')
+    case 'tokens':     return t('ui.inspector.derived.transcriptTokens')
     case 'model':      return t('ui.inspector.derived.model')
-    case 'durationMs': return t('ui.inspector.derived.durationMs')
-    case 'toolUses':   return t('ui.inspector.derived.toolUses')
+    case 'durationMs': return t('ui.inspector.derived.transcriptDuration')
+    case 'toolUses':   return t('ui.inspector.derived.transcriptToolUses')
     default:           return key
   }
 }
@@ -214,8 +225,7 @@ export function derivedNote(stats: Pick<InspectStats, 'derived'>): string | null
   const derived = stats.derived ?? []
   if (!derived.length) return null
   // tokens and model come from the same place: one phrase for both
-  const keys = derived.includes('tokens') ? derived.filter(k => k !== 'model') : derived
-  return t('ui.inspector.derived.note', { list: keys.map(derivedLabel).join(', ') })
+  return t('ui.inspector.derived.note', { list: derived.map(derivedLabel).join(', ') })
 }
 
 /** The marker in front of a history row */
@@ -297,6 +307,7 @@ export function inspectionFromServer(
   const body = response as Partial<Inspection> & {
     main?: SessionMain; activity?: GoActivityEntry[]; transcript?: unknown
     agent?: GoWorkerAgent; parent?: { id: string; name: string } | null
+    derived?: InspectStats['derived']; contextTokens?: number; contextLimit?: number
   }
   if (body.kind === 'worker' && !body.agent) return body as Inspection
   if (body.agent) {
@@ -314,6 +325,7 @@ export function inspectionFromServer(
       ...(raw.durationMs !== undefined ? { durationMs: raw.durationMs } : {}),
       ...(raw.toolUses !== undefined ? { toolUses: raw.toolUses } : {}),
       ...(raw.model ? { model: raw.model } : {}),
+      ...(body.derived?.length ? { derived: body.derived } : {}),
       parent: body.parent ?? null,
       unread,
     }
@@ -371,7 +383,12 @@ export function inspectionFromServer(
     main,
     history,
     toolCounts: body.toolCounts ?? {},
-    stats: fallback?.stats ?? { parent: null, unread: 0 },
+    stats: {
+      ...(fallback?.stats ?? { parent: null, unread: 0 }),
+      ...body.stats,
+      ...(body.contextTokens !== undefined ? { contextTokens: body.contextTokens } : {}),
+      ...(body.contextLimit !== undefined ? { contextLimit: body.contextLimit } : {}),
+    },
     transcriptAvailable: transcript !== undefined,
     transcript,
     transcriptReason: transcript === undefined ? transcriptReason : undefined,

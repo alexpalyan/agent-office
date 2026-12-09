@@ -779,3 +779,31 @@ func TestCodexStopPromptDeliverySecurityAndFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeAgentCompletionReportsWorkerStats(t *testing.T) {
+	events := make(chan map[string]any, 1)
+	client, _, srv := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var event map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+			t.Error(err)
+		}
+		events <- event
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	RunClaude(client, strings.NewReader(`{"session_id":"fixture","hook_event_name":"PostToolUse","tool_name":"Agent","tool_use_id":"test","tool_response":{"status":"completed","totalTokens":0,"totalDurationMs":1700,"totalToolUseCount":2,"resolvedModel":"claude-fixture"}}`), io.Discard)
+	select {
+	case event := <-events:
+		for key, want := range map[string]any{
+			"type": "agent_completed", "agentId": "agent-test", "tokens": 0.0,
+			"durationMs": 1700.0, "toolUses": 2.0, "model": "claude-fixture",
+		} {
+			if event[key] != want {
+				t.Errorf("event[%q] = %v, want %v", key, event[key], want)
+			}
+		}
+	default:
+		t.Fatal("hook did not send completion event")
+	}
+}

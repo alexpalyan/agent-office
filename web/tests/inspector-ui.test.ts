@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import { officeHttpBase } from '../src/serverUrl'
 import {
-  inspectUrl, mainStateLabel, workerStateLabel, toolCountRows, recentHistory, atItFor, finishedStats,
+  inspectUrl, mainStateLabel, workerStateLabel, toolCountRows, recentHistory, atItFor, finishedStats, contextLabel,
   derivedNote, transcriptEmptyText, transcriptLine, fallbackInspection, inspectionFromServer, promptAndReply, historyMark, cardSide, HISTORY_SHOWN,
   type HistoryEntry, type Inspection,
 } from '../src/inspector'
@@ -91,7 +91,7 @@ describe('how long, and the totals', () => {
     expect(finishedStats(stats)).toEqual(['21k tok', '1m01s', '3 tool uses', 'haiku-5-5'])
     expect(finishedStats({ parent: null, unread: 0 })).toEqual([])
     expect(derivedNote({ derived: ['tokens', 'durationMs', 'toolUses', 'model'] }))
-      .toBe('worked out by the office: tokens and model from its transcript, duration from spawn to finish, tool uses the hook saw')
+      .toBe('worked out by the office: tokens from its transcript, duration from transcript timestamps, tool uses from its transcript, model from its transcript')
     expect(derivedNote({ derived: ['model'] })).toBe('worked out by the office: model from its transcript')
     expect(derivedNote({})).toBeNull()
   })
@@ -318,5 +318,28 @@ describe('inspectionFromServer — Go worker response', () => {
     }, undefined, [], 'summary')
     expect(empty.history).toEqual([])
     expect(toolCountRows(empty.toolCounts)).toEqual([])
+  })
+})
+
+describe('agent card transcript statistics', () => {
+  it('shows the main context count and adds a percentage only with a known limit', () => {
+    const main = { id: 'main:s1', main: { state: 'idle' } }
+    const inspect = (extra: object) => inspectionFromServer({ ...main, ...extra }, undefined, [], 'summary').stats
+    expect(contextLabel(inspect({ contextTokens: 25_000, contextLimit: 200_000 }))).toBe('context 25k tok (13%)')
+    expect(contextLabel(inspect({ contextTokens: 25_000 }))).toBe('context 25k tok')
+    expect(contextLabel(inspect({ contextLimit: 200_000 }))).toBeNull()
+  })
+
+  it('shows worker numbers and identifies only the fields filled from its transcript', () => {
+    const worker = { id: 'worker-1', model: 'claude-sonnet-test', state: 'working' }
+    const fromGo = inspectionFromServer({
+      agent: { ...worker, tokens: 4_200, durationMs: 2_000, toolUses: 0 },
+      derived: ['tokens', 'durationMs', 'toolUses'],
+    }, undefined, [], 'summary')
+    expect(finishedStats(fromGo.stats)).toEqual(['4.2k tok', '2s', '0 tool uses', 'sonnet-test'])
+    expect(derivedNote(fromGo.stats)).toBe('worked out by the office: tokens from its transcript, duration from transcript timestamps, tool uses from its transcript')
+    const empty = inspectionFromServer({ agent: { id: worker.id } }, undefined, [], 'summary')
+    expect(finishedStats(empty.stats)).toEqual([])
+    expect(derivedNote(empty.stats)).toBeNull()
   })
 })

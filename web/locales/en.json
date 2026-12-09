@@ -551,6 +551,9 @@
       },
       "derived": {
         "note": "worked out by the office: {list}",
+        "transcriptTokens": "tokens from its transcript",
+        "transcriptDuration": "duration from transcript timestamps",
+        "transcriptToolUses": "tool uses from its transcript",
         "tokens": "tokens and model from its transcript",
         "model": "model from its transcript",
         "durationMs": "duration from spawn to finish",
@@ -598,6 +601,7 @@
       "waitingOn": "waiting on {count}",
       "contextTitle": "the last message's usage: how full the context window is",
       "context": "context {tokens} tok",
+      "contextWithPercent": "context {tokens} tok ({percent}%)",
       "where": "Where",
       "noProject": "no project",
       "session": "session {id}",

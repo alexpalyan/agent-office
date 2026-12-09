@@ -777,3 +777,64 @@ func TestHandleAgyLogEntrySurfacingAndResolved(t *testing.T) {
 		t.Fatalf("expected working state after resolved, got %+v", sess.Main)
 	}
 }
+
+func TestInspectTranscriptStatsAndHookPrecedence(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "fixture.jsonl")
+	const rows = `{"type":"user","timestamp":1000}
+{"type":"assistant","timestamp":1500,"message":{"id":"one","model":"claude-fixture","usage":{"input_tokens":7,"output_tokens":2,"cache_creation_input_tokens":3},"content":[{"type":"text","text":"Fixture reply"},{"type":"tool_use","id":"t1","name":"Read"}]}}
+{"type":"assistant","timestamp":3500,"message":{"id":"two","model":"claude-fixture","usage":{"input_tokens":20,"output_tokens":5,"cache_read_input_tokens":6}}}
+`
+	if err := os.WriteFile(path, []byte(rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	office := NewOffice(120, nil, nil, nil)
+	office.ConfigureStorage(root, []string{root}, nil, nil)
+	office.Status.Ingest(map[string]any{
+		"type": "session_status", "sessionId": "fixture", "modelId": "claude-fixture",
+		"context": map[string]any{"size": 200000.0},
+	})
+	ingest := func(event map[string]any) {
+		t.Helper()
+		event["sessionId"] = "fixture"
+		if _, err := office.IngestEvent(event); err != "" {
+			t.Fatal(err)
+		}
+	}
+	ingest(map[string]any{"type": "session_started", "client": "claude", "transcriptPath": path})
+	ingest(map[string]any{"type": "agent_spawned", "agent": map[string]any{"id": "fixture-worker", "name": "Fixture", "role": "coder"}})
+	ingest(map[string]any{"type": "agent_completed", "agentId": "fixture-worker", "agentTranscriptPath": path})
+	office.agents["fixture-worker"].CompletedAt = 4000
+
+	for _, withText := range []bool{true, false} {
+		main, _ := office.InspectAgent("main:fixture", withText)
+		if main["contextTokens"] != int64(26) || main["contextLimit"] != 200000.0 {
+			t.Fatalf("main stats = %v, %v", main["contextTokens"], main["contextLimit"])
+		}
+		worker, _ := office.InspectAgent("fixture-worker", withText)
+		agent := worker["agent"].(Agent)
+		if agent.Tokens == nil || *agent.Tokens != 43 || agent.DurationMs == nil || *agent.DurationMs != 3000 ||
+			agent.ToolUses == nil || *agent.ToolUses != 1 || agent.Model != "claude-fixture" {
+			t.Fatalf("derived worker stats = %+v", agent)
+		}
+		if derived := worker["derived"].([]string); len(derived) != 4 {
+			t.Fatalf("derived = %v", derived)
+		}
+		for _, data := range []map[string]any{main, worker} {
+			if _, hasTranscript := data["transcript"]; hasTranscript != withText {
+				t.Fatalf("transcript present = %v, want %v", hasTranscript, withText)
+			}
+		}
+	}
+
+	ingest(map[string]any{
+		"type": "agent_completed", "agentId": "fixture-worker", "tokens": 0.0,
+		"durationMs": 1500.0, "toolUses": 2.0, "model": "claude-reported",
+	})
+	worker, _ := office.InspectAgent("fixture-worker", false)
+	agent := worker["agent"].(Agent)
+	if *agent.Tokens != 0 || *agent.DurationMs != 1500 || *agent.ToolUses != 2 ||
+		agent.Model != "claude-reported" || worker["derived"] != nil {
+		t.Fatalf("reported worker stats = %+v, derived = %v", agent, worker["derived"])
+	}
+}

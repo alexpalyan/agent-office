@@ -197,6 +197,10 @@ func ReadTailFor(path string, allowedRoots []string, client string, maxEntries i
 	default:
 		entries = scanClaude(string(raw))
 	}
+	return visibleEntries(entries, maxEntries)
+}
+
+func visibleEntries(entries []Entry, maxEntries int) []Entry {
 	// Keep assistant-authored content only. Some CLIs attach text to a tool
 	// call message; retain that text as a normal spoken line.
 	content := entries[:0]
@@ -264,16 +268,15 @@ func readAllowedTail(path string, roots []string, maxBytes int) ([]byte, bool) {
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, false
 	}
-	offset := int64(0)
-	if st.Size() > int64(maxBytes) {
-		offset = st.Size() - int64(maxBytes)
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, false
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1024))
+	raw, err := readTail(f, st.Size(), maxBytes)
+	return raw, err == nil
+}
+
+func readTail(f *os.File, size int64, maxBytes int) ([]byte, error) {
+	offset := max(0, size-int64(maxBytes))
+	raw, err := io.ReadAll(io.NewSectionReader(f, offset, size-offset))
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	if offset > 0 {
 		if i := strings.IndexByte(string(raw), '\n'); i >= 0 {
@@ -282,7 +285,7 @@ func readAllowedTail(path string, roots []string, maxBytes int) ([]byte, bool) {
 			raw = nil
 		}
 	}
-	return raw, true
+	return raw, nil
 }
 
 func scanClaude(raw string) []Entry {

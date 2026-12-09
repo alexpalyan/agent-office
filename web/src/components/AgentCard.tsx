@@ -12,11 +12,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { Agent, SessionInfo } from '../types'
 import { AGENT_CONFIGS } from '../types'
-import { shortModel, formatTokensShort } from '../mainState'
+import { shortModel } from '../mainState'
 import {
   type Inspection, type InspectSource,
   inspectUrl, INSPECT_POLL_MS, HISTORY_SHOWN,
-  mainStateLabel, workerStateLabel, toolCountRows, recentHistory, clockTime, atItFor, finishedStats, inspectionFromServer,
+  mainStateLabel, workerStateLabel, toolCountRows, recentHistory, clockTime, atItFor, finishedStats, inspectionFromServer, contextLabel,
   historyMark, transcriptEmptyText, transcriptLine, fallbackInspection, promptAndReply, shortSession, derivedNote, cardSide,
 } from '../inspector'
 import { getUiToken, interruptSession, answerScreenMenu, steerCodexSession } from '../permissions'
@@ -135,6 +135,7 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   const counts = toolCountRows(insp.toolCounts)
   const calls = counts.reduce((sum, r) => sum + r.n, 0)
   const history = recentHistory(insp.history, HISTORY_SHOWN)
+  const context = isMain ? contextLabel(insp.stats) : null
   const finished = finishedStats(insp.stats)
   const derived = derivedNote(insp.stats)
   const done = isMain ? false : insp.state === 'completed' || typeof insp.stats.completedAt === 'number'
@@ -277,7 +278,7 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
                 {insp.main?.needsYou && !asked?.length && <span className="ac-kv-item needs-you">✋ {insp.main.needsYou.toolName ?? insp.main.needsYou.kind}{insp.main.needsYou.summary ? ` · ${insp.main.needsYou.summary}` : ''}</span>}
                 <span className="ac-kv-item">{tr('ui.agentCard.crons', { count: insp.crons ?? insp.main?.crons ?? 0 })}</span>
                 <span className="ac-kv-item">{tr('ui.agentCard.waitingOn', { count: insp.main?.waitingOn ?? 0 })}</span>
-                {typeof insp.stats.contextTokens === 'number' && <span className="ac-kv-item" title={tr('ui.agentCard.contextTitle')}>{tr('ui.agentCard.context', { tokens: formatTokensShort(insp.stats.contextTokens) })}</span>}
+                {context && <span className="ac-kv-item" title={tr('ui.agentCard.contextTitle')}>{context}</span>}
                 {insp.session && <span className="ac-kv-item">{tr('ui.sessions.workers', { count: insp.session.agentCount ?? 0 })}</span>}
               </div>
             </div>
