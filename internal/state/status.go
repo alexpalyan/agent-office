@@ -117,6 +117,23 @@ func NewStatusStore(onSessionCost func(sessionID string, cost float64)) *StatusS
 	}
 }
 
+// contextLimit uses the window size reported by the CLI for this session.
+func (s *StatusStore) contextLimit(sessionID, model string) float64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.entries[sessionID]
+	if entry == nil || entry.record.Context == nil {
+		return 0
+	}
+	if id := entry.record.ModelID; id != "" && model != "" && id != model {
+		return 0
+	}
+	return entry.record.Context.Size
+}
+
 // ValidateStatus checks a POST /status payload, returning an error string or "".
 func ValidateStatus(body map[string]any) string {
 	if body == nil {

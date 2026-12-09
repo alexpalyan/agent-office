@@ -453,6 +453,13 @@ func RunClaude(c *Client, stdin io.Reader, stdout io.Writer) {
 				agID = "agent-" + tuid
 			}
 			resp, _ := d["tool_response"].(map[string]any)
+			if encoded, ok := d["tool_response"].(string); ok {
+				decoder := json.NewDecoder(strings.NewReader(encoded))
+				decoder.UseNumber()
+				if decoder.Decode(&resp) != nil {
+					resp = nil
+				}
+			}
 			if resp != nil && (resp["status"] == "async_launched" || (inp["run_in_background"] == true && resp["status"] != "completed")) {
 				subID := tools.Short(resp["agentId"], 120)
 				if subID == "" {
@@ -464,7 +471,20 @@ func RunClaude(c *Client, stdin io.Reader, stdout io.Writer) {
 				return
 			}
 			if agID != "" {
-				_, _, _ = postEvent(map[string]any{"type": "agent_completed", "agentId": agID, "result": "done"}, DefaultTimeout)
+				event := map[string]any{"type": "agent_completed", "agentId": agID, "result": "done"}
+				for field, key := range map[string]string{
+					"totalTokens": "tokens", "totalDurationMs": "durationMs", "totalToolUseCount": "toolUses",
+				} {
+					if num, ok := resp[field].(json.Number); ok {
+						if value, err := num.Float64(); err == nil && value >= 0 && value < 1<<63 && value == float64(int64(value)) {
+							event[key] = int64(value)
+						}
+					}
+				}
+				if model := tools.Short(resp["resolvedModel"], 80); model != "" {
+					event["model"] = model
+				}
+				_, _, _ = postEvent(event, DefaultTimeout)
 			}
 			return
 		}
