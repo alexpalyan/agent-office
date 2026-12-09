@@ -98,6 +98,7 @@ export class OfficeScene {
   private elapsedSec = 0
   private viewW = 756
   private viewH = 564
+  private accessibilityOverlayObserver: MutationObserver | null = null
 
   private furniture: FurnitureLayer
   private characters: CharacterLayer
@@ -201,6 +202,19 @@ export class OfficeScene {
     this.app.canvas.style.height = '100%'
     container.appendChild(this.app.canvas)
 
+    // Pixi's CanvasObserver translates its accessibility overlay by the canvas
+    // position in viewport coordinates. Move the overlay out of this positioned
+    // and zoomed stage so those viewport coordinates are applied only once.
+    this.accessibilityOverlayObserver = new MutationObserver(() => {
+      for (const child of Array.from(container.children)) {
+        if (child !== this.app.canvas && child instanceof HTMLDivElement) {
+          child.classList.add('pixi-accessibility-overlay')
+          document.body.appendChild(child)
+        }
+      }
+    })
+    this.accessibilityOverlayObserver.observe(container, { childList: true })
+
     this.app.stage.addChild(this.root)
     this.app.renderer.resize(this.viewW, this.viewH)
     this.applyScale()
@@ -245,6 +259,8 @@ export class OfficeScene {
 
   destroy(): void {
     this.destroyedFlag = true
+    this.accessibilityOverlayObserver?.disconnect()
+    this.accessibilityOverlayObserver = null
     if (this.initialized) {
       this.app.destroy(true, { children: true })
     }

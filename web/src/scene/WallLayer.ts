@@ -188,7 +188,6 @@ export class WallLayer extends Container {
   private adventText: Text
   private adventState: AdventState | null = null
   private adventStartSec = -1
-  private lastAdventKey = ''
   private decorationUrl: string | null = null
   private decorationGlowUrl: string | null = null
   private decorationShadowUrl: string | null = null
@@ -220,6 +219,7 @@ export class WallLayer extends Container {
 
   // Incident wall props
   private daysContainer: Container
+  private daysDigitsContainer: Container
   private daysSprite: Sprite
   private daysDigitsBg: Graphics
   private daysDigitsText: Text
@@ -371,7 +371,11 @@ export class WallLayer extends Container {
         maskPixels: null,
       }
 
-      container.hitArea = {
+      const cropHitArea = {
+        x: 0,
+        y: 0,
+        width: def.w,
+        height: def.h,
         contains: (lx: number, ly: number) => {
           if (lx < 0 || ly < 0 || lx >= def.w || ly >= def.h) return false
           if (!entry.maskPixels) return true
@@ -381,6 +385,7 @@ export class WallLayer extends Container {
           return entry.maskPixels[idx] > 128
         },
       }
+      container.hitArea = cropHitArea
       container.eventMode = 'static'
       container.cursor = 'pointer'
       container.accessible = true
@@ -452,8 +457,9 @@ export class WallLayer extends Container {
     this.daysContainer.position.set(pctToWorldX(DAYS_SIGN.x), pctToWorldY(DAYS_SIGN.y))
     this.daysSprite = new Sprite()
     this.daysSprite.anchor.set(0.5, 0.5)
+    this.daysDigitsContainer = new Container()
+    this.daysDigitsContainer.setFromMatrix(new Matrix(1, Math.tan((-24 * Math.PI) / 180), 0, 1, 0, 0))
     this.daysDigitsBg = new Graphics()
-    this.daysDigitsBg.setFromMatrix(new Matrix(1, Math.tan((-24 * Math.PI) / 180), 0, 1, 0, 0))
     this.daysDigitsText = new Text({
       text: '0',
       style: {
@@ -463,8 +469,8 @@ export class WallLayer extends Container {
       },
     })
     this.daysDigitsText.anchor.set(0.5, 0.5)
-    this.daysDigitsBg.addChild(this.daysDigitsText)
-    this.daysContainer.addChild(this.daysSprite, this.daysDigitsBg)
+    this.daysDigitsContainer.addChild(this.daysDigitsBg, this.daysDigitsText)
+    this.daysContainer.addChild(this.daysSprite, this.daysDigitsContainer)
     this.daysContainer.visible = false
     this.addChild(this.daysContainer)
 
@@ -555,13 +561,6 @@ export class WallLayer extends Container {
     this.adventContainer.tint = calendarBrightness * 0x010101
     if (adventState) {
       if (this.adventStartSec < 0) this.adventStartSec = elapsedSec
-      const adventKey = `${JSON.stringify(adventState)}:${adventLabel(adventState)}`
-      if (adventKey !== this.lastAdventKey) {
-        this.lastAdventKey = adventKey
-        this.adventContainer.accessible = true
-        this.adventContainer.accessibleType = 'img'
-        this.adventContainer.accessibleTitle = adventLabel(adventState)
-      }
     } else {
       this.adventStartSec = -1
     }
@@ -691,7 +690,7 @@ export class WallLayer extends Container {
           const dh = h * 0.32
           this.daysDigitsBg.clear()
           this.daysDigitsBg.rect(-dw / 2, -dh / 2, dw, dh).fill(0x0d0d12)
-          this.daysDigitsBg.position.set(targetW * 0.5 - targetW * 0.04 - dw / 2, -h * 0.5 + h * 0.15 + dh / 2)
+          this.daysDigitsContainer.position.set(targetW * 0.5 - targetW * 0.04 - dw / 2, -h * 0.5 + h * 0.15 + dh / 2)
           this.daysContainer.visible = true
         })
       } else if (this.daysSprite.texture !== Texture.EMPTY) {
