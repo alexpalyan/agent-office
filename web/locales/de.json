@@ -80,7 +80,20 @@
       "needsStatusLine": "braucht die Statuszeile",
       "perMin": "{amount}/min",
       "tokPerMin": "tok/min",
-      "rateShort": "5h {percent}%",
+      "usageTitle": "Plan usage",
+      "usage5h": "5-hour",
+      "usageWeek": "Weekly",
+      "usageTip5h": "5 Std.",
+      "usageTipWeek": "Woche",
+      "showSessions": "Show sessions ({count})",
+      "hideSessions": "Hide sessions ({count})",
+      "usageLeft": "{percent}% left",
+      "usageUsed": "{percent}% used",
+      "usageResets": "Rücksetzung in {countdown} ({time})",
+      "usageClaude": "Claude",
+      "usageCodex": "Codex",
+      "usageAntigravity": "Antigravity",
+      "usageThirdParty": "GPT/CC",
       "sessions_one": "{count} Session",
       "sessions_other": "{count} Sessions",
       "estimateMarker": "ca.",
@@ -101,12 +114,7 @@
         "effort": " · Effort {effort}",
         "over200k": " · über 200k",
         "claudeCode": " · Claude Code {version}",
-        "costLine": "{amount} · {duration} · Session {id}",
-        "rateHead": "RATE LIMITS (claude.ai-Abo)",
-        "rate5h": "5-Stunden-Fenster zu {percent}% genutzt",
-        "rate7d": "7-Tage-Fenster zu {percent}% genutzt",
-        "resets": " · Reset {time}",
-        "spendLimit": "Ausgabelimit zu {percent}% genutzt"
+        "costLine": "{amount} · {duration} · Session {id}"
       },
       "clutter": "🗂️ Claudes Schreibtisch wird voll — {session} ist bei {percent}% Kontext",
       "clutterEstimated": "🗂️ Claudes Schreibtisch wird voll — {session} ist bei {percent}% Kontext (geschätzt)",
@@ -129,7 +137,11 @@
         "none_one": "für diese Session ist keine Statuszeile registriert (Plugin-Installation oder claude -p); SPEICHER wird aus dem Transkript geschätzt",
         "none_other": "für diese {count} Sessions ist keine Statuszeile registriert (Plugin-Installation oder claude -p); SPEICHER wird aus dem Transkript geschätzt",
         "register": "registriere sie mit: {command}"
-      }
+      },
+      "usageResetUnderMinute": "< 1 Min.",
+      "usageResetMinutes": "{minutes} Min.",
+      "usageResetHours": "{hours} Std. {minutes} Min.",
+      "usageResetDays": "{days} Tg. {hours} Std."
     },
     "rooms": {
       "mainOffice": "Hauptbüro",

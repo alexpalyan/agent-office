@@ -80,7 +80,20 @@
       "needsStatusLine": "ステータスラインが必要",
       "perMin": "{amount}/分",
       "tokPerMin": "tok/分",
-      "rateShort": "5h {percent}%",
+      "usageTitle": "Plan usage",
+      "usage5h": "5-hour",
+      "usageWeek": "Weekly",
+      "usageTip5h": "5時間",
+      "usageTipWeek": "週",
+      "showSessions": "Show sessions ({count})",
+      "hideSessions": "Hide sessions ({count})",
+      "usageLeft": "{percent}% left",
+      "usageUsed": "{percent}% used",
+      "usageResets": "リセットまで{countdown}（{time}）",
+      "usageClaude": "Claude",
+      "usageCodex": "Codex",
+      "usageAntigravity": "Antigravity",
+      "usageThirdParty": "GPT/CC",
       "sessions_other": "{count} セッション",
       "estimateMarker": "推定",
       "tip": {
@@ -98,12 +111,7 @@
         "effort": " · effort {effort}",
         "over200k": " · 200k 超",
         "claudeCode": " · Claude Code {version}",
-        "costLine": "{amount} · {duration} · セッション {id}",
-        "rateHead": "レート制限（claude.ai サブスクリプション）",
-        "rate5h": "5時間枠 {percent}% 使用",
-        "rate7d": "7日間枠 {percent}% 使用",
-        "resets": " · {time} にリセット",
-        "spendLimit": "利用上限 {percent}% 使用"
+        "costLine": "{amount} · {duration} · セッション {id}"
       },
       "clutter": "🗂️ Claude のデスクが散らかってきた — {session} のコンテキストが {percent}%",
       "clutterEstimated": "🗂️ Claude のデスクが散らかってきた — {session} のコンテキストが {percent}%（推定）",
@@ -125,7 +133,11 @@
         "electricityHead": "電気代にはステータスラインが必要 — Claude Code は毎分のトークン数を statusLine コマンドにしか報告しません",
         "none_other": "この {count} セッションにはステータスラインが登録されていません（プラグインでのインストールか claude -p）。メモリはトランスクリプトから推定しています",
         "register": "登録方法：{command}"
-      }
+      },
+      "usageResetUnderMinute": "< 1分",
+      "usageResetMinutes": "{minutes}分",
+      "usageResetHours": "{hours}時間 {minutes}分",
+      "usageResetDays": "{days}日 {hours}時間"
     },
     "rooms": {
       "mainOffice": "メインオフィス",

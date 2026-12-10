@@ -1,8 +1,11 @@
 package install
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 var codexEvents = []string{
@@ -14,6 +17,132 @@ var codexEvents = []string{
 var geminiEvents = []string{
 	"SessionStart", "SessionEnd", "BeforeAgent", "AfterAgent",
 	"BeforeModel", "BeforeTool", "AfterTool", "Notification", "PreCompress",
+}
+
+// InstallAgyStatusLine installs the silent Antigravity quota reporter while preserving a prior command.
+func InstallAgyStatusLine(paths Paths, binPath string, dryRun bool) (Result, error) {
+	res := Result{Tool: "antigravity", File: paths.AgySettings}
+	orig, existed, err := readFileOptional(paths.AgySettings)
+	if err != nil {
+		return res, err
+	}
+	cfg, err := ParseOrderedObject(orig, paths.AgySettings)
+	if err != nil {
+		return res, err
+	}
+	raw, _ := cfg.Get("statusLine")
+	cur, _ := raw.(*OrderedObject)
+	current := ""
+	if cur != nil {
+		v, _ := cur.Get("command")
+		current, _ = v.(string)
+	}
+	quoted, err := QuoteBinPath(binPath)
+	if err != nil {
+		return res, err
+	}
+	const suffix = " status-line --agent antigravity"
+	ours := strings.HasSuffix(current, suffix)
+	prevPath := filepath.Join(paths.OfficeHome, "statusline-prev-antigravity")
+	if current != "" && !ours {
+		res.Changes = append(res.Changes, "wrap statusLine (previous saved)")
+	} else if !ours {
+		res.Changes = append(res.Changes, "set statusLine")
+	}
+	if cur == nil {
+		cur = NewOrderedObject()
+	}
+	if current != "" && !ours && !dryRun {
+		prev, _, e := readFileOptional(prevPath)
+		if e != nil {
+			return res, e
+		}
+		if len(prev) == 0 {
+			if err := os.MkdirAll(paths.OfficeHome, 0o700); err != nil {
+				return res, err
+			}
+			if err := os.WriteFile(prevPath, []byte(current+"\n"), 0o600); err != nil {
+				return res, err
+			}
+		}
+	}
+	cur.Set("type", "command")
+	cur.Set("command", quoted+suffix)
+	cur.Set("enabled", true)
+	cur.Set("stack_with_default", true)
+	cfg.Set("statusLine", cur)
+	if existed && orderedEqual(cfg, mustParse(orig, paths.AgySettings)) {
+		return res, nil
+	}
+	next, err := FormatOrdered(cfg)
+	if err != nil {
+		return res, err
+	}
+	res.Changed = true
+	if dryRun {
+		return res, nil
+	}
+	if err := backupOnce(paths.AgySettings, orig); err != nil {
+		return res, err
+	}
+	if err := writeAtomic(paths.AgySettings, next); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// UninstallAgyStatusLine restores the user's previous status line when Agent Office owns it.
+func UninstallAgyStatusLine(paths Paths, dryRun bool) (Result, error) {
+	res := Result{Tool: "antigravity", File: paths.AgySettings}
+	orig, existed, err := readFileOptional(paths.AgySettings)
+	if err != nil || !existed {
+		return res, err
+	}
+	cfg, err := ParseOrderedObject(orig, paths.AgySettings)
+	if err != nil {
+		return res, err
+	}
+	raw, _ := cfg.Get("statusLine")
+	cur, _ := raw.(*OrderedObject)
+	if cur == nil {
+		return res, nil
+	}
+	v, _ := cur.Get("command")
+	cmd, _ := v.(string)
+	if !strings.HasSuffix(cmd, " status-line --agent antigravity") {
+		return res, nil
+	}
+	prevPath := filepath.Join(paths.OfficeHome, "statusline-prev-antigravity")
+	prev, _, _ := readFileOptional(prevPath)
+	if len(bytes.TrimSpace(prev)) > 0 {
+		cur.Set("command", strings.TrimSpace(string(prev)))
+		cur.Delete("enabled")
+		cur.Delete("stack_with_default")
+	} else {
+		cfg.Delete("statusLine")
+	}
+	res.Changes = []string{"restore statusLine"}
+	res.Changed = true
+	if dryRun {
+		return res, nil
+	}
+	next, err := FormatOrdered(cfg)
+	if err != nil {
+		return res, err
+	}
+	if err := writeAtomic(paths.AgySettings, next); err != nil {
+		return res, err
+	}
+	_ = os.Remove(prevPath)
+	return res, nil
+}
+
+func mustParse(data []byte, path string) *OrderedObject {
+	o, _ := ParseOrderedObject(data, path)
+	if o == nil {
+		return NewOrderedObject()
+	}
+	return o
 }
 
 var antigravityEvents = []struct {

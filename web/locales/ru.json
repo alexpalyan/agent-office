@@ -80,7 +80,20 @@
       "needsStatusLine": "нужна строка статуса",
       "perMin": "{amount}/мин",
       "tokPerMin": "ток/мин",
-      "rateShort": "5ч {percent}%",
+      "usageTitle": "Plan usage",
+      "usage5h": "5-hour",
+      "usageWeek": "Weekly",
+      "usageTip5h": "5 ч",
+      "usageTipWeek": "Неделя",
+      "showSessions": "Show sessions ({count})",
+      "hideSessions": "Hide sessions ({count})",
+      "usageLeft": "{percent}% left",
+      "usageUsed": "{percent}% used",
+      "usageResets": "сброс через {countdown} ({time})",
+      "usageClaude": "Claude",
+      "usageCodex": "Codex",
+      "usageAntigravity": "Antigravity",
+      "usageThirdParty": "GPT/CC",
       "sessions_one": "{count} сессия",
       "sessions_few": "{count} сессии",
       "sessions_many": "{count} сессий",
@@ -107,12 +120,7 @@
         "effort": " · усилие {effort}",
         "over200k": " · больше 200k",
         "claudeCode": " · Claude Code {version}",
-        "costLine": "{amount} · {duration} · сессия {id}",
-        "rateHead": "ЛИМИТЫ (подписка claude.ai)",
-        "rate5h": "5-часовое окно: использовано {percent}%",
-        "rate7d": "7-дневное окно: использовано {percent}%",
-        "resets": " · сброс {time}",
-        "spendLimit": "лимит расходов: использовано {percent}%"
+        "costLine": "{amount} · {duration} · сессия {id}"
       },
       "clutter": "🗂️ У Claude завал на столе — {session} на {percent}% контекста",
       "clutterEstimated": "🗂️ У Claude завал на столе — {session} на {percent}% контекста (оценка)",
@@ -137,7 +145,11 @@
         "none_many": "для этих {count} сессий не зарегистрирована строка статуса (установка через плагин или claude -p); ПАМЯТЬ оценивается по транскрипту",
         "none_other": "для этих {count} сессий не зарегистрирована строка статуса (установка через плагин или claude -p); ПАМЯТЬ оценивается по транскрипту",
         "register": "зарегистрировать: {command}"
-      }
+      },
+      "usageResetUnderMinute": "< 1 мин",
+      "usageResetMinutes": "{minutes} мин",
+      "usageResetHours": "{hours} ч {minutes} мин",
+      "usageResetDays": "{days} дн. {hours} ч"
     },
     "rooms": {
       "mainOffice": "Главный офис",

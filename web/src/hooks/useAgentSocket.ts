@@ -30,7 +30,7 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { OfficeEvent, PendingPermission, ServerHealth, SessionInfo, SessionRegistry, SnapshotAgent } from '../types'
-import type { SessionStatus, MeterTotals } from '../meters'
+import type { SessionStatus, MeterTotals, UsageLimit } from '../meters'
 import type { TaskBoardInfo } from '../taskBoard'
 import { projectFromCwd } from '../mainState'
 import { officeHttpBase, officeWsUrl } from '../serverUrl'
@@ -101,7 +101,7 @@ interface SnapshotMessage {
   activeAgents: SnapshotAgent[]
   sessions?: Array<SessionInfo & { agentIds?: string[]; agentCount?: number }>
   /** Payroll / electricity / memory: the server's status store (server/status.js) */
-  statuses?: { sessions: SessionStatus[]; totals: MeterTotals }
+  statuses?: { sessions: SessionStatus[]; totals: MeterTotals; usageLimits?: UsageLimit[] }
   /** Permission dialogs waiting on the office, and the token that answers them (server/permissions.js) */
   pendingPermissions?: PendingPermission[]
   /** Only on a trusted connection (one that presented the office token) */
@@ -346,7 +346,7 @@ export function useAgentSocket(options: AgentSocketOptions = {}): AgentSocketRes
       for (const s of snapSessions) if (s.state === 'ended') dropSessionLater(s.id)
       // The server's status store replaces ours too (a restart forgets sessions)
       if (snap.statuses) {
-        pushEvent({ type: 'session_status', statuses: snap.statuses.sessions ?? [], totals: snap.statuses.totals })
+        pushEvent({ type: 'session_status', statuses: snap.statuses.sessions ?? [], totals: snap.statuses.totals, usageLimits: snap.statuses.usageLimits ?? [] })
       }
       // The server's pipeline health (hooks seen, version, uptime) for the status strip
       if (snap.health) {

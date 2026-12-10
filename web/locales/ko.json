@@ -80,7 +80,20 @@
       "needsStatusLine": "상태 표시줄 필요",
       "perMin": "{amount}/분",
       "tokPerMin": "tok/분",
-      "rateShort": "5시간 {percent}%",
+      "usageTitle": "Plan usage",
+      "usage5h": "5-hour",
+      "usageWeek": "Weekly",
+      "usageTip5h": "5시간",
+      "usageTipWeek": "주",
+      "showSessions": "Show sessions ({count})",
+      "hideSessions": "Hide sessions ({count})",
+      "usageLeft": "{percent}% left",
+      "usageUsed": "{percent}% used",
+      "usageResets": "재설정까지 {countdown} ({time})",
+      "usageClaude": "Claude",
+      "usageCodex": "Codex",
+      "usageAntigravity": "Antigravity",
+      "usageThirdParty": "GPT/CC",
       "sessions_other": "세션 {count}개",
       "estimateMarker": "추정",
       "tip": {
@@ -98,12 +111,7 @@
         "effort": " · effort {effort}",
         "over200k": " · 200k 초과",
         "claudeCode": " · Claude Code {version}",
-        "costLine": "{amount} · {duration} · 세션 {id}",
-        "rateHead": "사용 한도 (claude.ai 구독)",
-        "rate5h": "5시간 창 {percent}% 사용",
-        "rate7d": "7일 창 {percent}% 사용",
-        "resets": " · {time}에 초기화",
-        "spendLimit": "지출 한도 {percent}% 사용"
+        "costLine": "{amount} · {duration} · 세션 {id}"
       },
       "clutter": "🗂️ Claude 책상이 어질러지고 있어요 — {session} 컨텍스트 {percent}%",
       "clutterEstimated": "🗂️ Claude 책상이 어질러지고 있어요 — {session} 컨텍스트 {percent}% (추정)",
@@ -125,7 +133,11 @@
         "electricityHead": "전기는 상태 표시줄이 필요해요 — Claude Code는 분당 토큰을 statusLine 명령에만 알려 줘요",
         "none_other": "이 세션 {count}개에는 등록된 상태 표시줄이 없어요 (플러그인 설치 또는 claude -p). 메모리는 트랜스크립트로 추정해요",
         "register": "등록 방법: {command}"
-      }
+      },
+      "usageResetUnderMinute": "< 1분",
+      "usageResetMinutes": "{minutes}분",
+      "usageResetHours": "{hours}시간 {minutes}분",
+      "usageResetDays": "{days}일 {hours}시간"
     },
     "rooms": {
       "mainOffice": "메인 사무실",

@@ -22,6 +22,7 @@ type Paths struct {
 	CodexHooks     string
 	GeminiSettings string
 	AgyHooks       string
+	AgySettings    string
 }
 
 // ResolvePaths computes config file paths from environment variables (or os.UserHomeDir).
@@ -49,6 +50,7 @@ func ResolvePaths() Paths {
 		CodexHooks:     filepath.Join(codexDir, "hooks.json"),
 		GeminiSettings: filepath.Join(home, ".gemini", "settings.json"),
 		AgyHooks:       filepath.Join(home, ".gemini", "config", "hooks.json"),
+		AgySettings:    filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"),
 	}
 }
 

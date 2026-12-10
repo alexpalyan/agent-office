@@ -82,7 +82,20 @@
       "needsStatusLine": "потрібен status line",
       "perMin": "{amount}/хв",
       "tokPerMin": "ток/хв",
-      "rateShort": "5г {percent}%",
+      "usageTitle": "Ліміти плану",
+      "usage5h": "5 год",
+      "usageWeek": "Тиждень",
+      "usageTip5h": "5 год",
+      "usageTipWeek": "Тиждень",
+      "showSessions": "Показати сесії ({count})",
+      "hideSessions": "Сховати сесії ({count})",
+      "usageLeft": "залишилося {percent}%",
+      "usageUsed": "використано {percent}%",
+      "usageResets": "скидання через {countdown} ({time})",
+      "usageClaude": "Claude",
+      "usageCodex": "Codex",
+      "usageAntigravity": "Antigravity",
+      "usageThirdParty": "GPT/CC",
       "sessions_one": "{count} сесія",
       "sessions_few": "{count} сесії",
       "sessions_many": "{count} сесій",
@@ -109,12 +122,7 @@
         "effort": " · зусилля {effort}",
         "over200k": " · понад 200k",
         "claudeCode": " · Claude Code {version}",
-        "costLine": "{amount} · {duration} · сесія {id}",
-        "rateHead": "ЛІМІТИ (підписка claude.ai)",
-        "rate5h": "5-годинне вікно: використано {percent}%",
-        "rate7d": "7-денне вікно: використано {percent}%",
-        "resets": " · скидання {time}",
-        "spendLimit": "ліміт витрат: використано {percent}%"
+        "costLine": "{amount} · {duration} · сесія {id}"
       },
       "clutter": "🗂️ Стіл Claude захаращується — у {session} зайнято {percent}% контексту",
       "clutterEstimated": "🗂️ Стіл Claude захаращується — у {session} зайнято {percent}% контексту (приблизно)",
@@ -139,7 +147,11 @@
         "none_many": "для цих {count} сесій не зареєстровано status line (встановлення плагіна або claude -p); ПАМ'ЯТЬ оцінюється за транскриптом",
         "none_other": "для цих {count} сесій не зареєстровано status line (встановлення плагіна або claude -p); ПАМ'ЯТЬ оцінюється за транскриптом",
         "register": "зареєструйте його командою: {command}"
-      }
+      },
+      "usageResetUnderMinute": "< 1 хв",
+      "usageResetMinutes": "{minutes} хв",
+      "usageResetHours": "{hours} год {minutes} хв",
+      "usageResetDays": "{days} д {hours} год"
     },
     "rooms": {
       "mainOffice": "Головний офіс",
@@ -675,8 +687,8 @@
       "steerHint": "Однорядкове поле; переноси рядків буде замінено пробілами.",
       "steerSend": "Надіслати в поточний хід",
       "steerFailed": "Не вдалося надіслати текст у поточний хід Codex.",
-      "steerLeftInComposer": "Текст залишився в полі Codex і не був надісланий. Перевірте термінал."
-      ,"screenChanged": "Питання в терміналі змінилося. Нічого не надіслано.",
+      "steerLeftInComposer": "Текст залишився в полі Codex і не був надісланий. Перевірте термінал.",
+      "screenChanged": "Питання в терміналі змінилося. Нічого не надіслано.",
       "screenAnswerFailed": "Не вдалося відповісти на питання в терміналі."
     },
     "permission": {

@@ -2,6 +2,7 @@ package state
 
 import (
 	"math"
+	"sort"
 	"sync"
 	"time"
 )
@@ -80,8 +81,20 @@ type StatusTotals struct {
 
 // StatusSummary mirrors GET /status and snapshot.statuses.
 type StatusSummary struct {
-	Sessions []SessionStatus `json:"sessions"`
-	Totals   StatusTotals    `json:"totals"`
+	Sessions    []SessionStatus `json:"sessions"`
+	Totals      StatusTotals    `json:"totals"`
+	UsageLimits []UsageLimit    `json:"usageLimits,omitempty"`
+}
+
+// UsageLimit is the latest account-level quota report from one agent family.
+type UsageLimit struct {
+	Agent            string   `json:"agent"`
+	Family           string   `json:"family"`
+	FiveHour         *float64 `json:"fiveHour,omitempty"`
+	FiveHourResetsAt *float64 `json:"fiveHourResetsAt,omitempty"`
+	SevenDay         *float64 `json:"sevenDay,omitempty"`
+	SevenDayResetsAt *float64 `json:"sevenDayResetsAt,omitempty"`
+	UpdatedAt        int64    `json:"updatedAt"`
 }
 
 type statusPoint struct {
@@ -101,6 +114,7 @@ type statusEntry struct {
 type StatusStore struct {
 	mu            sync.Mutex
 	entries       map[string]*statusEntry
+	usageLimits   map[string]UsageLimit
 	retired       map[string]float64
 	retiredDay    string
 	now           func() time.Time
@@ -111,6 +125,7 @@ type StatusStore struct {
 func NewStatusStore(onSessionCost func(sessionID string, cost float64)) *StatusStore {
 	return &StatusStore{
 		entries:       make(map[string]*statusEntry),
+		usageLimits:   make(map[string]UsageLimit),
 		retired:       make(map[string]float64),
 		now:           time.Now,
 		onSessionCost: onSessionCost,
@@ -143,6 +158,15 @@ func ValidateStatus(body map[string]any) string {
 	if typ == "" {
 		return "Missing event type"
 	}
+	if typ == "usage_report" {
+		agent, _ := body["agent"].(string)
+		family, _ := body["family"].(string)
+		valid := (agent == "claude" && family == "claude") || (agent == "codex" && family == "codex") || (agent == "antigravity" && (family == "gemini" || family == "third-party"))
+		if !valid {
+			return "Invalid usage agent or family"
+		}
+		return ""
+	}
 	if typ != "session_status" && typ != "agent_status" {
 		return "Unknown status type: " + typ
 	}
@@ -165,6 +189,15 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 	today := LocalDate(now)
 
 	typ, _ := body["type"].(string)
+	if clampStr(body["origin"], 200) != "" {
+		if typ == "usage_report" {
+			return nil
+		}
+		// Client session metrics are retained, but their quotas belong to that client's account.
+	}
+	if typ == "usage_report" {
+		return s.ingestUsage(body, nowMs)
+	}
 	sid, _ := body["sessionId"].(string)
 
 	s.mu.Lock()
@@ -173,6 +206,7 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 		s.retired = make(map[string]float64)
 	}
 	entry := s.entries[sid]
+	var usageLimit *UsageLimit
 	if entry == nil {
 		carried := s.retired[sid]
 		delete(s.retired, sid)
@@ -235,6 +269,15 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 		}
 		if rlMap, ok := body["rateLimits"].(map[string]any); ok {
 			entry.record.RateLimits = sanitiseRateLimits(rlMap)
+			if entry.record.RateLimits != nil && clampStr(body["origin"], 200) == "" {
+				agent := clampStr(body["agent"], 40)
+				if agent == "" {
+					agent = "claude"
+				}
+				v := UsageLimit{Agent: agent, Family: agent, FiveHour: entry.record.RateLimits.FiveHour, FiveHourResetsAt: entry.record.RateLimits.FiveHourResetsAt, SevenDay: entry.record.RateLimits.SevenDay, SevenDayResetsAt: entry.record.RateLimits.SevenDayResetsAt, UpdatedAt: nowMs}
+				s.updateUsageLocked(v)
+				usageLimit = &v
+			}
 		}
 		entry.history = append(entry.history, statusPoint{
 			t:      nowMs,
@@ -268,12 +311,43 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 			"timestamp": nowMs,
 		}
 	}
-	return map[string]any{
+	event := map[string]any{
 		"type":      "session_status",
 		"sessionId": sid,
 		"session":   recCopy,
 		"totals":    totals,
 		"timestamp": nowMs,
+	}
+	if usageLimit != nil {
+		event["usageLimit"] = usageLimit
+	}
+	return event
+}
+
+func (s *StatusStore) ingestUsage(body map[string]any, nowMs int64) map[string]any {
+	limits := UsageLimit{Agent: clampStr(body["agent"], 40), Family: clampStr(body["family"], 40), UpdatedAt: nowMs}
+	if raw, ok := body["rateLimits"].(map[string]any); ok {
+		rl := sanitiseRateLimits(raw)
+		if rl != nil {
+			limits.FiveHour, limits.FiveHourResetsAt, limits.SevenDay, limits.SevenDayResetsAt = rl.FiveHour, rl.FiveHourResetsAt, rl.SevenDay, rl.SevenDayResetsAt
+		}
+	}
+	s.mu.Lock()
+	s.updateUsageLocked(limits)
+	s.mu.Unlock()
+	return map[string]any{"type": "usage_report", "usageLimit": limits, "timestamp": nowMs}
+}
+
+func (s *StatusStore) updateUsageLocked(v UsageLimit) {
+	if v.Agent == "" || v.Family == "" {
+		return
+	}
+	if s.usageLimits == nil {
+		s.usageLimits = make(map[string]UsageLimit)
+	}
+	key := v.Agent + ":" + v.Family
+	if old, ok := s.usageLimits[key]; !ok || v.UpdatedAt >= old.UpdatedAt {
+		s.usageLimits[key] = v
 	}
 }
 
@@ -291,10 +365,35 @@ func (s *StatusStore) Summary() StatusSummary {
 		e.record.Burn = computeBurn(e.history, nowMs)
 		sessions = append(sessions, e.record)
 	}
-	return StatusSummary{
-		Sessions: sessions,
-		Totals:   s.totalsLocked(today, nowMs),
+	usage := make([]UsageLimit, 0, len(s.usageLimits))
+	for _, v := range s.usageLimits {
+		usage = append(usage, v)
 	}
+	sort.Slice(usage, func(i, j int) bool {
+		return usageLimitOrder(usage[i]) < usageLimitOrder(usage[j])
+	})
+	return StatusSummary{
+		Sessions:    sessions,
+		Totals:      s.totalsLocked(today, nowMs),
+		UsageLimits: usage,
+	}
+}
+
+func usageLimitOrder(v UsageLimit) int {
+	switch v.Agent {
+	case "claude":
+		return 0
+	case "codex":
+		return 1
+	case "antigravity":
+		if v.Family == "gemini" {
+			return 2
+		}
+		if v.Family == "third-party" {
+			return 3
+		}
+	}
+	return 100
 }
 
 // ExpireStale removes status entries older than staleAfter, banking today's cost in retired.

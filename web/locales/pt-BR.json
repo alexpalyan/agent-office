@@ -80,7 +80,20 @@
       "needsStatusLine": "precisa da status line",
       "perMin": "{amount}/min",
       "tokPerMin": "tok/min",
-      "rateShort": "5h {percent}%",
+      "usageTitle": "Plan usage",
+      "usage5h": "5-hour",
+      "usageWeek": "Weekly",
+      "usageTip5h": "5h",
+      "usageTipWeek": "Semana",
+      "showSessions": "Show sessions ({count})",
+      "hideSessions": "Hide sessions ({count})",
+      "usageLeft": "{percent}% left",
+      "usageUsed": "{percent}% used",
+      "usageResets": "reinicia em {countdown} ({time})",
+      "usageClaude": "Claude",
+      "usageCodex": "Codex",
+      "usageAntigravity": "Antigravity",
+      "usageThirdParty": "GPT/CC",
       "sessions_one": "{count} sessão",
       "sessions_other": "{count} sessões",
       "estimateMarker": "est.",
@@ -101,12 +114,7 @@
         "effort": " · esforço {effort}",
         "over200k": " · acima de 200k",
         "claudeCode": " · Claude Code {version}",
-        "costLine": "{amount} · {duration} · sessão {id}",
-        "rateHead": "LIMITES DE USO (assinatura claude.ai)",
-        "rate5h": "janela de 5 horas {percent}% usada",
-        "rate7d": "janela de 7 dias {percent}% usada",
-        "resets": " · renova {time}",
-        "spendLimit": "limite de gastos {percent}% usado"
+        "costLine": "{amount} · {duration} · sessão {id}"
       },
       "clutter": "🗂️ A mesa do Claude está ficando bagunçada — {session} está com {percent}% de contexto",
       "clutterEstimated": "🗂️ A mesa do Claude está ficando bagunçada — {session} está com {percent}% de contexto (estimado)",
@@ -129,7 +137,11 @@
         "none_one": "nenhuma status line registrada para esta sessão (instalação por plugin ou claude -p); a MEMÓRIA é estimada pelo transcript",
         "none_other": "nenhuma status line registrada para estas {count} sessões (instalação por plugin ou claude -p); a MEMÓRIA é estimada pelo transcript",
         "register": "registre com: {command}"
-      }
+      },
+      "usageResetUnderMinute": "< 1 min",
+      "usageResetMinutes": "{minutes} min",
+      "usageResetHours": "{hours} h {minutes} min",
+      "usageResetDays": "{days} d {hours} h"
     },
     "rooms": {
       "mainOffice": "Escritório",

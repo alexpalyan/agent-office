@@ -142,6 +142,9 @@ func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer)
 				"context":       ctxObj,
 				"exceeds200k":   d["exceeds_200k_tokens"] == true,
 			}
+			if rl := claudeRateLimits(d["rate_limits"]); rl != nil {
+				ev["rateLimits"] = rl
+			}
 			eventBody, _ = json.Marshal(ev)
 		}
 	}
@@ -200,6 +203,30 @@ func RunStatusLine(c *Client, subagents bool, stdin io.Reader, stdout io.Writer)
 		}
 	}
 	return 0
+}
+
+func claudeRateLimits(raw any) map[string]any {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]any{}
+	for _, pair := range []struct{ src, used, reset string }{{"five_hour", "fiveHour", "fiveHourResetsAt"}, {"seven_day", "sevenDay", "sevenDayResetsAt"}} {
+		w, _ := m[pair.src].(map[string]any)
+		if w == nil {
+			continue
+		}
+		if v, ok := finiteNum(w["used_percentage"]); ok && v >= 0 && v <= 100 {
+			out[pair.used] = v
+		}
+		if v, ok := finiteNum(w["resets_at"]); ok && v >= 0 {
+			out[pair.reset] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func finiteNum(v any) (float64, bool) {

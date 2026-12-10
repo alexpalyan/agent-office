@@ -21,12 +21,13 @@
 
 import React, { useEffect, useRef, useState } from 'react'
 import {
-  useMeters, contextTone, rateTone, formatMoney, formatTokens, formatTokensExact,
+  useMeters, contextTone, formatMoney, formatTokens, formatTokensExact,
   formatDuration, formatClockTime, electricityLevel, electricityPeriod,
   sessionLabel, modelLabel, CLUTTER_THRESHOLD, type SessionStatus,
   isEstimated, estimateMarker, formatMemory, estimateTip, needsStatusLineTip, STATUS_LINE_INSTALL,
+  usageLimitTone, usageRemaining, formatUsageCountdown, shouldShowUsageLimit, usageLimitLabel, readSessionsExpanded, writeSessionsExpanded, type UsageLimit,
 } from '../meters'
-import { t, useT } from '../i18n'
+import { currentLanguage, t, useT } from '../i18n'
 
 const MAX_ROWS = 4
 
@@ -78,19 +79,51 @@ function memoryTip(s: SessionStatus): string[] {
   ]
 }
 
-function rateTip(s: SessionStatus): string[] {
-  const rl = s.rateLimits ?? {}
-  const lines: string[] = [t('ui.meters.tip.rateHead')]
-  const resets = (at?: number | null) => (at ? t('ui.meters.tip.resets', { time: formatClockTime(at) }) : '')
-  if (rl.fiveHour != null) lines.push(t('ui.meters.tip.rate5h', { percent: rl.fiveHour }) + resets(rl.fiveHourResetsAt))
-  if (rl.sevenDay != null) lines.push(t('ui.meters.tip.rate7d', { percent: rl.sevenDay }) + resets(rl.sevenDayResetsAt))
-  if (rl.spendLimit != null) lines.push(t('ui.meters.tip.spendLimit', { percent: rl.spendLimit }))
-  return lines
+function usageTipLines(limit: UsageLimit): string[] {
+  const windowTip = (label: string, isWeek: boolean, used?: number, reset?: number) => {
+    if (used == null) return [`${label}: –`]
+    const remaining = usageRemaining(used, reset)
+    const lines = [`${label}: ${t('ui.meters.usageLeft', { percent: Math.round(remaining ?? 0) })}, ${t('ui.meters.usageUsed', { percent: Math.round(used) })}`]
+    if (reset != null) {
+      const countdown = formatUsageCountdown(reset)
+      if (countdown) {
+        const weekday = isWeek ? `${new Date(reset * 1000).toLocaleDateString(currentLanguage(), { weekday: 'short' })} ` : ''
+        lines.push(`\u00a0\u00a0${t('ui.meters.usageResets', { countdown, time: `${weekday}${formatClockTime(reset)}` })}`)
+      }
+    }
+    return lines
+  }
+  return [
+    ...windowTip(t('ui.meters.usageTip5h'), false, limit.fiveHour, limit.fiveHourResetsAt),
+    ...windowTip(t('ui.meters.usageTipWeek'), true, limit.sevenDay, limit.sevenDayResetsAt),
+  ]
+}
+
+function UsageRows({ rows, hover }: { rows: UsageLimit[]; hover: (lines: string[] | (() => string[])) => object }) {
+  const tr = useT()
+  const visibleRows = rows.filter(shouldShowUsageLimit)
+  if (visibleRows.length === 0) return null
+  const bar = (used?: number, reset?: number) => {
+    const remaining = usageRemaining(used, reset)
+    const tone = usageLimitTone(remaining)
+    return <span className={`usage-window tone-${tone}`}><span className="usage-bar"><span className="usage-bar-fill" style={{ width: `${remaining ?? 0}%` }} /></span><span className="usage-pct">{remaining == null ? '–' : `${Math.round(remaining)}%`}</span></span>
+  }
+  return <section className="meters-usage" aria-label={tr('ui.meters.usageTitle')} data-testid="usage-limits">
+    <div className="usage-head"><span /> <span>{tr('ui.meters.usage5h')}</span><span>{tr('ui.meters.usageWeek')}</span></div>
+    {visibleRows.map(limit => <div key={`${limit.agent}:${limit.family}`} className="usage-row" {...hover(() => usageTipLines(limit))}>
+      <span className="usage-name">{usageLimitLabel(limit.agent, limit.family)}</span>
+      {bar(limit.fiveHour, limit.fiveHourResetsAt)}{bar(limit.sevenDay, limit.sevenDayResetsAt)}
+    </div>)}
+  </section>
 }
 
 const Meters: React.FC<MetersProps> = ({ onNotice }) => {
-  const { sessions, totals } = useMeters()
+  const { sessions, totals, usageLimits } = useMeters()
+  const usageRows = usageLimits.filter(shouldShowUsageLimit)
   const [tip, setTip] = useState<string[] | null>(null)
+  const [sessionsExpanded, setSessionsExpanded] = useState(() => {
+    return typeof localStorage === 'undefined' ? false : readSessionsExpanded(localStorage)
+  })
   const tr = useT()
   const warnedRef = useRef(new Set<string>())
   const onNoticeRef = useRef(onNotice)
@@ -107,7 +140,17 @@ const Meters: React.FC<MetersProps> = ({ onNotice }) => {
     }
   }, [sessions])
 
-  if (sessions.length === 0) return null
+  if (sessions.length === 0 && usageRows.length === 0) return null
+
+  const hover = (lines: string[] | (() => string[])) => ({
+    onMouseEnter: () => setTip(typeof lines === 'function' ? lines() : lines),
+    onMouseLeave: () => setTip(null),
+  })
+  if (sessions.length === 0) return <div className="meters-panel" role="group" aria-label={tr('ui.meters.ariaLabel')}>
+    <div className="meters-head"><span className="meters-title">{tr('ui.meters.title')}</span></div>
+    <UsageRows rows={usageRows} hover={hover} />
+    {tip && <div className="meters-tip" data-testid="meters-tip">{tip.map((line, i) => <div key={i}>{line}</div>)}</div>}
+  </div>
 
   // Estimated sessions have MEMORY only: cost and burn come from status-line sessions
   const reported = sessions.filter(s => !isEstimated(s))
@@ -123,22 +166,13 @@ const Meters: React.FC<MetersProps> = ({ onNotice }) => {
   const memoryUsed = fullest.context.used
   const memoryTone = contextTone(memoryUsed)
   const marker = estimateMarker(fullest)
-  const limited = sessions.find(s => s.rateLimits?.fiveHour != null)
-  const fiveHour = limited?.rateLimits?.fiveHour ?? null
   const level = electricityLevel(tokensPerMin)
   const multi = sessions.length > 1
-
-  const hover = (lines: string[]) => ({ onMouseEnter: () => setTip(lines), onMouseLeave: () => setTip(null) })
 
   return (
     <div className="meters-panel" role="group" aria-label={tr('ui.meters.ariaLabel')} data-sessions={sessions.length}>
       <div className="meters-head">
         <span className="meters-title">{tr('ui.meters.title')}</span>
-        {fiveHour != null && limited && (
-          <span className={`meter-pill tone-${rateTone(fiveHour)}`} data-testid="rate-limit" {...hover(rateTip(limited))}>
-            {tr('ui.meters.rateShort', { percent: Math.round(fiveHour) })}
-          </span>
-        )}
       </div>
 
       <div className="meters-row">
@@ -184,8 +218,12 @@ const Meters: React.FC<MetersProps> = ({ onNotice }) => {
         </div>
       </div>
 
+      <UsageRows rows={usageRows} hover={hover} />
+
       {multi && (
-        <div className="meters-sessions">
+        <>
+        <button className="meters-sessions-toggle" type="button" aria-expanded={sessionsExpanded} onClick={() => setSessionsExpanded(value => { const next = !value; if (typeof localStorage !== 'undefined') writeSessionsExpanded(localStorage, next); return next })}>{tr(sessionsExpanded ? 'ui.meters.hideSessions' : 'ui.meters.showSessions', { count: sessions.length })}</button>
+        {sessionsExpanded && <div className="meters-sessions">
           {sessions.slice(0, MAX_ROWS).map(s => {
             const tone = contextTone(s.context.used)
             const est = estimateMarker(s)
@@ -201,7 +239,8 @@ const Meters: React.FC<MetersProps> = ({ onNotice }) => {
               </div>
             )
           })}
-        </div>
+        </div>}
+        </>
       )}
 
       {tip && (
