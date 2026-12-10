@@ -271,8 +271,9 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 				}
 				if usageAgentFamilyAllowed(agent, agent) {
 					v := UsageLimit{Origin: clampStr(body["origin"], 200), Agent: agent, Family: agent, FiveHour: entry.record.RateLimits.FiveHour, FiveHourResetsAt: entry.record.RateLimits.FiveHourResetsAt, SevenDay: entry.record.RateLimits.SevenDay, SevenDayResetsAt: entry.record.RateLimits.SevenDayResetsAt, UpdatedAt: nowMs}
-					s.updateUsageLocked(v)
-					usageLimit = &v
+					if merged, ok := s.updateUsageLocked(v); ok {
+						usageLimit = &merged
+					}
 				}
 			}
 		}
@@ -330,22 +331,73 @@ func (s *StatusStore) ingestUsage(body map[string]any, nowMs int64) map[string]a
 		}
 	}
 	s.mu.Lock()
-	s.updateUsageLocked(limits)
+	merged, ok := s.updateUsageLocked(limits)
 	s.mu.Unlock()
-	return map[string]any{"type": "usage_report", "usageLimit": limits, "timestamp": nowMs}
+	if !ok {
+		return nil
+	}
+	return map[string]any{"type": "usage_report", "usageLimit": merged, "timestamp": nowMs}
 }
 
-func (s *StatusStore) updateUsageLocked(v UsageLimit) {
+func (s *StatusStore) updateUsageLocked(v UsageLimit) (UsageLimit, bool) {
 	if v.Agent == "" || v.Family == "" {
-		return
-	}
-	if s.usageLimits == nil {
-		s.usageLimits = make(map[string]UsageLimit)
+		return UsageLimit{}, false
 	}
 	key := v.Origin + "\x00" + v.Agent + "\x00" + v.Family
-	if old, ok := s.usageLimits[key]; !ok || v.UpdatedAt >= old.UpdatedAt {
+	old, exists := s.usageLimits[key]
+	if !exists {
+		if !hasUsageWindow(v) {
+			return UsageLimit{}, false
+		}
+		if s.usageLimits == nil {
+			s.usageLimits = make(map[string]UsageLimit)
+		}
 		s.usageLimits[key] = v
+		return v, true
 	}
+
+	merged := old
+	var changed bool
+	merged.FiveHour, merged.FiveHourResetsAt, changed = mergeUsageWindow(old.FiveHour, old.FiveHourResetsAt, v.FiveHour, v.FiveHourResetsAt)
+	anyChanged := changed
+	merged.SevenDay, merged.SevenDayResetsAt, changed = mergeUsageWindow(old.SevenDay, old.SevenDayResetsAt, v.SevenDay, v.SevenDayResetsAt)
+	anyChanged = anyChanged || changed
+	if anyChanged {
+		merged.UpdatedAt = v.UpdatedAt
+		s.usageLimits[key] = merged
+	}
+	return merged, true
+}
+
+func hasUsageWindow(v UsageLimit) bool {
+	return v.FiveHour != nil || v.SevenDay != nil
+}
+
+// mergeUsageWindow keeps monotonic usage within one reset window. A later
+// reset timestamp starts a new window; without reset timestamps, percentages
+// are compared only to other reports that also lack one.
+func mergeUsageWindow(oldUsed, oldReset, newUsed, newReset *float64) (*float64, *float64, bool) {
+	if newUsed == nil {
+		return oldUsed, oldReset, false
+	}
+	if oldUsed == nil {
+		return newUsed, newReset, true
+	}
+	switch {
+	case oldReset != nil && newReset == nil:
+		return oldUsed, oldReset, false
+	case oldReset == nil && newReset != nil:
+		return newUsed, newReset, true
+	case oldReset != nil && newReset != nil:
+		if *newReset > *oldReset || (*newReset == *oldReset && *newUsed > *oldUsed) {
+			return newUsed, newReset, true
+		}
+	default:
+		if *newUsed > *oldUsed {
+			return newUsed, nil, true
+		}
+	}
+	return oldUsed, oldReset, false
 }
 
 // Summary returns the current StatusSummary across all tracked sessions.
