@@ -88,6 +88,7 @@ type StatusSummary struct {
 
 // UsageLimit is the latest account-level quota report from one agent family.
 type UsageLimit struct {
+	Origin           string   `json:"origin,omitempty"`
 	Agent            string   `json:"agent"`
 	Family           string   `json:"family"`
 	FiveHour         *float64 `json:"fiveHour,omitempty"`
@@ -189,12 +190,6 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 	today := LocalDate(now)
 
 	typ, _ := body["type"].(string)
-	if clampStr(body["origin"], 200) != "" {
-		if typ == "usage_report" {
-			return nil
-		}
-		// Client session metrics are retained, but their quotas belong to that client's account.
-	}
 	if typ == "usage_report" {
 		return s.ingestUsage(body, nowMs)
 	}
@@ -269,14 +264,16 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 		}
 		if rlMap, ok := body["rateLimits"].(map[string]any); ok {
 			entry.record.RateLimits = sanitiseRateLimits(rlMap)
-			if entry.record.RateLimits != nil && clampStr(body["origin"], 200) == "" {
+			if entry.record.RateLimits != nil {
 				agent := clampStr(body["agent"], 40)
 				if agent == "" {
 					agent = "claude"
 				}
-				v := UsageLimit{Agent: agent, Family: agent, FiveHour: entry.record.RateLimits.FiveHour, FiveHourResetsAt: entry.record.RateLimits.FiveHourResetsAt, SevenDay: entry.record.RateLimits.SevenDay, SevenDayResetsAt: entry.record.RateLimits.SevenDayResetsAt, UpdatedAt: nowMs}
-				s.updateUsageLocked(v)
-				usageLimit = &v
+				if usageAgentFamilyAllowed(agent, agent) {
+					v := UsageLimit{Origin: clampStr(body["origin"], 200), Agent: agent, Family: agent, FiveHour: entry.record.RateLimits.FiveHour, FiveHourResetsAt: entry.record.RateLimits.FiveHourResetsAt, SevenDay: entry.record.RateLimits.SevenDay, SevenDayResetsAt: entry.record.RateLimits.SevenDayResetsAt, UpdatedAt: nowMs}
+					s.updateUsageLocked(v)
+					usageLimit = &v
+				}
 			}
 		}
 		entry.history = append(entry.history, statusPoint{
@@ -325,7 +322,7 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 }
 
 func (s *StatusStore) ingestUsage(body map[string]any, nowMs int64) map[string]any {
-	limits := UsageLimit{Agent: clampStr(body["agent"], 40), Family: clampStr(body["family"], 40), UpdatedAt: nowMs}
+	limits := UsageLimit{Origin: clampStr(body["origin"], 200), Agent: clampStr(body["agent"], 40), Family: clampStr(body["family"], 40), UpdatedAt: nowMs}
 	if raw, ok := body["rateLimits"].(map[string]any); ok {
 		rl := sanitiseRateLimits(raw)
 		if rl != nil {
@@ -345,7 +342,7 @@ func (s *StatusStore) updateUsageLocked(v UsageLimit) {
 	if s.usageLimits == nil {
 		s.usageLimits = make(map[string]UsageLimit)
 	}
-	key := v.Agent + ":" + v.Family
+	key := v.Origin + "\x00" + v.Agent + "\x00" + v.Family
 	if old, ok := s.usageLimits[key]; !ok || v.UpdatedAt >= old.UpdatedAt {
 		s.usageLimits[key] = v
 	}
@@ -370,6 +367,15 @@ func (s *StatusStore) Summary() StatusSummary {
 		usage = append(usage, v)
 	}
 	sort.Slice(usage, func(i, j int) bool {
+		if usage[i].Origin == "" && usage[j].Origin != "" {
+			return true
+		}
+		if usage[j].Origin == "" && usage[i].Origin != "" {
+			return false
+		}
+		if usage[i].Origin != usage[j].Origin {
+			return usage[i].Origin < usage[j].Origin
+		}
 		return usageLimitOrder(usage[i]) < usageLimitOrder(usage[j])
 	})
 	return StatusSummary{
@@ -377,6 +383,30 @@ func (s *StatusStore) Summary() StatusSummary {
 		Totals:      s.totalsLocked(today, nowMs),
 		UsageLimits: usage,
 	}
+}
+
+func usageAgentFamilyAllowed(agent, family string) bool {
+	return (agent == "claude" && family == "claude") || (agent == "codex" && family == "codex") || (agent == "antigravity" && (family == "gemini" || family == "third-party"))
+}
+
+// RemoveUsageLimitsByOrigin removes every quota row owned by a revoked client.
+func (s *StatusStore) RemoveUsageLimitsByOrigin(origin string) map[string]any {
+	if s == nil || origin == "" {
+		return nil
+	}
+	s.mu.Lock()
+	removed := false
+	for key, row := range s.usageLimits {
+		if row.Origin == origin {
+			delete(s.usageLimits, key)
+			removed = true
+		}
+	}
+	s.mu.Unlock()
+	if !removed {
+		return nil
+	}
+	return map[string]any{"type": "usage_limits_removed", "origin": origin, "timestamp": s.now().UnixMilli()}
 }
 
 func usageLimitOrder(v UsageLimit) int {

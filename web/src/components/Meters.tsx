@@ -25,7 +25,7 @@ import {
   formatDuration, formatClockTime, electricityLevel, electricityPeriod,
   sessionLabel, modelLabel, CLUTTER_THRESHOLD, type SessionStatus,
   isEstimated, estimateMarker, formatMemory, estimateTip, needsStatusLineTip, STATUS_LINE_INSTALL,
-  usageLimitTone, usageRemaining, formatUsageCountdown, shouldShowUsageLimit, usageLimitLabel, readSessionsExpanded, writeSessionsExpanded, type UsageLimit,
+  usageLimitTone, usageRemaining, formatUsageCountdown, usageLimitUpdatedLabel, groupUsageLimits, shouldShowUsageLimit, usageLimitLabel, readSessionsExpanded, writeSessionsExpanded, type UsageLimit,
 } from '../meters'
 import { currentLanguage, t, useT } from '../i18n'
 
@@ -93,10 +93,13 @@ function usageTipLines(limit: UsageLimit): string[] {
     }
     return lines
   }
-  return [
+  const lines = [
     ...windowTip(t('ui.meters.usageTip5h'), false, limit.fiveHour, limit.fiveHourResetsAt),
     ...windowTip(t('ui.meters.usageTipWeek'), true, limit.sevenDay, limit.sevenDayResetsAt),
   ]
+  const updated = usageLimitUpdatedLabel(limit)
+  if (updated) lines.push(updated)
+  return lines
 }
 
 function UsageRows({ rows, hover }: { rows: UsageLimit[]; hover: (lines: string[] | (() => string[])) => object }) {
@@ -108,12 +111,18 @@ function UsageRows({ rows, hover }: { rows: UsageLimit[]; hover: (lines: string[
     const tone = usageLimitTone(remaining)
     return <span className={`usage-window tone-${tone}`}><span className="usage-bar"><span className="usage-bar-fill" style={{ width: `${remaining ?? 0}%` }} /></span><span className="usage-pct">{remaining == null ? '–' : `${Math.round(remaining)}%`}</span></span>
   }
+  const groups = groupUsageLimits(visibleRows)
+  const renderRow = (limit: UsageLimit) => <div key={`${limit.origin ?? ''}:${limit.agent}:${limit.family}`} className="usage-row" {...hover(() => usageTipLines(limit))}>
+    <span className="usage-name">{usageLimitLabel(limit.agent, limit.family)}</span>
+    {bar(limit.fiveHour, limit.fiveHourResetsAt)}{bar(limit.sevenDay, limit.sevenDayResetsAt)}
+  </div>
   return <section className="meters-usage" aria-label={tr('ui.meters.usageTitle')} data-testid="usage-limits">
     <div className="usage-head"><span /> <span>{tr('ui.meters.usage5h')}</span><span>{tr('ui.meters.usageWeek')}</span></div>
-    {visibleRows.map(limit => <div key={`${limit.agent}:${limit.family}`} className="usage-row" {...hover(() => usageTipLines(limit))}>
-      <span className="usage-name">{usageLimitLabel(limit.agent, limit.family)}</span>
-      {bar(limit.fiveHour, limit.fiveHourResetsAt)}{bar(limit.sevenDay, limit.sevenDayResetsAt)}
-    </div>)}
+    {groups.map(group => group.origin
+      ? <div className="usage-client-group" key={group.origin} data-testid="usage-client-group">
+        <div className="usage-group-title">{group.origin}</div>{group.rows.map(renderRow)}
+      </div>
+      : group.rows.map(renderRow))}
   </section>
 }
 

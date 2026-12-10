@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatUsageCountdown, hasUsageData, readSessionsExpanded, shouldShowUsageLimit, sortUsageLimits, usageLimitLabel, usageLimitTone, usageRemaining, writeSessionsExpanded, type UsageLimit } from '../src/meters'
+import { formatUsageAge, formatUsageCountdown, groupUsageLimits, hasUsageData, readSessionsExpanded, reduceMeters, shouldShowUsageLimit, sortUsageLimits, usageLimitLabel, usageLimitTone, usageLimitUpdatedLabel, usageRemaining, writeSessionsExpanded, type UsageLimit } from '../src/meters'
 
 describe('office usage limits', () => {
   it('shows remaining availability and resets expired windows to full', () => {
@@ -24,6 +24,20 @@ describe('office usage limits', () => {
     expect(formatUsageCountdown(now - 1, now)).toBeNull()
   })
 
+  it('formats client update ages using localized quota units', () => {
+    const now = 200_000
+    expect(formatUsageAge(now, now)).toBe('updated < 1 min ago')
+    expect(formatUsageAge(now - 30 * 60_000, now)).toBe('updated 30 min ago')
+    expect(formatUsageAge(now - (2 * 60 + 14) * 60_000, now)).toBe('updated 2 h 14 min ago')
+    expect(formatUsageAge(now - 27 * 60 * 60_000, now)).toBe('updated 1 d 3 h ago')
+  })
+
+  it('adds the update age only to client usage tooltips', () => {
+    const local: UsageLimit = { agent: 'claude', family: 'claude', updatedAt: 1_000 }
+    expect(usageLimitUpdatedLabel(local, 61_000)).toBeNull()
+    expect(usageLimitUpdatedLabel({ ...local, origin: 'work' }, 61_000)).toBe('updated 1 min ago')
+  })
+
   it('hides reports with no window data', () => {
     const empty: UsageLimit = { agent: 'codex', family: 'codex', updatedAt: 1 }
     expect(hasUsageData(empty)).toBe(false)
@@ -40,6 +54,28 @@ describe('office usage limits', () => {
     expect(sortUsageLimits(rows).map(row => `${row.agent}:${row.family}`)).toEqual([
       'claude:claude', 'codex:codex', 'antigravity:gemini', 'antigravity:third-party',
     ])
+  })
+
+  it('sorts local rows first then client groups alphabetically', () => {
+    const rows = [
+      { origin: 'work', agent: 'claude', family: 'claude', fiveHour: 10, updatedAt: 1 },
+      { origin: 'alpha', agent: 'codex', family: 'codex', fiveHour: 10, updatedAt: 1 },
+      { agent: 'codex', family: 'codex', fiveHour: 10, updatedAt: 1 },
+      { origin: 'alpha', agent: 'claude', family: 'claude', fiveHour: 10, updatedAt: 1 },
+    ] satisfies UsageLimit[]
+    expect(sortUsageLimits(rows).map(row => `${row.origin ?? 'local'}:${row.agent}`)).toEqual(['local:codex', 'alpha:claude', 'alpha:codex', 'work:claude'])
+    expect(groupUsageLimits(rows).map(group => [group.origin ?? null, group.rows.length])).toEqual([[null, 1], ['alpha', 2], ['work', 1]])
+  })
+
+  it('keeps client reports separate and removes a revoked client group', () => {
+    const initial = { sessions: [], totals: null, usageLimits: [{ agent: 'claude', family: 'claude', fiveHour: 5, updatedAt: 1 }] }
+    const client = reduceMeters(initial, { type: 'usage_report', usageLimit: { origin: 'work', agent: 'claude', family: 'claude', fiveHour: 20, updatedAt: 2 } })
+    expect(client.usageLimits).toHaveLength(2)
+    expect(client.usageLimits[0].origin).toBeUndefined()
+    expect(client.usageLimits[1].origin).toBe('work')
+    const removed = reduceMeters(client, { type: 'usage_limits_removed', origin: 'work' })
+    expect(removed.usageLimits).toHaveLength(1)
+    expect(removed.usageLimits[0].origin).toBeUndefined()
   })
 
   it('labels Antigravity families as Antigravity and Antigravity GPT/CC', () => {

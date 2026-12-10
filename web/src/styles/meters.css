@@ -239,6 +239,8 @@
 .usage-head { color: var(--meter-label); font-size: 7px; text-align: center; }
 .usage-row { font-size: 8px; line-height: 13px; padding: 0 4px; border-radius: 3px; font-variant-numeric: tabular-nums; cursor: default; }
 .usage-row:hover { background: rgba(255,255,255,.04); }
+.usage-client-group { display: flex; flex-direction: column; gap: 2px; }
+.usage-group-title { color: var(--meter-label); font-size: 7px; line-height: 10px; padding: 2px 4px 0; }
 .usage-name { color: var(--meter-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-window { display: grid; grid-template-columns: minmax(0, 1fr) 34px; align-items: center; gap: 4px; }
 .usage-bar { height: 5px; border-radius: 3px; background: var(--meter-track); overflow: hidden; }

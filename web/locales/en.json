@@ -91,6 +91,7 @@
       "usageLeft": "{percent}% left",
       "usageUsed": "{percent}% used",
       "usageResets": "resets in {countdown} ({time})",
+      "usageUpdated": "updated {age} ago",
       "usageClaude": "Claude",
       "usageCodex": "Codex",
       "usageAntigravity": "Antigravity",

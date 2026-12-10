@@ -286,6 +286,12 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 	}
 
 	// Verify Hub.CloseByClient closes client WS connections.
+	office.Status.Ingest(map[string]any{"type": "usage_report", "origin": "other", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(41)}})
+	monitor, _, err := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{Subprotocols: []string{"agent-office", "agent-office.token." + tokens.OfficeToken}})
+	if err != nil {
+		t.Fatalf("monitor ws dial: %v", err)
+	}
+	defer monitor.CloseNow()
 	wsConn, _, err := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{Subprotocols: []string{"agent-office"}})
 	if err != nil {
 		t.Fatalf("ws dial: %v", err)
@@ -297,8 +303,10 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 	for time.Now().Before(deadline) {
 		srv.hub.mu.Lock()
 		for c := range srv.hub.clients {
-			c.clientName = "other"
-			tagged = true
+			if !c.trusted {
+				c.clientName = "other"
+				tagged = true
+			}
 		}
 		srv.hub.mu.Unlock()
 		if tagged {
@@ -314,8 +322,22 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("revoke other = %d", resp.StatusCode)
 	}
+	if rows := office.Status.Summary().UsageLimits; len(rows) != 0 {
+		t.Fatalf("revoked client's usage rows remain: %#v", rows)
+	}
 	readCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	removedEvent := false
+	for !removedEvent {
+		_, data, err := monitor.Read(readCtx)
+		if err != nil {
+			t.Fatalf("read revoke broadcast: %v", err)
+		}
+		var event map[string]any
+		if json.Unmarshal(data, &event) == nil && event["type"] == "usage_limits_removed" && event["origin"] == "other" {
+			removedEvent = true
+		}
+	}
 	for {
 		if _, _, err := wsConn.Read(readCtx); err != nil {
 			break

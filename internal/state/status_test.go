@@ -51,19 +51,39 @@ func TestUsageLimitsLatestReportSurvivesSessionExpiry(t *testing.T) {
 	}
 }
 
-func TestRemoteUsageReportsDoNotChangeLocalUsageRows(t *testing.T) {
+func TestUsageReportsAreIsolatedByOrigin(t *testing.T) {
 	store := NewStatusStore(nil)
-	store.Ingest(map[string]any{"type": "usage_report", "origin": "remote-a", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(10)}})
-	if got := store.Summary().UsageLimits; len(got) != 0 {
-		t.Fatalf("remote usage report changed local rows: %#v", got)
-	}
-	store.Ingest(map[string]any{"type": "session_status", "origin": "remote-a", "sessionId": "remote-a/claude:session", "rateLimits": map[string]any{"fiveHour": float64(20)}})
+	store.Ingest(map[string]any{"type": "usage_report", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(5)}})
+	store.Ingest(map[string]any{"type": "usage_report", "agent": "codex", "family": "codex", "rateLimits": map[string]any{"fiveHour": float64(7)}})
+	store.Ingest(map[string]any{"type": "usage_report", "origin": "work", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(10)}})
+	store.Ingest(map[string]any{"type": "session_status", "origin": "home", "agent": "codex", "sessionId": "home/codex:session", "rateLimits": map[string]any{"fiveHour": float64(20)}})
 	summary := store.Summary()
-	if len(summary.UsageLimits) != 0 {
-		t.Fatalf("remote session rate limits changed local rows: %#v", summary.UsageLimits)
+	if len(summary.UsageLimits) != 4 {
+		t.Fatalf("expected local and three independent client rows: %#v", summary.UsageLimits)
+	}
+	if summary.UsageLimits[0].Origin != "" || *summary.UsageLimits[0].FiveHour != 5 || summary.UsageLimits[1].Origin != "" || *summary.UsageLimits[1].FiveHour != 7 || summary.UsageLimits[2].Origin != "home" || *summary.UsageLimits[2].FiveHour != 20 || summary.UsageLimits[3].Origin != "work" || *summary.UsageLimits[3].FiveHour != 10 {
+		t.Fatalf("rows were not isolated and ordered: %#v", summary.UsageLimits)
 	}
 	if len(summary.Sessions) != 1 || summary.Sessions[0].RateLimits == nil || summary.Sessions[0].RateLimits.FiveHour == nil || *summary.Sessions[0].RateLimits.FiveHour != 20 {
 		t.Fatalf("remote session should retain its own rate limits: %#v", summary.Sessions)
+	}
+}
+
+func TestRemoveUsageLimitsByOrigin(t *testing.T) {
+	store := NewStatusStore(nil)
+	store.Ingest(map[string]any{"type": "usage_report", "origin": "work", "agent": "claude", "family": "claude"})
+	store.Ingest(map[string]any{"type": "usage_report", "origin": "work", "agent": "codex", "family": "codex"})
+	store.Ingest(map[string]any{"type": "usage_report", "agent": "claude", "family": "claude"})
+	event := store.RemoveUsageLimitsByOrigin("work")
+	if event == nil || event["type"] != "usage_limits_removed" || event["origin"] != "work" {
+		t.Fatalf("missing removal broadcast event: %#v", event)
+	}
+	rows := store.Summary().UsageLimits
+	if len(rows) != 1 || rows[0].Origin != "" {
+		t.Fatalf("client rows remain after removal: %#v", rows)
+	}
+	if event := store.RemoveUsageLimitsByOrigin("work"); event != nil {
+		t.Fatalf("unexpected duplicate removal event: %#v", event)
 	}
 }
 

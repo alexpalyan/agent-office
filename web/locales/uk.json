@@ -92,6 +92,7 @@
       "usageLeft": "залишилося {percent}%",
       "usageUsed": "використано {percent}%",
       "usageResets": "скидання через {countdown} ({time})",
+      "usageUpdated": "оновлено {age} тому",
       "usageClaude": "Claude",
       "usageCodex": "Codex",
       "usageAntigravity": "Antigravity",

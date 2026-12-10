@@ -315,7 +315,7 @@ export interface ServerHealth {
 }
 
 export interface OfficeEvent {
-  type: 'agent_spawned' | 'agent_working' | 'agent_completed' | 'mcp_call' | 'mcp_done' | 'new_hire' | 'chat_message' | 'chat_typing' | 'chat_reaction' | 'chat_seen' | 'inbox_update' | 'variant_change' | 'session_started' | 'session_ended' | 'session_status' | 'agent_status' | 'usage_report' | 'snapshot'
+  type: 'agent_spawned' | 'agent_working' | 'agent_completed' | 'mcp_call' | 'mcp_done' | 'new_hire' | 'chat_message' | 'chat_typing' | 'chat_reaction' | 'chat_seen' | 'inbox_update' | 'variant_change' | 'session_started' | 'session_ended' | 'session_status' | 'agent_status' | 'usage_report' | 'usage_limits_removed' | 'snapshot'
     // The turn events (UserPromptSubmit, Stop, PermissionRequest/Notification, StopFailure, Pre/PostCompact, CwdChanged, PostModelSwitch),
     // session_main (a server-side change: a hand lowered by a tool result or the timeout) and
     // session_tool_done (main-thread PostToolUse / PostToolBatch, the input that lowers a hand)
@@ -416,6 +416,7 @@ export interface OfficeEvent {
   totals?: MeterTotals
   usageLimits?: import('./meters').UsageLimit[]
   usageLimit?: import('./meters').UsageLimit
+  origin?: string
   removed?: boolean
   agents?: AgentStatus[]
   sender?: string

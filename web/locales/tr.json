@@ -90,6 +90,7 @@
       "usageLeft": "{percent}% left",
       "usageUsed": "{percent}% used",
       "usageResets": "sıfırlanmaya {countdown} ({time})",
+      "usageUpdated": "{age} önce güncellendi",
       "usageClaude": "Claude",
       "usageCodex": "Codex",
       "usageAntigravity": "Antigravity",

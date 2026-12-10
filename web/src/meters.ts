@@ -37,6 +37,7 @@ export interface RateLimitStatus {
 }
 
 export interface UsageLimit {
+  origin?: string
   agent: string
   family: string
   fiveHour?: number
@@ -171,16 +172,34 @@ export function dispatchMeters(event: OfficeEvent) {
 
 function mergeUsageLimit(rows: UsageLimit[], report?: UsageLimit): UsageLimit[] {
   if (!report?.agent || !report.family) return rows
-  const key = `${report.agent}:${report.family}`
-  const old = rows.find(item => `${item.agent}:${item.family}` === key)
+  const key = `${report.origin ?? ''}:${report.agent}:${report.family}`
+  const old = rows.find(item => `${item.origin ?? ''}:${item.agent}:${item.family}` === key)
   if (old && old.updatedAt > report.updatedAt) return rows
-  return sortUsageLimits([...rows.filter(item => `${item.agent}:${item.family}` !== key), report])
+  return sortUsageLimits([...rows.filter(item => `${item.origin ?? ''}:${item.agent}:${item.family}` !== key), report])
 }
 
 export function sortUsageLimits(rows: UsageLimit[]): UsageLimit[] {
   const agentOrder: Record<string, number> = { claude: 0, codex: 1, antigravity: 2 }
   const familyOrder: Record<string, number> = { claude: 0, codex: 0, gemini: 0, 'third-party': 1 }
-  return rows.slice().sort((a, b) => (agentOrder[a.agent] ?? 99) - (agentOrder[b.agent] ?? 99) || (familyOrder[a.family] ?? 99) - (familyOrder[b.family] ?? 99))
+  return rows.slice().sort((a, b) => {
+    const ao = a.origin ?? '', bo = b.origin ?? ''
+    if (!ao && bo) return -1
+    if (!bo && ao) return 1
+    return ao.localeCompare(bo) || (agentOrder[a.agent] ?? 99) - (agentOrder[b.agent] ?? 99) || (familyOrder[a.family] ?? 99) - (familyOrder[b.family] ?? 99)
+  })
+}
+
+export interface UsageLimitGroup { origin?: string; rows: UsageLimit[] }
+
+export function groupUsageLimits(rows: UsageLimit[]): UsageLimitGroup[] {
+  const visible = sortUsageLimits(rows.filter(shouldShowUsageLimit))
+  const groups: UsageLimitGroup[] = []
+  const local = visible.filter(row => !row.origin)
+  if (local.length) groups.push({ rows: local })
+  for (const origin of [...new Set(visible.map(row => row.origin).filter((value): value is string => Boolean(value)))].sort((a, b) => a.localeCompare(b))) {
+    groups.push({ origin, rows: visible.filter(row => row.origin === origin) })
+  }
+  return groups
 }
 
 // ---------------------------------------------------------------------------
@@ -241,6 +260,10 @@ export function reduceMeters(prev: MetersState, event: OfficeEvent): MetersState
       const rows = mergeUsageLimit(prev.usageLimits, report)
       return rows === prev.usageLimits ? prev : { ...prev, usageLimits: rows }
     }
+    case 'usage_limits_removed': {
+      if (!event.origin || !prev.usageLimits.some(row => row.origin === event.origin)) return prev
+      return { ...prev, usageLimits: prev.usageLimits.filter(row => row.origin !== event.origin) }
+    }
     default:
       return prev
   }
@@ -291,6 +314,19 @@ export function formatUsageCountdown(resetAtSeconds: number, nowSeconds = Date.n
     days: Math.floor(seconds / 86400),
     hours: Math.floor((seconds % 86400) / 3600),
   })
+}
+
+export function formatUsageAge(updatedAtMs: number, nowMs = Date.now()): string {
+  const elapsed = Math.max(0, (nowMs - updatedAtMs) / 1000)
+  const age = elapsed < 60 ? t('ui.meters.usageResetUnderMinute')
+    : elapsed < 3600 ? t('ui.meters.usageResetMinutes', { minutes: Math.floor(elapsed / 60) })
+      : elapsed < 86400 ? t('ui.meters.usageResetHours', { hours: Math.floor(elapsed / 3600), minutes: Math.floor((elapsed % 3600) / 60) })
+        : t('ui.meters.usageResetDays', { days: Math.floor(elapsed / 86400), hours: Math.floor((elapsed % 86400) / 3600) })
+  return t('ui.meters.usageUpdated', { age })
+}
+
+export function usageLimitUpdatedLabel(limit: UsageLimit, nowMs = Date.now()): string | null {
+  return limit.origin ? formatUsageAge(limit.updatedAt, nowMs) : null
 }
 
 export function hasUsageData(limit: UsageLimit): boolean {

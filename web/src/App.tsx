@@ -796,7 +796,7 @@ const App: React.FC = () => {
       return
     }
     // Session meters and office-level plan usage share the status feed store.
-    if (action.type === 'session_status' || action.type === 'agent_status' || action.type === 'usage_report') {
+    if (action.type === 'session_status' || action.type === 'agent_status' || action.type === 'usage_report' || action.type === 'usage_limits_removed') {
       dispatchMeters(action)
       return
     }
