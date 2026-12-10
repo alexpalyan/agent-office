@@ -30,6 +30,7 @@ import {
 } from '../permissions'
 import { playNeedsYou } from '../sounds'
 import { useT } from '../i18n'
+import { rawSessionId } from '../tools'
 import ErrorBoundary from './ErrorBoundary'
 
 interface PermissionCardsProps {
@@ -115,7 +116,7 @@ const PermissionCards: React.FC<PermissionCardsProps> = ({ cards, dispatch, read
         const where = [card.project ?? card.sessionId.slice(0, 8), card.sessionTitle].filter(Boolean).join(' · ')
         const busy = !!card.sent || !!card.resolved
         const suggestions = Array.isArray(card.suggestions) ? card.suggestions : []
-        const isCodex = card.sessionId.startsWith('codex:')
+        const isCodex = rawSessionId(card.sessionId)?.startsWith('codex:') ?? false
         return (
           <ErrorBoundary key={card.id} name={`PermissionCard:${card.id}`}>
             <div

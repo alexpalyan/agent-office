@@ -18,6 +18,7 @@ func testPaths(t *testing.T) Paths {
 		CodexHooks:     filepath.Join(root, ".codex", "hooks.json"),
 		GeminiSettings: filepath.Join(root, ".gemini", "settings.json"),
 		AgyHooks:       filepath.Join(root, ".gemini", "config", "hooks.json"),
+		AgySettings:    filepath.Join(root, ".gemini", "antigravity-cli", "settings.json"),
 	}
 }
 
@@ -758,5 +759,43 @@ func TestResolveHookBinaryAndLaunchAgentParity(t *testing.T) {
 		ExePath:     exePath,
 	}); err == nil {
 		t.Fatalf("expected error for missing --bin-path")
+	}
+}
+
+func TestAntigravityStatusLinePreservesAndRestoresCustomCommand(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.AgySettings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.AgySettings, []byte(`{"theme":"dark","statusLine":{"type":"command","command":"my-status"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := InstallAgyStatusLine(paths, "/tmp/agent-office", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed {
+		t.Fatal("expected settings to change")
+	}
+	data, err := os.ReadFile(paths.AgySettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"stack_with_default": true`) || !strings.Contains(string(data), `status-line --agent antigravity`) {
+		t.Fatalf("status line not installed: %s", data)
+	}
+	prev, err := os.ReadFile(filepath.Join(paths.OfficeHome, "statusline-prev-antigravity"))
+	if err != nil || strings.TrimSpace(string(prev)) != "my-status" {
+		t.Fatalf("custom command not backed up: %q %v", prev, err)
+	}
+	if _, err := UninstallAgyStatusLine(paths, false); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(paths.AgySettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"command": "my-status"`) || strings.Contains(string(data), `stack_with_default`) {
+		t.Fatalf("custom status line not restored: %s", data)
 	}
 }

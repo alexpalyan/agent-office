@@ -17,6 +17,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { probeImage, subscribeIncidentAssets } from './incidentAssets'
+import { rawSessionId } from './tools'
 
 export type MainTool = 'claude' | 'codex' | 'antigravity' | 'gemini'
 
@@ -50,11 +51,12 @@ const SPRITE_DIR = '/sprites/characters'
 
 /** The tool a session belongs to, read from its id. */
 export function toolOfSession(sessionId: string | undefined): MainTool | null {
-  if (!sessionId) return null
-  if (sessionId.startsWith('codex:')) return 'codex'
-  if (sessionId.startsWith('antigravity:')) return 'antigravity'
-  if (sessionId.startsWith('gemini:')) return 'gemini'
-  if (/^[A-Za-z]+:/.test(sessionId)) return null // another tool (kimi:, ...): no rules yet
+  const rawId = rawSessionId(sessionId)
+  if (!rawId) return null
+  if (rawId.startsWith('codex:')) return 'codex'
+  if (rawId.startsWith('antigravity:')) return 'antigravity'
+  if (rawId.startsWith('gemini:')) return 'gemini'
+  if (/^[A-Za-z]+:/.test(rawId)) return null // another tool (kimi:, ...): no rules yet
   return 'claude'
 }
 

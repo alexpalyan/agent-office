@@ -1,8 +1,8 @@
 /**
- * meters.ts — "Payroll, electricity and memory": the live cost, token-burn
- * and context-window meters fed by the Claude Code status line through the
- * server (server/status.js: POST /status → session_status / agent_status
- * broadcasts, plus `statuses` in the WS snapshot). A session with hooks but
+ * meters.ts — session cost, token-burn, context-window and account quota
+ * meters fed by local agent reports through the server (POST /status →
+ * session_status / agent_status / usage_report broadcasts, plus `statuses`
+ * in the WS snapshot). A session with hooks but
  * no status line arrives the same way with `source: 'transcript'`: MEMORY
  * estimated from its transcript, nothing else (see the estimate helpers).
  *
@@ -34,6 +34,17 @@ export interface RateLimitStatus {
   fiveHourResetsAt?: number
   sevenDayResetsAt?: number
   spendLimitResetsAt?: number
+}
+
+export interface UsageLimit {
+  origin?: string
+  agent: string
+  family: string
+  fiveHour?: number
+  fiveHourResetsAt?: number
+  sevenDay?: number
+  sevenDayResetsAt?: number
+  updatedAt: number
 }
 
 export interface BurnRate {
@@ -111,6 +122,7 @@ export interface MetersState {
   /** Most recently updated first */
   sessions: SessionStatus[]
   totals: MeterTotals | null
+  usageLimits: UsageLimit[]
 }
 
 export type Tone = 'ok' | 'warn' | 'danger'
@@ -118,7 +130,7 @@ export type Tone = 'ok' | 'warn' | 'danger'
 /** Context above this posts "Claude's desk is getting cluttered" once per session */
 export const CLUTTER_THRESHOLD = 85
 
-const EMPTY: MetersState = { sessions: [], totals: null }
+const EMPTY: MetersState = { sessions: [], totals: null, usageLimits: [] }
 
 // ---------------------------------------------------------------------------
 // Store
@@ -158,6 +170,38 @@ export function dispatchMeters(event: OfficeEvent) {
   }
 }
 
+function mergeUsageLimit(rows: UsageLimit[], report?: UsageLimit): UsageLimit[] {
+  if (!report?.agent || !report.family) return rows
+  const key = `${report.origin ?? ''}:${report.agent}:${report.family}`
+  const old = rows.find(item => `${item.origin ?? ''}:${item.agent}:${item.family}` === key)
+  if (old && old.updatedAt > report.updatedAt) return rows
+  return sortUsageLimits([...rows.filter(item => `${item.origin ?? ''}:${item.agent}:${item.family}` !== key), report])
+}
+
+export function sortUsageLimits(rows: UsageLimit[]): UsageLimit[] {
+  const agentOrder: Record<string, number> = { claude: 0, codex: 1, antigravity: 2 }
+  const familyOrder: Record<string, number> = { claude: 0, codex: 0, gemini: 0, 'third-party': 1 }
+  return rows.slice().sort((a, b) => {
+    const ao = a.origin ?? '', bo = b.origin ?? ''
+    if (!ao && bo) return -1
+    if (!bo && ao) return 1
+    return ao.localeCompare(bo) || (agentOrder[a.agent] ?? 99) - (agentOrder[b.agent] ?? 99) || (familyOrder[a.family] ?? 99) - (familyOrder[b.family] ?? 99)
+  })
+}
+
+export interface UsageLimitGroup { origin?: string; rows: UsageLimit[] }
+
+export function groupUsageLimits(rows: UsageLimit[]): UsageLimitGroup[] {
+  const visible = sortUsageLimits(rows.filter(shouldShowUsageLimit))
+  const groups: UsageLimitGroup[] = []
+  const local = visible.filter(row => !row.origin)
+  if (local.length) groups.push({ rows: local })
+  for (const origin of [...new Set(visible.map(row => row.origin).filter((value): value is string => Boolean(value)))].sort((a, b) => a.localeCompare(b))) {
+    groups.push({ origin, rows: visible.filter(row => row.origin === origin) })
+  }
+  return groups
+}
+
 // ---------------------------------------------------------------------------
 // Reducer (pure)
 // ---------------------------------------------------------------------------
@@ -184,13 +228,13 @@ export function reduceMeters(prev: MetersState, event: OfficeEvent): MetersState
       // after a server restart must not keep rows the server forgot)
       if (event.statuses) {
         const sessions = event.statuses.filter(s => s?.sessionId).slice().sort(byRecency)
-        return { sessions, totals: event.totals ?? totalsOf(sessions) }
+        return { sessions, totals: event.totals ?? totalsOf(sessions), usageLimits: event.usageLimits ? sortUsageLimits(event.usageLimits) : prev.usageLimits }
       }
       if (!event.sessionId) return prev
       if (event.removed) {
         if (!prev.sessions.some(s => s.sessionId === event.sessionId)) return prev
         const sessions = prev.sessions.filter(s => s.sessionId !== event.sessionId)
-        return { sessions, totals: event.totals ?? totalsOf(sessions) }
+        return { sessions, totals: event.totals ?? totalsOf(sessions), usageLimits: mergeUsageLimit(prev.usageLimits, event.usageLimit) }
       }
       if (!event.session) return prev
       const existing = prev.sessions.find(s => s.sessionId === event.sessionId)
@@ -201,7 +245,7 @@ export function reduceMeters(prev: MetersState, event: OfficeEvent): MetersState
         agents: event.session.agents?.length ? event.session.agents : existing?.agents,
       }
       const sessions = [...prev.sessions.filter(s => s.sessionId !== event.sessionId), next].sort(byRecency)
-      return { sessions, totals: event.totals ?? totalsOf(sessions) }
+      return { sessions, totals: event.totals ?? totalsOf(sessions), usageLimits: mergeUsageLimit(prev.usageLimits, event.usageLimit) }
     }
     case 'agent_status': {
       if (!event.sessionId || !event.agents) return prev
@@ -209,6 +253,16 @@ export function reduceMeters(prev: MetersState, event: OfficeEvent): MetersState
       if (!existing) return prev
       const sessions = prev.sessions.map(s => (s.sessionId === event.sessionId ? { ...s, agents: event.agents } : s))
       return { ...prev, sessions }
+    }
+    case 'usage_report': {
+      const report = event.usageLimit
+      if (!report?.agent || !report.family) return prev
+      const rows = mergeUsageLimit(prev.usageLimits, report)
+      return rows === prev.usageLimits ? prev : { ...prev, usageLimits: rows }
+    }
+    case 'usage_limits_removed': {
+      if (!event.origin || !prev.usageLimits.some(row => row.origin === event.origin)) return prev
+      return { ...prev, usageLimits: prev.usageLimits.filter(row => row.origin !== event.origin) }
     }
     default:
       return prev
@@ -229,6 +283,83 @@ export function contextTone(used: number | null | undefined): Tone {
 
 /** Rate-limit windows use the same thresholds */
 export const rateTone = contextTone
+
+/** Quota row colors are based on remaining availability. */
+export function usageLimitTone(remaining: number | null | undefined): Tone {
+  if (remaining == null) return 'ok'
+  if (remaining < 20) return 'danger'
+  if (remaining < 40) return 'warn'
+  return 'ok'
+}
+
+export function usageRemaining(used: number | undefined, resetsAt: number | undefined, nowSeconds = Date.now() / 1000): number | null {
+  if (used == null || !Number.isFinite(used)) return null
+  if (resetsAt != null && resetsAt > 0 && resetsAt <= nowSeconds) return 100
+  return Math.max(0, Math.min(100, 100 - used))
+}
+
+/** Localized quota countdown: day, hour and minute labels come from the active locale. */
+export function formatUsageCountdown(resetAtSeconds: number, nowSeconds = Date.now() / 1000): string | null {
+  const seconds = resetAtSeconds - nowSeconds
+  if (!Number.isFinite(seconds) || seconds <= 0) return null
+  if (seconds < 60) return t('ui.meters.usageResetUnderMinute')
+  if (seconds < 60 * 60) return t('ui.meters.usageResetMinutes', { minutes: Math.floor(seconds / 60) })
+  if (seconds < 24 * 60 * 60) {
+    return t('ui.meters.usageResetHours', {
+      hours: Math.floor(seconds / 3600),
+      minutes: Math.floor((seconds % 3600) / 60),
+    })
+  }
+  return t('ui.meters.usageResetDays', {
+    days: Math.floor(seconds / 86400),
+    hours: Math.floor((seconds % 86400) / 3600),
+  })
+}
+
+export function formatUsageAge(updatedAtMs: number, nowMs = Date.now()): string {
+  const elapsed = Math.max(0, (nowMs - updatedAtMs) / 1000)
+  const age = elapsed < 60 ? t('ui.meters.usageResetUnderMinute')
+    : elapsed < 3600 ? t('ui.meters.usageResetMinutes', { minutes: Math.floor(elapsed / 60) })
+      : elapsed < 86400 ? t('ui.meters.usageResetHours', { hours: Math.floor(elapsed / 3600), minutes: Math.floor((elapsed % 3600) / 60) })
+        : t('ui.meters.usageResetDays', { days: Math.floor(elapsed / 86400), hours: Math.floor((elapsed % 86400) / 3600) })
+  return t('ui.meters.usageUpdated', { age })
+}
+
+export function usageLimitUpdatedLabel(limit: UsageLimit, nowMs = Date.now()): string | null {
+  return limit.origin ? formatUsageAge(limit.updatedAt, nowMs) : null
+}
+
+export function hasUsageData(limit: UsageLimit): boolean {
+  return limit.fiveHour != null || limit.sevenDay != null
+}
+
+export function shouldShowUsageLimit(limit: UsageLimit, nowSeconds = Date.now() / 1000): boolean {
+  if (!hasUsageData(limit)) return false
+  if (limit.agent !== 'antigravity' || limit.family !== 'third-party') return true
+  return [
+    usageRemaining(limit.fiveHour, limit.fiveHourResetsAt, nowSeconds),
+    usageRemaining(limit.sevenDay, limit.sevenDayResetsAt, nowSeconds),
+  ].some(remaining => remaining != null && remaining < 100)
+}
+
+export function usageLimitLabel(agent: string, family: string): string {
+  if (agent === 'antigravity') {
+    return family === 'third-party'
+      ? `${t('ui.meters.usageAntigravity')} ${t('ui.meters.usageThirdParty')}`
+      : t('ui.meters.usageAntigravity')
+  }
+  if (agent === 'claude') return t('ui.meters.usageClaude')
+  if (agent === 'codex') return t('ui.meters.usageCodex')
+  return agent
+}
+
+export function readSessionsExpanded(storage: Pick<Storage, 'getItem'>): boolean {
+  try { return storage.getItem('meters-sessions-expanded') === 'true' } catch { return false }
+}
+
+export function writeSessionsExpanded(storage: Pick<Storage, 'setItem'>, expanded: boolean): void {
+  try { storage.setItem('meters-sessions-expanded', String(expanded)) } catch { /* storage may be disabled */ }
+}
 
 export function formatMoney(usd: number): string {
   if (!Number.isFinite(usd) || usd <= 0) return '$0.00'

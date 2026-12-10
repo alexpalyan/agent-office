@@ -82,7 +82,21 @@
       "needsStatusLine": "需要 status line",
       "perMin": "{amount}/分鐘",
       "tokPerMin": "tok/分鐘",
-      "rateShort": "5h {percent}%",
+      "usageTitle": "Plan usage",
+      "usage5h": "5-hour",
+      "usageWeek": "Weekly",
+      "usageTip5h": "5小時",
+      "usageTipWeek": "週",
+      "showSessions": "Show sessions ({count})",
+      "hideSessions": "Hide sessions ({count})",
+      "usageLeft": "{percent}% left",
+      "usageUsed": "{percent}% used",
+      "usageResets": "將在 {countdown} 後重置（{time}）",
+      "usageUpdated": "{age}前更新",
+      "usageClaude": "Claude",
+      "usageCodex": "Codex",
+      "usageAntigravity": "Antigravity",
+      "usageThirdParty": "GPT/CC",
       "sessions_other": "{count} 個 session",
       "estimateMarker": "估",
       "tip": {
@@ -100,12 +114,7 @@
         "effort": " · effort {effort}",
         "over200k": " · 超過 200k",
         "claudeCode": " · Claude Code {version}",
-        "costLine": "{amount} · {duration} · session {id}",
-        "rateHead": "用量限制（claude.ai 訂閱）",
-        "rate5h": "5 小時區間已用 {percent}%",
-        "rate7d": "7 天區間已用 {percent}%",
-        "resets": " · 重置時間 {time}",
-        "spendLimit": "花費額度已用 {percent}%"
+        "costLine": "{amount} · {duration} · session {id}"
       },
       "clutter": "🗂️ Claude 的桌面有點亂了 — {session} 上下文已達 {percent}%",
       "clutterEstimated": "🗂️ Claude 的桌面有點亂了 — {session} 上下文已達 {percent}%（估算值）",
@@ -127,7 +136,11 @@
         "electricityHead": "電力需要 status line — Claude Code 只會把每分鐘 tokens 回報給 statusLine 指令",
         "none_other": "這 {count} 個 session 未註冊 status line（外掛安裝或 claude -p）；記憶體為逐字稿估算值",
         "register": "註冊方式：{command}"
-      }
+      },
+      "usageResetUnderMinute": "< 1分鐘",
+      "usageResetMinutes": "{minutes}分鐘",
+      "usageResetHours": "{hours}小時 {minutes}分鐘",
+      "usageResetDays": "{days}天 {hours}小時"
     },
     "rooms": {
       "mainOffice": "主辦公室",

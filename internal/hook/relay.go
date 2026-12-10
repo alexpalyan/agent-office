@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -109,6 +110,83 @@ func RunRelay(c *Client, tool, event string, stdin io.Reader, stdout io.Writer) 
 		path += "?event=" + safeEv
 	}
 	_, _, _ = c.DoSigned(http.MethodPost, path, raw, DefaultTimeout)
+	if tool == "codex" {
+		if rollout := codexRolloutPath(c.HomeDir, tools.Short(payload["transcript_path"], 400)); rollout != "" {
+			if limits := ReadCodexUsageTail(rollout); len(limits) > 0 {
+				postUsageReport(c, "codex", "codex", limits)
+			}
+		}
+	}
+}
+
+func codexRolloutPath(_ string, path string) string {
+	if path == "" {
+		return ""
+	}
+	root := os.Getenv("CODEX_HOME")
+	if root == "" {
+		userHome, err := os.UserHomeDir()
+		if err != nil || userHome == "" {
+			return ""
+		}
+		root = filepath.Join(userHome, ".codex")
+	}
+	root, err := filepath.Abs(filepath.Join(root, "sessions"))
+	if err != nil {
+		return ""
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+		return ""
+	}
+	base := filepath.Base(path)
+	if !strings.HasPrefix(base, "rollout-") || !strings.HasSuffix(base, ".jsonl") {
+		return ""
+	}
+	return path
+}
+
+func postUsageReport(c *Client, agent, family string, limits map[string]any) {
+	if c == nil || c.Token == "" || len(limits) == 0 {
+		return
+	}
+	body, err := json.Marshal(map[string]any{"type": "usage_report", "agent": agent, "family": family, "rateLimits": limits})
+	if err != nil {
+		return
+	}
+	_, _, _ = c.DoSigned(http.MethodPost, "/status", body, DefaultTimeout)
+}
+
+// RunAntigravityStatusLine consumes the agy statusLine event and reports quotas silently.
+func RunAntigravityStatusLine(c *Client, stdin io.Reader, stdout io.Writer) int {
+	if c == nil {
+		return 0
+	}
+	raw, err := io.ReadAll(io.LimitReader(stdin, MaxStdinBytes))
+	if err != nil {
+		return 0
+	}
+	prevPath := filepath.Join(c.HomeDir, "statusline-prev-antigravity")
+	if prev, err := os.ReadFile(prevPath); err == nil && strings.TrimSpace(string(prev)) != "" {
+		cmd := exec.Command("bash", "-c", strings.TrimSpace(string(prev)))
+		cmd.Stdin = bytes.NewReader(raw)
+		if out, err := cmd.Output(); err == nil && len(out) > 0 {
+			_, _ = stdout.Write(out)
+			if !bytes.HasSuffix(out, []byte("\n")) {
+				_, _ = fmt.Fprintln(stdout)
+			}
+		}
+	}
+	if c.Token != "" {
+		for family, limits := range ParseAntigravityUsage(raw) {
+			postUsageReport(c, "antigravity", family, limits)
+		}
+	}
+	return 0
 }
 
 func runCodexPermissionRequest(c *Client, raw []byte, stdout io.Writer) {

@@ -795,8 +795,8 @@ const App: React.FC = () => {
       dispatchIncident({ type: 'command', at: Date.now(), cmd: action.variant === 'incident' ? 'incident' : 'all-clear', reason: 'remote' })
       return
     }
-    // Payroll / electricity / memory (the status-line feed): its own store, no agent involved
-    if (action.type === 'session_status' || action.type === 'agent_status') {
+    // Session meters and office-level plan usage share the status feed store.
+    if (action.type === 'session_status' || action.type === 'agent_status' || action.type === 'usage_report' || action.type === 'usage_limits_removed') {
       dispatchMeters(action)
       return
     }

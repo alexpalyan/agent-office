@@ -279,6 +279,11 @@ func (s *Server) handlePostClientRevoke(w http.ResponseWriter, _ *http.Request, 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown client: " + name})
 		return
 	}
+	if s.office != nil && s.office.Status != nil && s.hub != nil {
+		if event := s.office.Status.RemoveUsageLimitsByOrigin(name); event != nil {
+			s.hub.Broadcast(event)
+		}
+	}
 	if s.hub != nil {
 		s.hub.CloseByClient(name)
 	}

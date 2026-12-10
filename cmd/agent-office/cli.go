@@ -499,6 +499,7 @@ func runInstallHooks(args []string, uninstall bool) {
 	failed := claudeErr != nil && !uninstall
 	for _, t := range targets {
 		var res install.Result
+		var extraResults []install.Result
 		var opErr error
 		var modChanges []string
 		if t == "claude" && (uninstall || *noStatus) {
@@ -520,8 +521,22 @@ func runInstallHooks(args []string, uninstall bool) {
 		} else {
 			if uninstall {
 				res, opErr = install.UninstallTool(t, paths, opts)
+				if t == "antigravity" && opErr == nil {
+					var sl install.Result
+					sl, opErr = install.UninstallAgyStatusLine(paths, *dryRun)
+					if opErr == nil {
+						extraResults = append(extraResults, sl)
+					}
+				}
 			} else {
 				res, opErr = install.InstallTool(t, paths, opts)
+				if t == "antigravity" && !*noStatus && opErr == nil {
+					var sl install.Result
+					sl, opErr = install.InstallAgyStatusLine(paths, hookBinPath, *dryRun)
+					if opErr == nil {
+						extraResults = append(extraResults, sl)
+					}
+				}
 			}
 		}
 		if opErr != nil {
@@ -543,24 +558,9 @@ func runInstallHooks(args []string, uninstall bool) {
 				res.Changed = true
 			}
 		}
-		action := "unchanged"
-		if res.Changed {
-			if *dryRun {
-				action = "would update"
-			} else if uninstall {
-				action = "removed"
-			} else {
-				action = "updated"
-			}
-		}
-		fmt.Printf("[%s] %s (%s)\n", res.Tool, action, res.File)
-		if *dryRun {
-			for _, ch := range res.Changes {
-				fmt.Printf("  - %s\n", ch)
-			}
-		}
-		for _, note := range res.Notes {
-			fmt.Printf("  note: %s\n", note)
+		printInstallResult(os.Stdout, res, *dryRun, uninstall)
+		for _, extra := range extraResults {
+			printInstallResult(os.Stdout, extra, *dryRun, uninstall)
 		}
 	}
 	if uninstall && !*dryRun {
@@ -572,6 +572,28 @@ func runInstallHooks(args []string, uninstall bool) {
 	}
 	if failed {
 		os.Exit(1)
+	}
+}
+
+func printInstallResult(out io.Writer, res install.Result, dryRun, uninstall bool) {
+	action := "unchanged"
+	if res.Changed {
+		if dryRun {
+			action = "would update"
+		} else if uninstall {
+			action = "removed"
+		} else {
+			action = "updated"
+		}
+	}
+	fmt.Fprintf(out, "[%s] %s (%s)\n", res.Tool, action, res.File)
+	if dryRun {
+		for _, ch := range res.Changes {
+			fmt.Fprintf(out, "  - %s\n", ch)
+		}
+	}
+	for _, note := range res.Notes {
+		fmt.Fprintf(out, "  note: %s\n", note)
 	}
 }
 

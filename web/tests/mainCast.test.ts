@@ -1,6 +1,7 @@
 /** mainCast.ts - a session's own agent is drawn by its tool and model. */
 import { describe, expect, it } from 'vitest'
 import { _setMainCastSpriteForTests, mainSpriteBase, ruleSprite, toolOfSession } from '../src/mainCast'
+import { rawSessionId } from '../src/tools'
 
 describe('toolOfSession', () => {
   it('reads the tool from the session id', () => {
@@ -8,6 +9,12 @@ describe('toolOfSession', () => {
     expect(toolOfSession('antigravity:fb92cc5f')).toBe('antigravity')
     expect(toolOfSession('4a0e9041-7e5f-41a1-aa34-f4a5b59c85b5')).toBe('claude')
     expect(toolOfSession('gemini:abc')).toBe('gemini')
+    expect(toolOfSession('work/codex:cx-1')).toBe('codex')
+    expect(toolOfSession('work/antigravity:agy-1')).toBe('antigravity')
+    expect(toolOfSession('work/gemini:gem-1')).toBe('gemini')
+    expect(toolOfSession('work/4a0e9041-7e5f-41a1-aa34-f4a5b59c85b5')).toBe('claude')
+    expect(rawSessionId('work/gemini:gem-1')).toBe('gemini:gem-1')
+    expect(rawSessionId('codex:cx-1')).toBe('codex:cx-1')
     expect(toolOfSession('kimi:abc')).toBeNull()
     expect(toolOfSession(undefined)).toBeNull()
   })

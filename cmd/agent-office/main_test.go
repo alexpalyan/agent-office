@@ -25,6 +25,40 @@ func execDoctorTest(rt config.Runtime, paths install.Paths, healthFn func(string
 	)
 }
 
+func TestInstallHooksPrintsSeparateAntigravityStatusLineResult(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AGENT_OFFICE_HOME", filepath.Join(home, ".agent-office"))
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	runInstallHooks([]string{"--tool", "antigravity", "--dry-run", "--bin-path", exe}, false)
+	_ = w.Close()
+	os.Stdout = oldStdout
+	output, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(output)
+	hooksRow := "[antigravity] would update (" + filepath.Join(home, ".gemini", "config", "hooks.json") + ")"
+	statusRow := "[antigravity] would update (" + filepath.Join(home, ".gemini", "antigravity-cli", "settings.json") + ")"
+	if !strings.Contains(text, hooksRow) || !strings.Contains(text, statusRow) || !strings.Contains(text, "  - set statusLine") {
+		t.Fatalf("expected separate hook and statusLine output with the statusLine change, got:\n%s", text)
+	}
+	if strings.Index(text, statusRow) < strings.Index(text, hooksRow) {
+		t.Fatalf("statusLine result should follow hooks result:\n%s", text)
+	}
+}
+
 func TestCheckClaudePluginReportsInstalledAndMissing(t *testing.T) {
 	for _, tc := range []struct {
 		name, output, want string

@@ -149,5 +149,12 @@ describe('the words on a card', () => {
     )
     expect(codexHtml).toContain('perm-btn terminal')
     expect(codexHtml).toContain('Answer in terminal')
+
+    const remoteCodex = { ...codex, sessionId: 'work/codex:cx-1' } as unknown as PendingPermission
+    const remoteCodexHtml = renderToStaticMarkup(
+      React.createElement(PermissionCards, { cards: [remoteCodex], dispatch: () => {} })
+    )
+    expect(remoteCodexHtml).toContain('perm-btn terminal')
+    expect(remoteCodexHtml).toContain('Answer in terminal')
   })
 })

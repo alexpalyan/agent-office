@@ -120,12 +120,24 @@ func runHook(args []string) {
 
 func runStatusLine(args []string) {
 	subagents := false
+	agent := ""
 	for _, a := range args {
 		if a == "--subagents" {
 			subagents = true
 		}
 	}
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--agent" {
+			agent = args[i+1]
+		}
+	}
 	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
+	if agent == "antigravity" {
+		if code := hook.RunAntigravityStatusLine(c, os.Stdin, os.Stdout); code != 0 {
+			os.Exit(code)
+		}
+		return
+	}
 	if code := hook.RunStatusLine(c, subagents, os.Stdin, os.Stdout); code != 0 {
 		os.Exit(code)
 	}

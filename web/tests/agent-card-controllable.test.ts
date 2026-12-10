@@ -48,4 +48,14 @@ describe('AgentCard Zentty badge', () => {
     expect(card(true, 'idle', true, 'codex')).not.toContain('Add to the current Codex turn')
     expect(card(true, 'working', true, 'claude')).not.toContain('Add to the current Codex turn')
   })
+
+  it('identifies a client Gemini session by its raw session id', () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+    const sessionId = 'work/gemini:61aa-session'
+    const remoteAgent = { ...agent, id: `main-${sessionId}`, sessionId } as Agent
+    const session: SessionInfo = { id: sessionId, state: 'active', controllable: false, stoppable: false, model: 'gemini-3.8-flash' }
+    const html = renderToStaticMarkup(React.createElement(AgentCard, { agentId: remoteAgent.id, agent: remoteAgent, sessions: [session], onClose: () => {} }))
+    expect(html).toContain('Gemini CLI')
+    expect(html).toContain('session gemini cli')
+  })
 })

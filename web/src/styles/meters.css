@@ -234,6 +234,24 @@
   font-variant-numeric: tabular-nums;
 }
 .meters-session:hover { background: rgba(255, 255, 255, 0.04); }
+.meters-usage { margin: 3px 0 5px; display: flex; flex-direction: column; gap: 2px; }
+.usage-head, .usage-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 6px; }
+.usage-head { color: var(--meter-label); font-size: 7px; text-align: center; }
+.usage-row { font-size: 8px; line-height: 13px; padding: 0 4px; border-radius: 3px; font-variant-numeric: tabular-nums; cursor: default; }
+.usage-row:hover { background: rgba(255,255,255,.04); }
+.usage-client-group { display: flex; flex-direction: column; gap: 2px; }
+.usage-group-title { color: var(--meter-label); font-size: 7px; line-height: 10px; padding: 2px 4px 0; }
+.usage-name { color: var(--meter-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-window { display: grid; grid-template-columns: minmax(0, 1fr) 34px; align-items: center; gap: 4px; }
+.usage-bar { height: 5px; border-radius: 3px; background: var(--meter-track); overflow: hidden; }
+.usage-bar-fill { display: block; height: 100%; background: var(--meter-ok); transition: width .5s ease; }
+.usage-window.tone-warn .usage-bar-fill { background: var(--meter-warn); }
+.usage-window.tone-warn .usage-pct { color: var(--meter-warn); }
+.usage-window.tone-danger .usage-bar-fill { background: var(--meter-danger); }
+.usage-window.tone-danger .usage-pct { color: var(--meter-danger); }
+.usage-pct { text-align: right; white-space: nowrap; color: var(--meter-sub); }
+.meters-sessions-toggle { margin: 4px 0 0; padding: 2px 4px; border: 0; background: transparent; color: var(--meter-sub); font: inherit; font-size: 8px; cursor: pointer; }
+.meters-sessions-toggle:hover { color: var(--meter-fg); }
 .ms-project { color: var(--meter-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ms-model   { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ms-bar {
