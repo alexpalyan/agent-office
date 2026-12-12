@@ -26,8 +26,11 @@ var AgyFileWriteTools = map[string]bool{
 	"edit_notebook":              true,
 }
 
-// AgyPassThroughTools lists read-only/UI agy tools that never wait on the office.
+// AgyPassThroughTools lists agy tools that never wait on an office permission decision.
 var AgyPassThroughTools = map[string]bool{
+	"schedule":              true,
+	"manage_task":           true,
+	"update_steps":          true,
 	"view_file":             true,
 	"view_file_outline":     true,
 	"view_code_item":        true,
@@ -172,7 +175,7 @@ func TranslateAntigravity(p map[string]any, event string, askOffice bool) []map[
 				cloneBase(base, "session_needs_you", fields),
 			}
 		}
-		if !askOffice {
+		if !askOffice || AgyPassThroughTools[tool] {
 			return []map[string]any{working}
 		}
 		permTool := tool

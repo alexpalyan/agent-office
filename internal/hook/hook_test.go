@@ -229,7 +229,7 @@ func TestClaudeStopPromptClaimProof(t *testing.T) {
 }
 
 func TestRelayAntigravityGeminiCodexAndSharedLists(t *testing.T) {
-	// Shared file-write tool must NOT wait on office even with both markers -> prints {"decision": "ask"}.
+	// File-write tools do not wait on office; agy keeps its own editor confirmation.
 	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -239,8 +239,8 @@ func TestRelayAntigravityGeminiCodexAndSharedLists(t *testing.T) {
 
 	var out bytes.Buffer
 	RunRelay(c, "antigravity", "PreToolUse", strings.NewReader(`{"conversationId":"c1","toolCall":{"name":"write_file"}}`), &out)
-	if out.String() != `{"decision": "ask"}` {
-		t.Fatalf("expected ask for write_file, got %q", out.String())
+	if out.String() != `{}` {
+		t.Fatalf("expected neutral reply for write_file, got %q", out.String())
 	}
 
 	// Gemini always prints {}.
@@ -269,6 +269,99 @@ func TestRelayAntigravityGeminiCodexAndSharedLists(t *testing.T) {
 	}
 	if !agySkipsPermissions(50, psMock) {
 		t.Fatalf("expected agySkipsPermissions=true")
+	}
+}
+
+func TestAgyOfficePermissionTimeoutFallsBackToTerminalAsk(t *testing.T) {
+	var nonce string
+	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			nonce = r.URL.Query().Get("nonce")
+			_ = json.NewEncoder(w).Encode(map[string]any{"permissionId": "abcdef01"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":   "pending",
+			"deadline": time.Now().Add(time.Minute).UnixMilli(),
+		})
+	}))
+	defer ts.Close()
+	if err := auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.WriteSecretFile(filepath.Join(home, "answer-agy-permissions"), "1"); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now()
+	var calls int
+	c.Now = func() time.Time {
+		calls++
+		return base.Add(time.Duration(calls) * time.Second)
+	}
+
+	var out bytes.Buffer
+	if relayAgyOfficeAnswer(c, "PreToolUse", []byte(`{"conversationId":"c1","toolCall":{"name":"run_command"}}`), &out, 3*time.Second) {
+		t.Fatal("pending office permission unexpectedly returned a decision")
+	}
+	if nonce == "" || out.String() != agyAsk {
+		t.Fatalf("expected office timeout to fall back to ask, nonce=%q stdout=%q", nonce, out.String())
+	}
+}
+
+func TestAgyPreToolUseUsesNeutralReplyAndSkipsOfficeForInternalTools(t *testing.T) {
+	t.Setenv("AGENT_OFFICE_RUN", "")
+	var requests []string
+	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.String())
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+	for i, name := range []string{"run_command", "update_steps"} {
+		if i == 1 {
+			if err := auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := auth.WriteSecretFile(filepath.Join(home, "answer-agy-permissions"), "1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		payload := `{"conversationId":"c1","toolCall":{"name":"` + name + `","args":{}}}`
+		RunRelay(c, "antigravity", "PreToolUse", strings.NewReader(payload), &out)
+		if out.String() != agyNeutral {
+			t.Fatalf("%s: expected neutral output, got %q", name, out.String())
+		}
+	}
+	if len(requests) != 2 {
+		t.Fatalf("expected normal event telemetry for both tools, got %v", requests)
+	}
+	for _, request := range requests {
+		if strings.Contains(request, "nonce=") {
+			t.Fatalf("internal tool opened an office permission request: %s", request)
+		}
+	}
+}
+
+func TestAgyDangerouslySkipPermissionsStillAllows(t *testing.T) {
+	t.Setenv("AGENT_OFFICE_RUN", "1")
+	c, _, ts := setupTestClient(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("skip-permissions hook unexpectedly contacted the office")
+	}))
+	defer ts.Close()
+	parent := os.Getppid()
+	lookup := func(pid int) string {
+		if pid == parent {
+			return "1 /usr/local/bin/agy --dangerously-skip-permissions"
+		}
+		return ""
+	}
+
+	var out bytes.Buffer
+	runRelayWithProcessLookup(c, "antigravity", "PreToolUse", strings.NewReader(
+		`{"conversationId":"c1","toolCall":{"name":"run_command"}}`,
+	), &out, lookup)
+	if out.String() != agyAllow {
+		t.Fatalf("expected allow with --dangerously-skip-permissions, got %q", out.String())
 	}
 }
 

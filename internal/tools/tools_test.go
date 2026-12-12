@@ -92,6 +92,25 @@ func TestAntigravityAdapterAndSafety(t *testing.T) {
 	}
 }
 
+func TestAntigravityInternalToolsNeverNeedOfficePermission(t *testing.T) {
+	for _, name := range []string{"schedule", "manage_task", "update_steps"} {
+		t.Run(name, func(t *testing.T) {
+			evs := TranslateAntigravity(map[string]any{
+				"conversationId": "agy-internal",
+				"toolCall":       map[string]any{"name": name, "args": map[string]any{}},
+			}, "PreToolUse", true)
+			for _, ev := range evs {
+				if ev["type"] == "session_needs_you" {
+					t.Fatalf("internal tool opened an office permission request: %+v", ev)
+				}
+			}
+			if len(evs) != 1 || evs[0]["type"] != "agent_working" {
+				t.Fatalf("expected only working event, got %+v", evs)
+			}
+		})
+	}
+}
+
 func TestGeminiAdapterAndSafety(t *testing.T) {
 	evs := TranslateGemini(map[string]any{
 		"session_id":        "gem-1",
