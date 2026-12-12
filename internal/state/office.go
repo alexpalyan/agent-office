@@ -2016,6 +2016,37 @@ func (o *Office) HandleAgyLogEntry(ent agy.LogEntry) {
 	o.HandleAgyLogEntryForOrigin("", ent)
 }
 
+// AgySessionForSurfacing resolves the active local agy session for a log step.
+func (o *Office) AgySessionForSurfacing(step int) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	match := o.findAgySessionForStepLocked("", step)
+	if match == nil {
+		return ""
+	}
+	return match.ID
+}
+
+func (o *Office) findAgySessionForStepLocked(origin string, step int) *Session {
+	var active []*Session
+	var match *Session
+	var bestAt int64 = -1
+	for _, session := range o.sessions {
+		if session.State != "active" || session.Client != "antigravity" || session.Origin != origin {
+			continue
+		}
+		active = append(active, session)
+		if open, ok := o.agyOpenSteps[session.ID]; ok && open.step == step && open.at > bestAt {
+			match = session
+			bestAt = open.at
+		}
+	}
+	if match == nil && len(active) == 1 {
+		match = active[0]
+	}
+	return match
+}
+
 // HandleAgyLogEntryForOrigin processes a parsed confirmation event for sessions belonging to origin.
 func (o *Office) HandleAgyLogEntryForOrigin(origin string, ent agy.LogEntry) {
 	if ent.Kind == "cancelled" && ent.ConversationID != "" {
@@ -2043,21 +2074,7 @@ func (o *Office) HandleAgyLogEntryForOrigin(origin string, ent agy.LogEntry) {
 
 	if ent.Kind == "surfacing" {
 		o.mu.Lock()
-		var activeAgy []*Session
-		var match *Session
-		var bestAt int64 = -1
-		for _, s := range o.sessions {
-			if s.State == "active" && s.Client == "antigravity" && s.Origin == origin {
-				activeAgy = append(activeAgy, s)
-				if open, ok := o.agyOpenSteps[s.ID]; ok && open.step == ent.Step && open.at > bestAt {
-					match = s
-					bestAt = open.at
-				}
-			}
-		}
-		if match == nil && len(activeAgy) == 1 {
-			match = activeAgy[0]
-		}
+		match := o.findAgySessionForStepLocked(origin, ent.Step)
 		if match == nil {
 			o.mu.Unlock()
 			return
@@ -2104,7 +2121,8 @@ func (o *Office) HandleAgyLogEntryForOrigin(origin string, ent agy.LogEntry) {
 		if open, ok := o.agyOpenSteps[sid]; ok && open.step == ent.Step {
 			delete(o.agyOpenSteps, sid)
 		}
-		if s.Main.State == "needs-you" && s.Main.NeedsYou != nil && s.Main.NeedsYou.Kind == "permission" {
+		if s.Main.State == "needs-you" && s.Main.NeedsYou != nil &&
+			(s.Main.NeedsYou.Kind == "permission" || s.Main.NeedsYou.Kind == "screen-menu") {
 			s.Main.State = "working"
 			s.Main.NeedsYou = nil
 			s.Main.UpdatedAt = nowMs

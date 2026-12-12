@@ -1,0 +1,9 @@
+Requesting permission for:
+rm rm-target.txt
+
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+
+↑/↓ Navigate · tab Amend
+esc to cancel

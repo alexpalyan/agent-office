@@ -76,10 +76,8 @@ func TestStage5HookToolRoutes(t *testing.T) {
 		}
 	}
 
-	// Antigravity PreToolUse with valid nonce opens pending permission (never auto-allows)
-	// and returns wait: { pollMs, deadline }.
-	nonce := "0123456789abcdef0123456789abcdef"
-	resp = postHook("/hook/antigravity?event=PreToolUse&nonce="+nonce, tokens.OfficeToken, `{
+	// Antigravity PreToolUse is telemetry only and never opens office permissions.
+	resp = postHook("/hook/antigravity?event=PreToolUse", tokens.OfficeToken, `{
 		"conversationId": "agy-conv-1",
 		"workspacePaths": ["/tmp/proj"],
 		"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /tmp/x"}}
@@ -87,9 +85,8 @@ func TestStage5HookToolRoutes(t *testing.T) {
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	_ = resp.Body.Close()
-	waitObj, okWait := out["wait"].(map[string]any)
-	if resp.StatusCode != 200 || out["permissionId"] == nil || !okWait || waitObj["pollMs"] == nil || waitObj["deadline"] == nil {
-		t.Fatalf("expected permissionId and wait{pollMs,deadline} from antigravity PreToolUse, got status=%d body=%+v", resp.StatusCode, out)
+	if resp.StatusCode != 200 || out["permissionId"] != nil || out["wait"] != nil {
+		t.Fatalf("expected telemetry-only Antigravity response, got status=%d body=%+v", resp.StatusCode, out)
 	}
 
 	// 200 KB PostToolUse payload on /hook/codex must return 200 (1 MB TOOL_JSON_LIMIT).
@@ -100,20 +97,6 @@ func TestStage5HookToolRoutes(t *testing.T) {
 		t.Fatalf("200 KB PostToolUse on /hook/codex = %d, want 200", resp.StatusCode)
 	}
 
-	// Before human clicks Allow/Deny, permission stays pending with no decision.
-	permID := out["permissionId"].(string)
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/permission/"+permID+"?wait=0", nil)
-	req.Header.Set("Authorization", "Bearer "+tokens.OfficeToken)
-	pollResp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pollBody map[string]any
-	_ = json.NewDecoder(pollResp.Body).Decode(&pollBody)
-	_ = pollResp.Body.Close()
-	if pollBody["status"] != "pending" || pollBody["decision"] != nil {
-		t.Fatalf("expected pending with no decision before human action, got %+v", pollBody)
-	}
 }
 
 func TestCodexPermissionWaitAndTerminalHandoffProof(t *testing.T) {

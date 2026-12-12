@@ -20,7 +20,6 @@ import (
 )
 
 const (
-	agyAsk     = `{"decision": "ask"}`
 	agyAllow   = `{"decision": "allow"}`
 	agyDeny    = `{"decision": "deny"}`
 	agyNeutral = `{}`
@@ -67,15 +66,6 @@ func runRelayWithProcessLookup(c *Client, tool, event string, stdin io.Reader, s
 	isAgyPreToolUse := tool == "antigravity" && name == "PreToolUse"
 	if isAgyPreToolUse && agySkipsPermissions(os.Getppid(), processLookup) {
 		reply = agyAllow
-	} else if isAgyPreToolUse && safeEv != "" {
-		toolCall, _ := payload["toolCall"].(map[string]any)
-		tName := tools.Short(toolCall["name"], 80)
-		if c.Token != "" && agyOfficeMayAnswer(c.HomeDir, tName) {
-			// The office has shown a permission prompt, so fail closed to agy's
-			// terminal prompt if the office cannot return a decision.
-			relayAgyOfficeAnswer(c, safeEv, raw, stdout, 570*time.Second)
-			return
-		}
 	}
 
 	if reply != "" {
@@ -107,40 +97,6 @@ func runRelayWithProcessLookup(c *Client, tool, event string, stdin io.Reader, s
 			}
 		}
 	}
-}
-
-// relayAgyOfficeAnswer opens an office permission request and writes its decision.
-// It returns false when the office cannot provide a decision in time.
-func relayAgyOfficeAnswer(c *Client, event string, raw []byte, stdout io.Writer, maxWait time.Duration) bool {
-	nonce, err := auth.RandomHex(16)
-	if err != nil {
-		_, _ = fmt.Fprint(stdout, agyAsk)
-		return false
-	}
-	path := "/hook/antigravity?event=" + event + "&nonce=" + nonce
-	status, data, err := c.DoSigned(http.MethodPost, path, raw, DefaultTimeout)
-	if err != nil || status != http.StatusOK {
-		_, _ = fmt.Fprint(stdout, agyAsk)
-		return false
-	}
-	var opened struct {
-		PermissionID string `json:"permissionId"`
-	}
-	if json.Unmarshal(data, &opened) != nil || opened.PermissionID == "" {
-		_, _ = fmt.Fprint(stdout, agyAsk)
-		return false
-	}
-	decision, ok := c.PollPermission(opened.PermissionID, nonce, maxWait)
-	if !ok || decision == "terminal" {
-		_, _ = fmt.Fprint(stdout, agyAsk)
-		return false
-	}
-	if decision == "deny" {
-		_, _ = fmt.Fprint(stdout, agyDeny)
-	} else {
-		_, _ = fmt.Fprint(stdout, agyAllow)
-	}
-	return true
 }
 
 func codexRolloutPath(_ string, path string) string {
@@ -334,23 +290,6 @@ func relayStaticReply(tool, event string) string {
 		}
 	}
 	return ""
-}
-
-func agyOfficeMayAnswer(homeDir, toolName string) bool {
-	if os.Getenv("AGENT_OFFICE_RUN") == "1" {
-		return false
-	}
-	// Shared tool lists from internal/tools (no copies).
-	if tools.AgyPassThroughTools[toolName] || tools.AgyFileWriteTools[toolName] || tools.AgyQuestionTools[toolName] {
-		return false
-	}
-	if _, err := os.Stat(filepath.Join(homeDir, "answer-permissions")); err != nil {
-		return false
-	}
-	if _, err := os.Stat(filepath.Join(homeDir, "answer-agy-permissions")); err != nil {
-		return false
-	}
-	return true
 }
 
 func agySkipsPermissions(pid int, ps func(int) string) bool {

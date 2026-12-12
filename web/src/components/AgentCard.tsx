@@ -243,7 +243,7 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
 
           {isMain && screenMenu && (
             <div className="ac-section ac-asks" data-testid="agent-card-screen-menu">
-              <div className="ac-h ac-asks-h">✋ {tr('ui.agentCard.asks', { client: 'Codex' })}</div>
+              <div className="ac-h ac-asks-h">✋ {tr('ui.agentCard.asks', { client: tool ?? 'Codex' })}</div>
               <div className="ac-ask-q">{screenMenu.question}</div>
               <div className="ac-screen-menu-options">
                 {screenMenu.options.filter(option => option.safe).map(option => <button key={option.key} disabled={screenAnswerPending} onClick={() => void answerScreen(option.label)}>{option.label}</button>)}

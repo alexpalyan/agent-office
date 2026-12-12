@@ -172,7 +172,7 @@ func TargetFile(tool string, paths Paths) (string, error) {
 }
 
 // InstallTool installs or migrates Agent Office hooks for codex, gemini, or antigravity,
-// preserving existing key order and exact number literals. Never creates answer-agy-permissions.
+// preserving existing key order and exact number literals.
 func InstallTool(tool string, paths Paths, opts Options) (Result, error) {
 	file, err := TargetFile(tool, paths)
 	if err != nil {

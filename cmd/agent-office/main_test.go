@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +13,46 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/agy"
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/install"
+	"github.com/alexpalyan/agent-office/internal/state"
 )
+
+func TestProcessAgyLogEntryChecksSurfacedScreenAndClearsResolvedMenu(t *testing.T) {
+	const sessionID = "antigravity:log-session"
+	office := state.NewOffice(120, nil, nil, nil)
+	_, _ = office.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": sessionID, "client": "antigravity",
+	})
+	_, _ = office.IngestEvent(map[string]any{
+		"type": "agent_working", "sessionId": sessionID, "tool": "run_command", "step": 9,
+	})
+	inspected := ""
+	processAgyLogEntry(office, agy.LogEntry{Kind: "surfacing", Step: 9}, func(_ context.Context, id string) (*control.ScreenMenu, control.Result) {
+		inspected = id
+		return &control.ScreenMenu{
+			Kind: "agy-permission", Question: "Grant requested permission?",
+			Options: []control.ScreenOption{{Key: "1", Label: "Yes", Safe: true, Selected: true}, {Key: "2", Label: "No", Safe: true}},
+		}, control.Result{OK: true}
+	})
+	if inspected != sessionID {
+		t.Fatalf("inspected session = %q", inspected)
+	}
+	session := office.SessionsList(false)[0]
+	if session.Main.NeedsYou == nil || session.Main.NeedsYou.Kind != "screen-menu" {
+		t.Fatalf("surfacing did not replace fallback with screen menu: %+v", session.Main)
+	}
+
+	processAgyLogEntry(office, agy.LogEntry{Kind: "resolved", ConversationID: "log-session", Step: 9}, nil)
+	session = office.SessionsList(false)[0]
+	if session.Main.State != "working" || session.Main.NeedsYou != nil {
+		t.Fatalf("resolved did not clear screen menu: %+v", session.Main)
+	}
+}
 
 func execDoctorTest(rt config.Runtime, paths install.Paths, healthFn func(string, int) healthCheckResult, out *bytes.Buffer) {
 	execDoctorWithClaude(rt, paths, healthFn, out,

@@ -1,5 +1,5 @@
 /**
- * permissions.ts — answer a Claude Code or Codex permission dialog from the office.
+ * permissions.ts — answer permission and terminal-screen dialogs from the office.
  *
  * The server (server/permissions.js) broadcasts a `permission_request` when
  * a session's PermissionRequest hook is waiting on the office, a

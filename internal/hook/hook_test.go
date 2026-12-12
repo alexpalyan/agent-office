@@ -230,13 +230,10 @@ func TestClaudeStopPromptClaimProof(t *testing.T) {
 
 func TestRelayAntigravityGeminiCodexAndSharedLists(t *testing.T) {
 	// File-write tools do not wait on office; agy keeps its own editor confirmation.
-	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	c, _, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer ts.Close()
-	_ = auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1")
-	_ = auth.WriteSecretFile(filepath.Join(home, "answer-agy-permissions"), "1")
-
 	var out bytes.Buffer
 	RunRelay(c, "antigravity", "PreToolUse", strings.NewReader(`{"conversationId":"c1","toolCall":{"name":"write_file"}}`), &out)
 	if out.String() != `{}` {
@@ -272,59 +269,15 @@ func TestRelayAntigravityGeminiCodexAndSharedLists(t *testing.T) {
 	}
 }
 
-func TestAgyOfficePermissionTimeoutFallsBackToTerminalAsk(t *testing.T) {
-	var nonce string
-	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			nonce = r.URL.Query().Get("nonce")
-			_ = json.NewEncoder(w).Encode(map[string]any{"permissionId": "abcdef01"})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":   "pending",
-			"deadline": time.Now().Add(time.Minute).UnixMilli(),
-		})
-	}))
-	defer ts.Close()
-	if err := auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := auth.WriteSecretFile(filepath.Join(home, "answer-agy-permissions"), "1"); err != nil {
-		t.Fatal(err)
-	}
-	base := time.Now()
-	var calls int
-	c.Now = func() time.Time {
-		calls++
-		return base.Add(time.Duration(calls) * time.Second)
-	}
-
-	var out bytes.Buffer
-	if relayAgyOfficeAnswer(c, "PreToolUse", []byte(`{"conversationId":"c1","toolCall":{"name":"run_command"}}`), &out, 3*time.Second) {
-		t.Fatal("pending office permission unexpectedly returned a decision")
-	}
-	if nonce == "" || out.String() != agyAsk {
-		t.Fatalf("expected office timeout to fall back to ask, nonce=%q stdout=%q", nonce, out.String())
-	}
-}
-
-func TestAgyPreToolUseUsesNeutralReplyAndSkipsOfficeForInternalTools(t *testing.T) {
+func TestAgyPreToolUseAlwaysUsesNeutralReplyWithoutPermissionRequest(t *testing.T) {
 	t.Setenv("AGENT_OFFICE_RUN", "")
 	var requests []string
-	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	c, _, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.URL.String())
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer ts.Close()
-	for i, name := range []string{"run_command", "update_steps"} {
-		if i == 1 {
-			if err := auth.WriteSecretFile(filepath.Join(home, "answer-permissions"), "1"); err != nil {
-				t.Fatal(err)
-			}
-			if err := auth.WriteSecretFile(filepath.Join(home, "answer-agy-permissions"), "1"); err != nil {
-				t.Fatal(err)
-			}
-		}
+	for _, name := range []string{"run_command", "update_steps", "schedule", "edit_file"} {
 		var out bytes.Buffer
 		payload := `{"conversationId":"c1","toolCall":{"name":"` + name + `","args":{}}}`
 		RunRelay(c, "antigravity", "PreToolUse", strings.NewReader(payload), &out)
@@ -332,12 +285,12 @@ func TestAgyPreToolUseUsesNeutralReplyAndSkipsOfficeForInternalTools(t *testing.
 			t.Fatalf("%s: expected neutral output, got %q", name, out.String())
 		}
 	}
-	if len(requests) != 2 {
-		t.Fatalf("expected normal event telemetry for both tools, got %v", requests)
+	if len(requests) != 4 {
+		t.Fatalf("expected normal event telemetry for all tools, got %v", requests)
 	}
 	for _, request := range requests {
 		if strings.Contains(request, "nonce=") {
-			t.Fatalf("internal tool opened an office permission request: %s", request)
+			t.Fatalf("agy PreToolUse must never open an office permission request: %s", request)
 		}
 	}
 }
