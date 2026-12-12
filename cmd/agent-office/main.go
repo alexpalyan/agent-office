@@ -116,25 +116,59 @@ func processAgyLogEntry(
 		if sessionID == "" || inspect == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		menu, result := inspect(ctx, sessionID)
-		cancel()
-		if !result.OK || menu == nil {
-			return
-		}
-		options := make([]state.ScreenMenuOption, 0, len(menu.Options))
-		for _, option := range menu.Options {
-			options = append(options, state.ScreenMenuOption{
-				Key: option.Key, Label: option.Label, Shortcut: option.Shortcut,
-				Safe: option.Safe, Selected: option.Selected,
-			})
-		}
-		office.SetScreenMenu(sessionID, &state.ScreenMenu{Kind: menu.Kind, Question: menu.Question, Options: options})
+		go inspectAgyMenuWithRetries(office, sessionID, inspect)
 	case "resolved":
 		if entry.ConversationID != "" {
 			office.SetScreenMenu(agy.SessionPrefix+entry.ConversationID, nil)
 		}
 	}
+}
+
+const (
+	agyMenuInspectAttempts = 5
+	agyMenuInspectTimeout  = 750 * time.Millisecond
+	agyMenuInspectPause    = 300 * time.Millisecond
+)
+
+func inspectAgyMenuWithRetries(
+	office *state.Office,
+	sessionID string,
+	inspect func(context.Context, string) (*control.ScreenMenu, control.Result),
+) {
+	for attempt := 0; attempt < agyMenuInspectAttempts; attempt++ {
+		if !agySurfacingPending(office, sessionID) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), agyMenuInspectTimeout)
+		menu, result := inspect(ctx, sessionID)
+		cancel()
+		if result.OK && menu != nil {
+			if !agySurfacingPending(office, sessionID) {
+				return
+			}
+			options := make([]state.ScreenMenuOption, 0, len(menu.Options))
+			for _, option := range menu.Options {
+				options = append(options, state.ScreenMenuOption{
+					Key: option.Key, Label: option.Label, Shortcut: option.Shortcut,
+					Safe: option.Safe, Selected: option.Selected,
+				})
+			}
+			office.SetScreenMenu(sessionID, &state.ScreenMenu{Kind: menu.Kind, Question: menu.Question, Options: options})
+			return
+		}
+		if attempt+1 < agyMenuInspectAttempts {
+			time.Sleep(agyMenuInspectPause)
+		}
+	}
+}
+
+func agySurfacingPending(office *state.Office, sessionID string) bool {
+	for _, session := range office.SessionsList(false) {
+		if session.ID == sessionID {
+			return session.State == "active" && session.Main.NeedsYou != nil && session.Main.NeedsYou.Kind == "permission"
+		}
+	}
+	return false
 }
 
 func runHook(args []string) {
