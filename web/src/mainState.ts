@@ -61,7 +61,7 @@ export function needsYouShort(kind: NeedsYouKind): string {
     case 'quota':       return t('ui.needsYou.short.quota')
     case 'registry':    return t('ui.needsYou.short.registry')
     case 'elicitation': return 'MCP question'
-    case 'screen-menu': return 'Terminal question'
+    case 'screen-menu': return t('ui.needsYou.short.permission')
   }
 }
 

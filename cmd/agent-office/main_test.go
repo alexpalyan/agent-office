@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +13,72 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/agy"
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/install"
+	"github.com/alexpalyan/agent-office/internal/state"
 )
+
+func TestProcessAgyLogEntryChecksSurfacedScreenAndClearsResolvedMenu(t *testing.T) {
+	const sessionID = "antigravity:log-session"
+	office := state.NewOffice(120, nil, nil, nil)
+	_, _ = office.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": sessionID, "client": "antigravity",
+	})
+	_, _ = office.IngestEvent(map[string]any{
+		"type": "agent_working", "sessionId": sessionID, "tool": "run_command", "step": 9,
+	})
+	calls := make(chan int, 2)
+	attempt := 0
+	processAgyLogEntry(office, agy.LogEntry{Kind: "surfacing", Step: 9}, func(ctx context.Context, id string) (*control.ScreenMenu, control.Result) {
+		if id != sessionID {
+			t.Errorf("inspected session = %q, want %q", id, sessionID)
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > agyMenuInspectTimeout {
+			t.Errorf("inspect attempt must have its own short timeout")
+		}
+		attempt++
+		calls <- attempt
+		if attempt == 1 {
+			return nil, control.Result{Reason: "no-menu"}
+		}
+		return &control.ScreenMenu{
+			Kind: "agy-permission", Question: "Grant requested permission?",
+			Options: []control.ScreenOption{{Key: "1", Label: "Yes", Safe: true, Selected: true}, {Key: "2", Label: "No", Safe: true}},
+		}, control.Result{OK: true}
+	})
+	for want := 1; want <= 2; want++ {
+		select {
+		case got := <-calls:
+			if got != want {
+				t.Fatalf("inspect attempt = %d, want %d", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for inspect attempt %d", want)
+		}
+	}
+	var session state.Session
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		session = office.SessionsList(false)[0]
+		if session.Main.NeedsYou != nil && session.Main.NeedsYou.Kind == "screen-menu" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if session.Main.NeedsYou == nil || session.Main.NeedsYou.Kind != "screen-menu" {
+		t.Fatalf("surfacing did not replace fallback with screen menu: %+v", session.Main)
+	}
+
+	processAgyLogEntry(office, agy.LogEntry{Kind: "resolved", ConversationID: "log-session", Step: 9}, nil)
+	session = office.SessionsList(false)[0]
+	if session.Main.State != "working" || session.Main.NeedsYou != nil {
+		t.Fatalf("resolved did not clear screen menu: %+v", session.Main)
+	}
+}
 
 func execDoctorTest(rt config.Runtime, paths install.Paths, healthFn func(string, int) healthCheckResult, out *bytes.Buffer) {
 	execDoctorWithClaude(rt, paths, healthFn, out,

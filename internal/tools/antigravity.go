@@ -11,46 +11,6 @@ var AgyQuestionTools = map[string]bool{
 	"ask_for_user_feedback": true,
 }
 
-// AgyFileWriteTools lists agy tools that write/edit files (agy asks in terminal even after allow).
-var AgyFileWriteTools = map[string]bool{
-	"write_file":                 true,
-	"write_to_file":              true,
-	"create_file":                true,
-	"edit_file":                  true,
-	"replace":                    true,
-	"replace_file_content":       true,
-	"multi_replace_file_content": true,
-	"apply_edits":                true,
-	"delete_file":                true,
-	"delete_directory":           true,
-	"edit_notebook":              true,
-}
-
-// AgyPassThroughTools lists read-only/UI agy tools that never wait on the office.
-var AgyPassThroughTools = map[string]bool{
-	"view_file":             true,
-	"view_file_outline":     true,
-	"view_code_item":        true,
-	"read_file":             true,
-	"read_many_files":       true,
-	"list_dir":              true,
-	"list_directory":        true,
-	"grep_search":           true,
-	"find_by_name":          true,
-	"find_file":             true,
-	"glob":                  true,
-	"search_file_content":   true,
-	"codebase_search":       true,
-	"find_all_references":   true,
-	"command_status":        true,
-	"read_terminal":         true,
-	"search_web":            true,
-	"ask_for_user_feedback": true,
-	"ask_question":          true,
-	"notify_user":           true,
-	"task_boundary":         true,
-}
-
 // AgyDescribeCall extracts a one-line summary and full detail for an agy tool call.
 func AgyDescribeCall(tool string, args map[string]any) (summary, detail string) {
 	pick := func(keys ...string) string {
@@ -102,7 +62,7 @@ func AgyStatus(tool string, args map[string]any) string {
 }
 
 // TranslateAntigravity converts a raw Antigravity CLI (agy) hook payload into office events.
-func TranslateAntigravity(p map[string]any, event string, askOffice bool) []map[string]any {
+func TranslateAntigravity(p map[string]any, event string, _ bool) []map[string]any {
 	if p == nil || event == "" {
 		return nil
 	}
@@ -146,7 +106,7 @@ func TranslateAntigravity(p map[string]any, event string, askOffice bool) []map[
 		return out
 
 	case "PreToolUse":
-		summary, detail := AgyDescribeCall(tool, args)
+		summary, _ := AgyDescribeCall(tool, args)
 		workFields := map[string]any{
 			"status": AgyStatus(tool, args),
 			"tool":   tool,
@@ -172,23 +132,7 @@ func TranslateAntigravity(p map[string]any, event string, askOffice bool) []map[
 				cloneBase(base, "session_needs_you", fields),
 			}
 		}
-		if !askOffice {
-			return []map[string]any{working}
-		}
-		permTool := tool
-		if permTool == "" {
-			permTool = "tool"
-		}
-		return []map[string]any{
-			working,
-			cloneBase(base, "session_needs_you", map[string]any{
-				"kind":       "permission",
-				"toolName":   permTool,
-				"summary":    summary,
-				"detail":     detail,
-				"answerable": true,
-			}),
-		}
+		return []map[string]any{working}
 
 	case "PostToolUse":
 		if errMsg := Short(p["error"], 120); errMsg != "" {

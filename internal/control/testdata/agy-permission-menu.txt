@@ -1,0 +1,14 @@
+Tool
+
+tool:update_steps
+
+Grant requested permission?
+> 1. Yes, grant permission
+  2. Yes, and always grant permission for 'tool:update_steps' in this conversation
+  3. Yes, and always grant permission for 'tool:update_steps' (Persist to settings.json)
+  4. No, deny permission
+  5. No, and always deny permission for 'tool:update_steps' in this conversation
+  6. No, and always deny permission for 'tool:update_steps' (Persist to settings.json)
+
+↑/↓ Navigate · tab Amend
+esc to cancel

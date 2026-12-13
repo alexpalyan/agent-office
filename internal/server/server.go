@@ -794,7 +794,10 @@ func (s *Server) handlePostScreenAnswer(w http.ResponseWriter, r *http.Request, 
 			break
 		}
 	}
-	if session == nil || session.State != "active" || session.Client != "codex" || session.Origin != "" || !session.Controllable || session.Main.NeedsYou == nil || session.Main.NeedsYou.Kind != "screen-menu" || session.Main.NeedsYou.ScreenMenu == nil {
+	if session == nil || session.State != "active" ||
+		(session.Client != "codex" && session.Client != "antigravity") ||
+		session.Origin != "" || !session.Controllable || session.Main.NeedsYou == nil ||
+		session.Main.NeedsYou.Kind != "screen-menu" || session.Main.NeedsYou.ScreenMenu == nil {
 		writeJSON(w, http.StatusConflict, control.Result{Reason: "screen-changed"})
 		return
 	}
@@ -805,7 +808,12 @@ func (s *Server) handlePostScreenAnswer(w http.ResponseWriter, r *http.Request, 
 	}
 	unlock := s.lockPromptSession(id)
 	defer unlock()
-	result := control.AnswerCodexMenu(r.Context(), id, expected, request.Label)
+	var result control.Result
+	if session.Client == "antigravity" {
+		result = control.AnswerAgyMenu(r.Context(), id, expected, request.Label)
+	} else {
+		result = control.AnswerCodexMenu(r.Context(), id, expected, request.Label)
+	}
 	if !result.OK {
 		writeJSON(w, http.StatusConflict, result)
 		return

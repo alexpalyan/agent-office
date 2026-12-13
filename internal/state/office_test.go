@@ -759,6 +759,9 @@ func TestHandleAgyLogEntrySurfacingAndResolved(t *testing.T) {
 		"step":      42,
 		"summary":   "ls -la",
 	})
+	if got := office.AgySessionForSurfacing(42); got != "antigravity:c-log" {
+		t.Fatalf("AgySessionForSurfacing() = %q", got)
+	}
 
 	// Surfacing raises non-answerable permission hand (no Perms record).
 	office.HandleAgyLogEntry(agy.LogEntry{Kind: "surfacing", Step: 42})
@@ -770,7 +773,15 @@ func TestHandleAgyLogEntrySurfacingAndResolved(t *testing.T) {
 		t.Fatalf("expected non-answerable permission hand, got %+v", sess.Main)
 	}
 
-	// Resolved lowers permission hand and deletes open step.
+	// A detected screen menu is cleared by the corresponding resolved log line.
+	office.SetScreenMenu("antigravity:c-log", &ScreenMenu{
+		Kind: "agy-permission", Question: "Grant requested permission?",
+		Options: []ScreenMenuOption{{Key: "1", Label: "Yes", Safe: true}},
+	})
+	sess = office.SessionsList(true)[0]
+	if sess.Main.NeedsYou == nil || sess.Main.NeedsYou.Kind != "screen-menu" {
+		t.Fatalf("expected screen-menu before resolution, got %+v", sess.Main)
+	}
 	office.HandleAgyLogEntry(agy.LogEntry{Kind: "resolved", ConversationID: "c-log", Step: 42})
 	sess = office.SessionsList(true)[0]
 	if sess.Main.State != "working" || sess.Main.NeedsYou != nil {

@@ -101,6 +101,76 @@ func printUsage() {
 	fmt.Println("  agent-office --version")
 }
 
+func processAgyLogEntry(
+	office *state.Office,
+	entry agy.LogEntry,
+	inspect func(context.Context, string) (*control.ScreenMenu, control.Result),
+) {
+	if office == nil {
+		return
+	}
+	office.HandleAgyLogEntry(entry)
+	switch entry.Kind {
+	case "surfacing":
+		sessionID := office.AgySessionForSurfacing(entry.Step)
+		if sessionID == "" || inspect == nil {
+			return
+		}
+		go inspectAgyMenuWithRetries(office, sessionID, inspect)
+	case "resolved":
+		if entry.ConversationID != "" {
+			office.SetScreenMenu(agy.SessionPrefix+entry.ConversationID, nil)
+		}
+	}
+}
+
+const (
+	agyMenuInspectAttempts = 5
+	agyMenuInspectTimeout  = 750 * time.Millisecond
+	agyMenuInspectPause    = 300 * time.Millisecond
+)
+
+func inspectAgyMenuWithRetries(
+	office *state.Office,
+	sessionID string,
+	inspect func(context.Context, string) (*control.ScreenMenu, control.Result),
+) {
+	for attempt := 0; attempt < agyMenuInspectAttempts; attempt++ {
+		if !agySurfacingPending(office, sessionID) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), agyMenuInspectTimeout)
+		menu, result := inspect(ctx, sessionID)
+		cancel()
+		if result.OK && menu != nil {
+			if !agySurfacingPending(office, sessionID) {
+				return
+			}
+			options := make([]state.ScreenMenuOption, 0, len(menu.Options))
+			for _, option := range menu.Options {
+				options = append(options, state.ScreenMenuOption{
+					Key: option.Key, Label: option.Label, Shortcut: option.Shortcut,
+					Safe: option.Safe, Selected: option.Selected,
+				})
+			}
+			office.SetScreenMenu(sessionID, &state.ScreenMenu{Kind: menu.Kind, Question: menu.Question, Options: options})
+			return
+		}
+		if attempt+1 < agyMenuInspectAttempts {
+			time.Sleep(agyMenuInspectPause)
+		}
+	}
+}
+
+func agySurfacingPending(office *state.Office, sessionID string) bool {
+	for _, session := range office.SessionsList(false) {
+		if session.ID == sessionID {
+			return session.State == "active" && session.Main.NeedsYou != nil && session.Main.NeedsYou.Kind == "permission"
+		}
+	}
+	return false
+}
+
 func runHook(args []string) {
 	if len(args) < 1 {
 		return
@@ -295,7 +365,9 @@ func runStart(args []string) {
 		presenceSource = agy.LocalPresenceSource{Dir: agyPresenceDir}
 	}
 	if agyLogDir != "" {
-		var logWatcher agy.LogSource = agy.NewLogWatcher(agyLogDir, office.HasActiveAgy, office.HandleAgyLogEntry)
+		var logWatcher agy.LogSource = agy.NewLogWatcher(agyLogDir, office.HasActiveAgy, func(entry agy.LogEntry) {
+			processAgyLogEntry(office, entry, control.InspectAgyMenu)
+		})
 		logWatcher.Start(agy.DefaultLogPoll)
 		defer logWatcher.Stop()
 	}
@@ -351,7 +423,7 @@ func runStart(args []string) {
 				pending[permission.SessionID] = true
 			}
 			for _, session := range office.SessionsList(false) {
-				if session.Client != "codex" || !session.Controllable || session.Origin != "" {
+				if (session.Client != "codex" && session.Client != "antigravity") || !session.Controllable || session.Origin != "" {
 					continue
 				}
 				if pending[session.ID] {
@@ -362,7 +434,13 @@ func runStart(args []string) {
 					office.SetScreenMenu(session.ID, nil)
 					continue
 				}
-				menu, result := control.InspectCodexMenu(ctx, session.ID)
+				var menu *control.ScreenMenu
+				var result control.Result
+				if session.Client == "antigravity" {
+					menu, result = control.InspectAgyMenu(ctx, session.ID)
+				} else {
+					menu, result = control.InspectCodexMenu(ctx, session.ID)
+				}
 				if result.OK && menu != nil {
 					options := make([]state.ScreenMenuOption, 0, len(menu.Options))
 					for _, option := range menu.Options {

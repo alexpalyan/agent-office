@@ -271,11 +271,6 @@ func TestToolsInstallUninstallAndSafety(t *testing.T) {
 			if err != nil || !res.Changed {
 				t.Fatalf("InstallTool(%s) failed: res=%+v err=%v", tool, res, err)
 			}
-			// Antigravity must NOT create answer-agy-permissions.
-			if _, err := os.Stat(filepath.Join(paths.OfficeHome, "answer-agy-permissions")); !os.IsNotExist(err) {
-				t.Fatalf("install must not create answer-agy-permissions")
-			}
-
 			// Second install is idempotent.
 			res2, err := InstallTool(tool, paths, Options{BinPath: bin})
 			if err != nil || res2.Changed {

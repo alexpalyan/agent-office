@@ -57,10 +57,11 @@ func TestAntigravityAdapterAndSafety(t *testing.T) {
 		t.Fatalf("expected only agent_working without askOffice, got %+v", evs)
 	}
 
-	// With askOffice, PreToolUse emits agent_working + answerable permission.
+	// Even when the server is configured to answer permissions, agy tool
+	// confirmations are detected from its terminal screen instead.
 	evs2 := TranslateAntigravity(p, "PreToolUse", true)
-	if len(evs2) != 2 || evs2[1]["type"] != "session_needs_you" || evs2[1]["answerable"] != true {
-		t.Fatalf("expected answerable session_needs_you with askOffice, got %+v", evs2)
+	if len(evs2) != 1 || evs2[0]["type"] != "agent_working" {
+		t.Fatalf("agy PreToolUse must not create an office permission request, got %+v", evs2)
 	}
 
 	// Empty/unknown payloads produce nil.
@@ -89,6 +90,25 @@ func TestAntigravityAdapterAndSafety(t *testing.T) {
 	}
 	if qs, ok := qEvs[1]["questions"].([]map[string]any); !ok || len(qs) != 1 || qs[0]["multiSelect"] != true {
 		t.Fatalf("expected structured questions[], got %+v", qEvs[1]["questions"])
+	}
+}
+
+func TestAntigravityToolsNeverCreateAnswerablePermission(t *testing.T) {
+	for _, name := range []string{"run_command", "schedule", "manage_task", "update_steps", "write_file"} {
+		t.Run(name, func(t *testing.T) {
+			evs := TranslateAntigravity(map[string]any{
+				"conversationId": "agy-internal",
+				"toolCall":       map[string]any{"name": name, "args": map[string]any{}},
+			}, "PreToolUse", true)
+			for _, ev := range evs {
+				if ev["type"] == "session_needs_you" {
+					t.Fatalf("tool opened an office permission request: %+v", ev)
+				}
+			}
+			if len(evs) != 1 || evs[0]["type"] != "agent_working" {
+				t.Fatalf("expected only working event, got %+v", evs)
+			}
+		})
 	}
 }
 

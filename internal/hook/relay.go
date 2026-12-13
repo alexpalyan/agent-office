@@ -20,14 +20,18 @@ import (
 )
 
 const (
-	agyAsk   = `{"decision": "ask"}`
-	agyAllow = `{"decision": "allow"}`
-	agyDeny  = `{"decision": "deny"}`
+	agyAllow   = `{"decision": "allow"}`
+	agyDeny    = `{"decision": "deny"}`
+	agyNeutral = `{}`
 )
 
 // RunRelay forwards a hook payload for codex, antigravity, or gemini to POST /hook/<tool>.
 // Always leaves the tool unblocked on errors and never panics.
 func RunRelay(c *Client, tool, event string, stdin io.Reader, stdout io.Writer) {
+	runRelayWithProcessLookup(c, tool, event, stdin, stdout, psLookup)
+}
+
+func runRelayWithProcessLookup(c *Client, tool, event string, stdin io.Reader, stdout io.Writer, processLookup func(int) string) {
 	defer func() { _ = recover() }()
 	if c == nil {
 		return
@@ -59,33 +63,9 @@ func RunRelay(c *Client, tool, event string, stdin io.Reader, stdout io.Writer) 
 	}
 
 	reply := relayStaticReply(tool, name)
-	if reply == agyAsk && agySkipsPermissions(os.Getppid(), psLookup) {
+	isAgyPreToolUse := tool == "antigravity" && name == "PreToolUse"
+	if isAgyPreToolUse && agySkipsPermissions(os.Getppid(), processLookup) {
 		reply = agyAllow
-	} else if reply == agyAsk && safeEv != "" {
-		toolCall, _ := payload["toolCall"].(map[string]any)
-		tName := tools.Short(toolCall["name"], 80)
-		if c.Token != "" && agyOfficeMayAnswer(c.HomeDir, tName) {
-			if nonce, err := auth.RandomHex(16); err == nil {
-				path := "/hook/" + tool + "?event=" + safeEv + "&nonce=" + nonce
-				if status, data, err := c.DoSigned(http.MethodPost, path, raw, DefaultTimeout); err == nil && status == http.StatusOK {
-					var openResp struct {
-						PermissionID string `json:"permissionId"`
-					}
-					if json.Unmarshal(data, &openResp) == nil && openResp.PermissionID != "" {
-						if dec, ok := c.PollPermission(openResp.PermissionID, nonce, 570*time.Second); ok {
-							if dec == "deny" {
-								_, _ = fmt.Fprint(stdout, agyDeny)
-							} else {
-								_, _ = fmt.Fprint(stdout, agyAllow)
-							}
-							return
-						}
-					}
-				}
-			}
-			_, _ = fmt.Fprint(stdout, agyAsk)
-			return
-		}
 	}
 
 	if reply != "" {
@@ -302,29 +282,14 @@ func relayStaticReply(tool, event string) string {
 	case "antigravity":
 		switch event {
 		case "PreToolUse":
-			return agyAsk
+			// Empty decision lets agy apply its own permissions. On 1.5.29,
+			// ask ignores conversation grants and prompts for internal tools.
+			return agyNeutral
 		case "PostToolUse", "Stop":
 			return "{}"
 		}
 	}
 	return ""
-}
-
-func agyOfficeMayAnswer(homeDir, toolName string) bool {
-	if os.Getenv("AGENT_OFFICE_RUN") == "1" {
-		return false
-	}
-	// Shared tool lists from internal/tools (no copies).
-	if tools.AgyPassThroughTools[toolName] || tools.AgyFileWriteTools[toolName] || tools.AgyQuestionTools[toolName] {
-		return false
-	}
-	if _, err := os.Stat(filepath.Join(homeDir, "answer-permissions")); err != nil {
-		return false
-	}
-	if _, err := os.Stat(filepath.Join(homeDir, "answer-agy-permissions")); err != nil {
-		return false
-	}
-	return true
 }
 
 func agySkipsPermissions(pid int, ps func(int) string) bool {

@@ -1,0 +1,13 @@
+Create file
+
+workspace/edit-target.txt  +1
+  1  +  stage3
+Reason: outside workspace
+
+Allow creation of this file?
+> 1. Yes, allow creation
+  2. Yes, and always allow non-workspace access
+  3. No, deny creation
+
+↑/↓ Navigate · f full diff
+esc to cancel
