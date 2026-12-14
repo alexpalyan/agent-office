@@ -21,6 +21,8 @@
       "taskHint": "Describe what the agent should do…",
       "cancel": "Cancel",
       "submit": "Start agent",
+      "shortcutMac": "⌘↵",
+      "shortcutOther": "Ctrl+↵",
       "starting": "Opening a panel…",
       "clickDesk": "Click to hire an agent",
       "success": "Agent panel opened",
@@ -626,6 +628,9 @@
       "roleMain": "session {tool}",
       "controllable": "This agent can be controlled from the office",
       "stop": "Stop",
+      "dismiss": "Release home",
+      "dismissBusy": "Agent is busy: interrupt the turn first.",
+      "dismissFailed": "Could not release this agent.",
       "stopErrors": {
         "no-channel": "No stop channel is available for this session.",
         "not-running": "This agent is not running now.",

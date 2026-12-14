@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 func TestLaunchIsPrivateSingleUseAndExpires(t *testing.T) {
@@ -165,6 +167,26 @@ func TestAgyRequiresPublishedComposedVariant(t *testing.T) {
 	}
 	if _, err := s.Start(context.Background(), Request{Agent: "agy", Model: "gemini-4-neon", Effort: "low", Role: "developer"}); err == nil || err.Error() != "unknown-effort" {
 		t.Fatalf("unpublished composed model effort error = %v", err)
+	}
+}
+
+func TestHiredRunSurvivesServiceRestartAndMapsSession(t *testing.T) {
+	home := t.TempDir()
+	launchID := strings.Repeat("b", 32)
+	paneID := "pn_01234567-89ab-cdef-0123-456789abcdef"
+	worklaneID := "wl_01234567-89ab-cdef-0123-456789abcdef"
+	s := NewService(home, "/bin/office", 3434, Dependencies{LookPath: func(string) (string, error) { return "", os.ErrNotExist }})
+	ch := make(chan Ready, 1)
+	s.pending[launchID] = pendingReady{worklaneID: worklaneID, agent: "claude", ch: ch}
+	if !s.Acknowledge(Ready{LaunchID: launchID, PaneID: paneID, WorklaneID: worklaneID}) {
+		t.Fatal("ready was rejected")
+	}
+	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "claude-session", Tool: "claude", PaneID: paneID, Token: strings.Repeat("a", 64), Socket: "/tmp/zentty.sock", WorklaneID: worklaneID, CLI: "/usr/bin/zentty"}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewService(home, "/bin/office", 3434, Dependencies{LookPath: func(string) (string, error) { return "", os.ErrNotExist }})
+	if !restarted.IsOfficeHiredSession("claude-session") || !restarted.HiredSessions()["claude-session"] {
+		t.Fatal("hired pane mapping did not survive restart")
 	}
 }
 

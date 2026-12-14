@@ -64,7 +64,8 @@ export default function HireDialog({ options, onClose, onHired }: {
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!selectedAgent || !roleID || busy) return
+    if (!selectedAgent || !roleID || busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     setError('')
     try {
@@ -73,9 +74,14 @@ export default function HireDialog({ options, onClose, onHired }: {
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'launch-failed'
       setError(tr(`ui.hire.errors.${reason}`) === `ui.hire.errors.${reason}` ? tr('ui.hire.errors.generic') : tr(`ui.hire.errors.${reason}`))
+      busyRef.current = false
       setBusy(false)
     }
   }
+
+  const shortcutHint = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+    ? tr('ui.hire.shortcutMac')
+    : tr('ui.hire.shortcutOther')
 
   return (
     <div className="hire-dialog office-popover" role="dialog" aria-modal="false" aria-labelledby="hire-title" ref={dialogRef} data-testid="hire-dialog">
@@ -129,11 +135,24 @@ export default function HireDialog({ options, onClose, onHired }: {
           </label>
           <label className="hire-task">
             <span className="sp-label">{tr('ui.hire.task')}</span>
-            <textarea className="hire-task-input" value={task} onChange={event => setTask(event.target.value)} maxLength={4000} rows={3} placeholder={tr('ui.hire.taskHint')} />
+            <textarea
+              className="hire-task-input"
+              value={task}
+              onChange={event => setTask(event.target.value)}
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || !(event.metaKey || event.ctrlKey)) return
+                event.preventDefault()
+                if (!busyRef.current) event.currentTarget.form?.requestSubmit()
+              }}
+              maxLength={4000}
+              rows={3}
+              placeholder={tr('ui.hire.taskHint')}
+            />
           </label>
         </section>
         {error && <p className="hire-error" role="alert">{error}</p>}
         <footer className="hire-actions">
+          <span className="hire-shortcut" aria-hidden="true">{shortcutHint}</span>
           <div className="sp-segmented">
             <button type="button" onClick={onClose} disabled={busy}>{tr('ui.hire.cancel')}</button>
             <button type="submit" className="on" disabled={busy || !selectedAgent || !roleID}>{busy ? tr('ui.hire.starting') : tr('ui.hire.submit')}</button>

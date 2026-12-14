@@ -99,6 +99,7 @@ func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
 			return s.companion.RequestAsyncQuestions(context.Background(), origin, sessionID, client, transcriptPath, sinceAtMs)
 		}
 	}
+	s.syncOfficeHiredSessions()
 	return s
 }
 
@@ -144,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /settings", s.requireUi(maxJSONBodyBytes, s.handlePostSettings))
 		mux.HandleFunc("GET /hire/options", s.requireUi(0, s.handleGetHireOptions))
 		mux.HandleFunc("POST /hire", s.requireUi(maxJSONBodyBytes, s.handlePostHire))
+		mux.HandleFunc("POST /hire/dismiss", s.requireUi(maxJSONBodyBytes, s.handlePostHireDismiss))
 		mux.HandleFunc("POST /hire/ready", s.requireToken(4*1024, s.handlePostHireReady))
 
 		// Permissions
@@ -303,6 +305,9 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request, rawBody []b
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errMsg})
 		return
 	}
+	if typ, _ := body["type"].(string); typ == "session_started" || typ == "session_ended" || typ == "session_registry" {
+		s.syncOfficeHiredSessions()
+	}
 	if permID, waitInfo, ok := s.office.OpenPermissionWait(body, 0); ok {
 		resp["permissionId"] = permID
 		resp["wait"] = waitInfo
@@ -433,6 +438,9 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 		if _, errMsg := s.office.IngestEvent(ev); errMsg != "" {
 			continue
 		}
+		if typ, _ := ev["type"].(string); typ == "session_started" || typ == "session_ended" || typ == "session_registry" {
+			s.syncOfficeHiredSessions()
+		}
 		count++
 		if tool == "codex" && isClaim && nonce != "" && claimedPrompt == nil && ev["type"] == "session_turn_end" {
 			if sid, _ := ev["sessionId"].(string); sid != "" {
@@ -471,6 +479,15 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 		resp["prompt"] = claimedPrompt
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) syncOfficeHiredSessions() {
+	if s.office == nil {
+		return
+	}
+	if dismisser, ok := s.hire.(HireDismisser); ok {
+		s.office.SetOfficeHiredSessions(dismisser.HiredSessions())
+	}
 }
 
 func toolPermissionWaitMs() int64 {
@@ -575,8 +592,9 @@ func (s *Server) handleGetAgentByID(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 	withText := s.tokens != nil && s.tokens.TokenMatches(auth.BearerToken(r))
+	trusted := s.tokens != nil && s.tokens.UIAuthed(r)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sessions": s.office.SessionsList(withText),
+		"sessions": s.office.SessionsListFor(withText, trusted),
 	})
 }
 

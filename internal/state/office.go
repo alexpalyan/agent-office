@@ -121,6 +121,7 @@ type Session struct {
 	Client                   string         `json:"client,omitempty"`
 	Origin                   string         `json:"origin,omitempty"`
 	Controllable             bool           `json:"controllable,omitempty"`
+	OfficeHired              bool           `json:"officeHired,omitempty"`
 	Stoppable                bool           `json:"stoppable"`
 	ModControlUntil          int64          `json:"-"`
 	TranscriptPath           string         `json:"transcriptPath,omitempty"`
@@ -952,6 +953,11 @@ func (o *Office) LiveAgents() []Agent {
 
 // SessionsList returns all tracked sessions, optionally stripping prompt/reply text.
 func (o *Office) SessionsList(withText bool) []Session {
+	return o.SessionsListFor(withText, withText)
+}
+
+// SessionsListFor controls prompt text and office-hire metadata independently.
+func (o *Office) SessionsListFor(withText, includeHireMetadata bool) []Session {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.recomputeCountsLocked()
@@ -965,10 +971,35 @@ func (o *Office) SessionsList(withText bool) []Session {
 			copySess.Main.LastPrompt = ""
 			copySess.Main.LastReply = ""
 		}
+		if !includeHireMetadata {
+			copySess.OfficeHired = false
+		}
 		out = append(out, copySess)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt < out[j].StartedAt })
 	return out
+}
+
+// SetOfficeHiredSessions marks sessions whose live pane was opened by hire-run.
+func (o *Office) SetOfficeHiredSessions(sessionIDs map[string]bool) {
+	o.mu.Lock()
+	var events []map[string]any
+	nowMs := time.Now().UnixMilli()
+	for _, session := range o.sessions {
+		value := session.State == "active" && sessionIDs[session.ID]
+		if session.OfficeHired == value {
+			continue
+		}
+		session.OfficeHired = value
+		events = append(events, o.sessionEventLocked(session, "session_registry", nowMs))
+	}
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	for _, event := range events {
+		if broadcast != nil {
+			broadcast(event)
+		}
+	}
 }
 
 // SetLocalControllableSessions replaces the live local Zentty session set.
@@ -2617,6 +2648,7 @@ func (o *Office) sessionEventLocked(s *Session, typ string, nowMs int64) map[str
 		"client":         s.Client,
 		"origin":         s.Origin,
 		"controllable":   s.Controllable,
+		"officeHired":    s.OfficeHired,
 		"stoppable":      s.Stoppable || s.Controllable || s.ModControlUntil > nowMs,
 		"mention":        o.mentionNameForSession(s),
 		"startedAt":      s.StartedAt,
