@@ -2,8 +2,10 @@
  * officeAuth.ts - The Authorization header for the page's own fetches when it is served through an HTTPS proxy name.
  *
  * On loopback the office's read routes are open to the page (and to any
- * local process) by design, and the page sends no header: nothing changes
- * there. Served through `tailscale serve` (https://<name>, a name in the
+ * local process) by design. The page sends its UI token when one is available
+ * so protected UI routes work; before the WebSocket snapshot, it sends no
+ * header and open read routes continue to work. The office token is never
+ * sent on loopback. Served through `tailscale serve` (https://<name>, a name in the
  * server's AGENT_OFFICE_ALLOWED_HOSTS) every route but the static files
  * needs a bearer token, because "any local process" would otherwise mean
  * "any device on the tailnet". So a proxied page sends one:
@@ -33,7 +35,8 @@ export function isProxiedPage(loc: { protocol: string; hostname: string }): bool
 }
 
 /**
- * Headers to spread into a fetch to the office server: `{}` on loopback,
+ * Headers to spread into a fetch to the office server: the UI token on loopback
+ * when available (otherwise `{}`),
  * `{ Authorization: 'Bearer …' }` on a proxied page that holds a token, and
  * on a phone-full page that holds the phone secret.
  * @param opts.method the request's method; only GET may fall back to the office token
@@ -58,8 +61,11 @@ export function officeAuthHeaders(opts: {
     const phone = opts.phoneSecret !== undefined ? opts.phoneSecret : getPhoneSecret()
     return phone ? { Authorization: `Bearer ${phone}` } : {}
   }
-  if (!isProxiedPage(loc)) return {}
   const ui = opts.uiToken !== undefined ? opts.uiToken : getUiToken()
+  if (LOOPBACK_NAMES.has(loc.hostname)) {
+    return ui ? { Authorization: `Bearer ${ui}` } : {}
+  }
+  if (!isProxiedPage(loc)) return {}
   const office = opts.officeToken !== undefined ? opts.officeToken : getOfficeToken()
   const token = ui ?? ((opts.method ?? 'GET') === 'GET' ? office : null)
   return token ? { Authorization: `Bearer ${token}` } : {}

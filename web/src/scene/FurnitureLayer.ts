@@ -54,6 +54,7 @@ export class FurnitureLayer {
   private world: Container
   private items = new Map<string, ManagedFurniture>()
   private onItemClick?: (id: string) => void
+  private onDeskClick?: (id: string) => void
   private onHoverLabel: (tooltip: { text: string; x: number; y: number } | null) => void
   private lastPrintJob: { ok: boolean; at: number } | null = null
   private printStartSec = -1
@@ -74,10 +75,12 @@ export class FurnitureLayer {
   constructor(
     world: Container,
     onItemClick: ((id: string) => void) | undefined,
+    onDeskClick: ((id: string) => void) | undefined,
     onHoverLabel: (tooltip: { text: string; x: number; y: number } | null) => void,
   ) {
     this.world = world
     this.onItemClick = onItemClick
+    this.onDeskClick = onDeskClick
     this.onHoverLabel = onHoverLabel
   }
 
@@ -86,6 +89,7 @@ export class FurnitureLayer {
     screens: Record<string, DeskScreen> | undefined,
     printJob: { ok: boolean; at: number } | null | undefined,
     interactive: boolean,
+    hireableDeskIds: ReadonlySet<string>,
     seasonKey: number,
     language: string,
     elapsedSec: number,
@@ -107,9 +111,10 @@ export class FurnitureLayer {
       }
 
       seen.add(item.id)
-      const clickable = interactive && (CLICKABLE_TYPES.has(item.type) || !!item.interactive)
+      const hireableDesk = item.type === 'desk-standing' && hireableDeskIds.has(item.id)
+      const clickable = interactive && (CLICKABLE_TYPES.has(item.type) || !!item.interactive || hireableDesk)
       const isPlant = item.type.startsWith('plant-')
-      const label = item.label
+      const label = hireableDesk ? tr('ui.hire.clickDesk') : item.label
         ? furnitureLabel(item.id, item.label)
         : isPlant ? tr('ui.rooms.furniture.waterPlant') : undefined
       const wx = pctToWorldX(item.x)
@@ -263,7 +268,10 @@ export class FurnitureLayer {
       } else {
         container.accessible = false
       }
-      container.on('pointertap', () => this.onItemClick?.(itemId))
+      container.on('pointertap', () => {
+        if (itemId.startsWith('desk-')) this.onDeskClick?.(itemId)
+        else this.onItemClick?.(itemId)
+      })
     } else {
       container.eventMode = label ? 'static' : 'none'
       container.cursor = 'default'

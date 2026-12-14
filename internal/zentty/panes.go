@@ -150,6 +150,45 @@ func FindPaneRecord(officeHome, sessionID string) (PaneRecord, bool) {
 	return record, true
 }
 
+// ReadPaneRecords returns validated private pane records for local instance discovery.
+// Callers must keep control tokens in memory and must not expose or log them.
+func ReadPaneRecords(panesDir string) []PaneRecord {
+	if rejectSymlink(panesDir) != nil {
+		return nil
+	}
+	info, err := os.Lstat(panesDir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	if runtime.GOOS != "windows" {
+		if info.Mode().Perm()&0o077 != 0 {
+			return nil
+		}
+		if sys, ok := info.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+			return nil
+		}
+	}
+	entries, err := os.ReadDir(panesDir)
+	if err != nil {
+		return nil
+	}
+	var records []PaneRecord
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		record, err := readPane(filepath.Join(panesDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		name, err := SessionFileName(record.SessionID)
+		if err == nil && name == entry.Name() && validateRecord(record) == nil {
+			records = append(records, record)
+		}
+	}
+	return records
+}
+
 // LivePanes returns local sessions whose recorded pane is still present. Each
 // distinct socket is probed once with an argv-based command and a short timeout.
 func LivePanes(ctx context.Context, panesDir string) map[string]string {

@@ -1,0 +1,394 @@
+package hire
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/zentty"
+)
+
+const (
+	MaxTaskRunes = 4000
+	launchTTL    = 2 * time.Minute
+	readyTimeout = 20 * time.Second
+)
+
+var launchIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+type Model struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Efforts       []string          `json:"efforts,omitempty"`
+	DefaultEffort string            `json:"defaultEffort,omitempty"`
+	VariantIDs    map[string]string `json:"-"`
+}
+
+type Agent struct {
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Models []Model `json:"models"`
+}
+
+type Options struct {
+	Available  bool    `json:"available"`
+	Reason     string  `json:"reason,omitempty"`
+	Room       string  `json:"room,omitempty"`
+	CWD        string  `json:"cwd,omitempty"`
+	WorklaneID string  `json:"worklaneId,omitempty"`
+	Agents     []Agent `json:"agents"`
+	Roles      []Role  `json:"roles"`
+}
+
+type Request struct {
+	Agent  string `json:"agent"`
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+	Role   string `json:"role"`
+	Task   string `json:"task"`
+}
+
+type Started struct {
+	LaunchID   string `json:"launchId"`
+	PaneID     string `json:"paneId"`
+	WorklaneID string `json:"worklaneId"`
+}
+
+type Ready struct {
+	LaunchID   string `json:"launchId"`
+	PaneID     string `json:"paneId"`
+	WorklaneID string `json:"worklaneId"`
+}
+
+type Focus struct {
+	CLI           string
+	Socket        string
+	WorklaneID    string
+	PaneID        string
+	PaneToken     string
+	CWD           string
+	Room          string
+	WorklaneTitle string
+	WorklaneOrder int
+}
+
+type Dependencies struct {
+	LookPath    func(string) (string, error)
+	Focus       func(context.Context) (Focus, error)
+	Split       func(context.Context, string, []string, []string) error
+	Now         func() time.Time
+	CodexModels func() ([]Model, error)
+	AgyModels   func(context.Context) ([]Model, error)
+}
+
+type Service struct {
+	homeDir       string
+	binary        string
+	port          int
+	deps          Dependencies
+	launchMu      sync.Mutex
+	readyMu       sync.Mutex
+	pending       map[string]pendingReady
+	rolesWarn     sync.Once
+	modelsMu      sync.RWMutex
+	models        map[string][]Model
+	agyRefreshAt  time.Time
+	agyRefreshing bool
+	codexWarn     sync.Once
+	agyWarn       sync.Once
+}
+
+type pendingReady struct {
+	worklaneID string
+	ch         chan Ready
+}
+
+type launchFile struct {
+	Agent     string    `json:"agent"`
+	Model     string    `json:"model"`
+	Effort    string    `json:"effort,omitempty"`
+	Role      string    `json:"role"`
+	Task      string    `json:"task"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type agentSpec struct {
+	id, name, binary string
+	models           []Model
+}
+
+var claudeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+var agentSpecs = []agentSpec{
+	{id: "claude", name: "Claude Code", binary: "claude", models: []Model{{ID: "default", Name: "Default", Efforts: append([]string{"default"}, claudeEfforts...)}, {ID: "opus", Name: "Opus", Efforts: append([]string{"default"}, claudeEfforts...)}, {ID: "sonnet", Name: "Sonnet", Efforts: append([]string{"default"}, claudeEfforts...)}, {ID: "haiku", Name: "Haiku", Efforts: append([]string{"default"}, claudeEfforts...)}}},
+	{id: "codex", name: "Codex", binary: "codex", models: []Model{{ID: "default", Name: "Default"}, {ID: "gpt-6.3-astra", Name: "GPT-6.3-Astra"}, {ID: "gpt-6.2-astra", Name: "GPT-6.2-Astra"}, {ID: "gpt-6.2-sol", Name: "GPT-6.2-Sol"}}},
+	{id: "gemini", name: "Gemini CLI", binary: "gemini", models: []Model{{ID: "default", Name: "Default"}, {ID: "gemini-3-pro-preview", Name: "Gemini Pro"}, {ID: "gemini-3-flash-preview", Name: "Gemini Flash"}}},
+	{id: "agy", name: "Antigravity", binary: "agy", models: []Model{{ID: "default", Name: "Default"}}},
+}
+
+func NewService(homeDir, binary string, port int, deps Dependencies) *Service {
+	if deps.LookPath == nil {
+		deps.LookPath = exec.LookPath
+	}
+	if deps.Focus == nil {
+		deps.Focus = func(ctx context.Context) (Focus, error) { return FindFocusedWorklane(ctx, homeDir, deps.LookPath) }
+	}
+	if deps.Split == nil {
+		deps.Split = runSplit
+	}
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
+	if deps.CodexModels == nil {
+		deps.CodexModels = readCodexModels
+	}
+	if deps.AgyModels == nil {
+		deps.AgyModels = func(ctx context.Context) ([]Model, error) {
+			path, err := deps.LookPath("agy")
+			if err != nil {
+				return nil, err
+			}
+			return readAgyModels(ctx, path)
+		}
+	}
+	models := make(map[string][]Model, len(agentSpecs))
+	for _, spec := range agentSpecs {
+		models[spec.id] = cloneModels(spec.models)
+	}
+	s := &Service{homeDir: homeDir, binary: binary, port: port, deps: deps, pending: make(map[string]pendingReady), models: models}
+	s.refreshCodexModels()
+	s.scheduleAgyRefresh(true)
+	return s
+}
+
+func (s *Service) Options(ctx context.Context) Options {
+	s.refreshCodexModels()
+	s.scheduleAgyRefresh(false)
+	roles := s.loadRoles()
+	out := Options{Agents: s.availableAgents(), Roles: roles}
+	if len(out.Agents) == 0 {
+		out.Reason = "agent-unavailable"
+		return out
+	}
+	focus, err := s.deps.Focus(ctx)
+	if err != nil {
+		out.Reason = focusReason(err)
+		return out
+	}
+	out.Available = true
+	out.WorklaneID = focus.WorklaneID
+	out.Room = focus.Room
+	out.CWD = focus.CWD
+	return out
+}
+
+func (s *Service) availableAgents() []Agent {
+	var out []Agent
+	for _, spec := range agentSpecs {
+		if _, err := s.deps.LookPath(spec.binary); err == nil {
+			out = append(out, Agent{ID: spec.id, Name: spec.name, Models: s.modelsFor(spec.id)})
+		}
+	}
+	return out
+}
+
+func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
+	s.launchMu.Lock()
+	defer s.launchMu.Unlock()
+	if !validServerRuntime(s.homeDir, s.port) {
+		return Started{}, errors.New("launch-failed")
+	}
+	if len([]rune(req.Task)) > MaxTaskRunes || strings.IndexByte(req.Task, 0) >= 0 {
+		return Started{}, errors.New("bad-request")
+	}
+	spec, ok := findSpec(req.Agent)
+	if !ok {
+		return Started{}, errors.New("unknown-agent")
+	}
+	if _, err := s.deps.LookPath(spec.binary); err != nil {
+		return Started{}, errors.New("agent-unavailable")
+	}
+	if !containsModel(s.modelsFor(req.Agent), req.Model) {
+		return Started{}, errors.New("unknown-model")
+	}
+	model, _ := findModel(s.modelsFor(req.Agent), req.Model)
+	if req.Effort != "" && (!effortPattern.MatchString(req.Effort) || !containsEffort(model.Efforts, req.Effort)) {
+		return Started{}, errors.New("unknown-effort")
+	}
+	if req.Effort == "" && len(model.Efforts) > 0 && req.Agent == "agy" {
+		return Started{}, errors.New("unknown-effort")
+	}
+	if req.Effort == "" && len(model.Efforts) > 0 && req.Agent != "agy" {
+		return Started{}, errors.New("unknown-effort")
+	}
+	if req.Agent == "agy" && req.Effort != "" {
+		if model.VariantIDs[req.Effort] == "" {
+			return Started{}, errors.New("unknown-effort")
+		}
+		model.ID = model.VariantIDs[req.Effort]
+	}
+	roles := s.loadRoles()
+	var selected *Role
+	for i := range roles {
+		if roles[i].ID == req.Role {
+			selected = &roles[i]
+			break
+		}
+	}
+	if selected == nil {
+		return Started{}, errors.New("unknown-role")
+	}
+	focus, err := s.deps.Focus(ctx)
+	if err != nil {
+		return Started{}, errors.New(focusReason(err))
+	}
+	id, err := newLaunchID()
+	if err != nil {
+		return Started{}, errors.New("launch-failed")
+	}
+	if s.binary == "" {
+		return Started{}, errors.New("launch-failed")
+	}
+	data := launchFile{Agent: req.Agent, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, Task: req.Task, CreatedAt: s.deps.Now().UTC()}
+	if err := writeLaunch(s.homeDir, id, data); err != nil {
+		return Started{}, errors.New("launch-failed")
+	}
+	ch := make(chan Ready, 1)
+	s.readyMu.Lock()
+	s.pending[id] = pendingReady{worklaneID: focus.WorklaneID, ch: ch}
+	s.readyMu.Unlock()
+	defer func() {
+		s.readyMu.Lock()
+		delete(s.pending, id)
+		s.readyMu.Unlock()
+		_ = removeLaunch(s.homeDir, id)
+	}()
+	args := []string{"split", "right", "--worklane-id", focus.WorklaneID, "--pane-token", focus.PaneToken, "--", s.binary, "hire-run", "--home", s.homeDir, "--port", strconv.Itoa(s.port), id}
+	if err := s.deps.Split(ctx, focus.CLI, zentty.CommandEnv(focus.Socket), args); err != nil {
+		return Started{}, errors.New("split-failed")
+	}
+	timer := time.NewTimer(readyTimeout)
+	defer timer.Stop()
+	select {
+	case ready := <-ch:
+		return Started{LaunchID: id, PaneID: ready.PaneID, WorklaneID: ready.WorklaneID}, nil
+	case <-ctx.Done():
+		return Started{}, errors.New("launch-timeout")
+	case <-timer.C:
+		return Started{}, errors.New("launch-timeout")
+	}
+}
+
+func validServerRuntime(homeDir string, port int) bool {
+	return filepath.IsAbs(homeDir) && !strings.ContainsAny(homeDir, "\r\n\x00") && port >= 1 && port <= 65535
+}
+
+func (s *Service) Acknowledge(ready Ready) bool {
+	if !launchIDPattern.MatchString(ready.LaunchID) || !paneIDRE.MatchString(ready.PaneID) || !worklaneRE.MatchString(ready.WorklaneID) {
+		return false
+	}
+	s.readyMu.Lock()
+	pending, ok := s.pending[ready.LaunchID]
+	if ok && pending.worklaneID != ready.WorklaneID {
+		ok = false
+	}
+	if ok {
+		select {
+		case pending.ch <- ready:
+		default:
+			ok = false
+		}
+	}
+	s.readyMu.Unlock()
+	return ok
+}
+
+func (s *Service) RoleFile(launchID string) (string, error) {
+	if !launchIDPattern.MatchString(launchID) {
+		return "", errors.New("invalid launch id")
+	}
+	return filepath.Join(s.homeDir, "hire", "roles", launchID+".md"), nil
+}
+
+func (s *Service) loadRoles() []Role {
+	roles, err := LoadRoles(s.homeDir)
+	if err == nil {
+		return roles
+	}
+	s.rolesWarn.Do(func() { log.Printf("[hire] could not read roles.json; using built-in roles") })
+	return BuiltInRoles()
+}
+
+func findSpec(id string) (agentSpec, bool) {
+	for _, spec := range agentSpecs {
+		if spec.id == id {
+			return spec, true
+		}
+	}
+	return agentSpec{}, false
+}
+
+func runSplit(ctx context.Context, cli string, env, args []string) error {
+	cmd := exec.CommandContext(ctx, cli, args...)
+	cmd.Env = env
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Run()
+}
+
+func focusReason(err error) string {
+	var focusErr *FocusError
+	if errors.As(err, &focusErr) {
+		return focusErr.Code
+	}
+	return "zentty-unavailable"
+}
+
+func newLaunchID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func shortID(id string) string {
+	if len(id) > 13 {
+		return id[len(id)-8:]
+	}
+	return id
+}
+
+func writeLaunch(homeDir, id string, value launchFile) error {
+	if !launchIDPattern.MatchString(id) {
+		return errors.New("invalid launch id")
+	}
+	dir := filepath.Join(homeDir, "hire")
+	if err := ensurePrivateDir(dir); err != nil {
+		return err
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return writePrivateAtomic(filepath.Join(dir, id+".json"), data)
+}
+
+func removeLaunch(homeDir, id string) error {
+	if !launchIDPattern.MatchString(id) {
+		return errors.New("invalid launch id")
+	}
+	return os.Remove(filepath.Join(homeDir, "hire", id+".json"))
+}

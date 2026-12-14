@@ -64,6 +64,8 @@ export interface OfficeSceneProps {
   language: string
   onCharacterClick?: (id: string) => void
   onFurnitureClick?: (id: string) => void
+  hireableDeskIds: ReadonlySet<string>
+  onDeskClick?: (id: string) => void
   onDoorOpen: (room: RoomId) => void
 }
 
@@ -123,6 +125,7 @@ export class OfficeScene {
     this.furniture = new FurnitureLayer(
       this.world,
       id => this.props.onFurnitureClick?.(id),
+      id => this.props.onDeskClick?.(id),
       tip => this.setTooltip(tip),
     )
     this.characters = new CharacterLayer(this.world)
@@ -324,6 +327,7 @@ export class OfficeScene {
       p.officeInView ? p.deskScreenModes : undefined,
       p.officeInView ? p.printJob : undefined,
       p.officeInView,
+      p.officeInView ? p.hireableDeskIds : new Set<string>(),
       p.seasonTick,
       p.language,
       this.elapsedSec,

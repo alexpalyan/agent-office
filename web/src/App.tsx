@@ -8,14 +8,17 @@ import SlackChat, { ChatMessage, getAvatarSrc } from './components/SlackChat'
 import { mainSpriteBase } from './mainCast'
 import { isMainAgent } from './mainState'
 import PixiStage from './components/PixiStage'
-import { DESK_GEOMETRY, deskScreens, previewScreens, type DeskScreen } from './screens'
+import { DESK_GEOMETRY, deskScreens, previewScreens, SPOT_DESK, type DeskScreen } from './screens'
+import HireDialog from './components/HireDialog'
+import { loadHireOptions, type HireOptions } from './hire'
+import { currentlyHireableDeskIds, getHireEnabledDeskIds } from './hireDesks'
 import { filingOpen, printJob, tvMode, waterBusy, type LastSignal } from './roomLife'
 import SessionStrip from './components/SessionStrip'
 import Meters from './components/Meters'
 import AgentCard from './components/AgentCard'
 import PermissionCards from './components/PermissionCard'
 import ErrorBoundary from './components/ErrorBoundary'
-import { isPermissionEvent, reducePermissions, setUiToken, type PermissionAction, type PermissionCardState } from './permissions'
+import { getUiToken, isPermissionEvent, reducePermissions, setUiToken, type PermissionAction, type PermissionCardState } from './permissions'
 import StatusStrip from './components/StatusStrip'
 import SettingsPanel from './components/SettingsPanel'
 import { readSound, saveVolume, saveMuted, readAmbience, saveAmbience, readDayNightMode, saveDayNightMode, readShowToolCalls, saveShowToolCalls, type DayNightMode } from './settings'
@@ -764,6 +767,7 @@ const App: React.FC = () => {
   // state beside the office reducer — a card is not a character. The
   // dispatcher is stable, so handleEvent below can call it.
   const [permissionCards, setPermissionCards] = useState<PermissionCardState[]>([])
+  const [uiTokenRevision, setUiTokenRevision] = useState(0)
   const dispatchPermissions = useCallback((action: PermissionAction) => setPermissionCards(prev => reducePermissions(prev, action)), [])
 
   const handleEvent = useCallback((action: OfficeAction) => {
@@ -773,7 +777,11 @@ const App: React.FC = () => {
     if (isPermissionEvent(action)) { dispatchPermissions(action); return }
     // Another page tapped a piece of furniture: the same errand plays here
     if (action.type === 'office_interaction') { handleFurnitureClickRef.current(action.item, true); return }
-    if (action.type === 'snapshot') { setUiToken(action.uiToken); dispatchPermissions(action) }
+    if (action.type === 'snapshot') {
+      setUiToken(action.uiToken)
+      setUiTokenRevision(revision => revision + 1)
+      dispatchPermissions(action)
+    }
     // Incident mode: count failed tool calls, hear what the Bash commands
     // meant (a failed deploy opens it, a green run closes it), and apply
     // /incident + /all-clear relayed by the server. A signal then goes on to
@@ -823,6 +831,43 @@ const App: React.FC = () => {
     url: isViewerMode || isPhoneFull ? sameOriginWsUrl() : officeWsUrl(),
     disabled: isSimMode || (isPhoneFull && !phoneHasSecret),
   })
+  const [hireOptions, setHireOptions] = useState<HireOptions | null>(null)
+  const [hireDialogOpen, setHireDialogOpen] = useState(false)
+  const closeHireDialog = useCallback(() => setHireDialogOpen(false), [])
+  const [hireNotice, setHireNotice] = useState(false)
+  const [hireEnabledDeskIds, setHireEnabledDeskIds] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    if (trusted !== true || !getUiToken() || isSimMode || isViewerMode || isPhoneFull) {
+      setHireOptions(null)
+      setHireEnabledDeskIds(new Set())
+      return
+    }
+    let active = true
+    void loadHireOptions().then(options => {
+      if (!active) return
+      setHireOptions(options)
+      setHireEnabledDeskIds(getHireEnabledDeskIds(options.available))
+    }).catch(() => {
+      if (active) { setHireOptions(null); setHireEnabledDeskIds(new Set()) }
+    })
+    return () => { active = false }
+  }, [trusted, uiTokenRevision])
+  const handleDeskClick = useCallback(async () => {
+    try {
+      const options = await loadHireOptions()
+      setHireOptions(options)
+      const occupied = new Set(officeRef.current?.agents.map(agent => agent.assignedSpotId).filter(Boolean) ?? [])
+      const freeDeskIds = Object.entries(SPOT_DESK).filter(([spot]) => !occupied.has(spot)).map(([, desk]) => desk)
+      setHireEnabledDeskIds(getHireEnabledDeskIds(options.available))
+      if (options.available && freeDeskIds.length) setHireDialogOpen(true)
+    } catch { setHireEnabledDeskIds(new Set()) }
+  }, [])
+  const handleHireSuccess = useCallback(() => {
+    setHireDialogOpen(false)
+    setHireNotice(true)
+    window.setTimeout(() => setHireNotice(false), 3500)
+    void loadHireOptions().then(options => setHireOptions(options)).catch(() => {})
+  }, [])
   // The server showed this page the office read-only: no office token, or a
   // stale one (src/officeToken.ts). The cards and the chat stop offering
   // answers the server would refuse, and the status strip says how to fix it.
@@ -1441,6 +1486,8 @@ const App: React.FC = () => {
   // another room at the same percent of its picture is not at a desk or the
   // cooler here. The same array as `agents` while the office is the only room.
   const officeAgents = ROOMS_IN_USE ? agents.filter(a => roomOf(a) === OFFICE_ROOM) : agents
+  const occupiedHireSpots = new Set(officeAgents.map(agent => agent.assignedSpotId).filter((id): id is string => !!id))
+  const hireableDeskIds = currentlyHireableDeskIds(hireEnabledDeskIds, occupiedHireSpots)
   const deskScreensKey = JSON.stringify(previewScreens(PREVIEW_DESKS) ?? deskScreens(officeAgents, typingAgents))
   const deskScreenModes = useMemo(() => JSON.parse(deskScreensKey) as Record<string, DeskScreen>, [deskScreensKey])
   // The room's props (src/roomLife.ts): the filing cabinet opens while an agent reads files
@@ -1526,8 +1573,12 @@ const App: React.FC = () => {
             bossEffect={bossEffect}
             onCharacterClick={handleCharacterClick}
             onFurnitureClick={handleFurnitureClick}
+            hireableDeskIds={hireableDeskIds}
+            onDeskClick={() => { void handleDeskClick() }}
             onDoorOpen={pickRoom}
           />
+          {hireDialogOpen && hireOptions && <HireDialog options={hireOptions} onClose={closeHireDialog} onHired={handleHireSuccess} />}
+          {hireNotice && <div className="hire-notice" role="status">{t('ui.hire.success')}</div>}
         </div>
   )
 

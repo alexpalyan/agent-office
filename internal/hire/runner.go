@@ -1,0 +1,192 @@
+package hire
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/auth"
+)
+
+func ParseRunnerArgs(args []string) (homeDir string, port int, launchID string, err error) {
+	if len(args) != 5 || args[0] != "--home" || args[2] != "--port" {
+		return "", 0, "", errors.New("expected --home <absolute-path> --port <1-65535> <launch-id>")
+	}
+	homeDir = args[1]
+	if !filepath.IsAbs(homeDir) || strings.ContainsAny(homeDir, "\r\n\x00") {
+		return "", 0, "", errors.New("invalid office home")
+	}
+	port, err = strconv.Atoi(args[3])
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, "", errors.New("invalid office port")
+	}
+	launchID = args[4]
+	if !launchIDPattern.MatchString(launchID) {
+		return "", 0, "", errors.New("invalid launch id")
+	}
+	return homeDir, port, launchID, nil
+}
+
+func Run(homeDir string, port int, launchID string) error {
+	if !validServerRuntime(homeDir, port) {
+		return errors.New("invalid office runtime configuration")
+	}
+	launch, err := ConsumeLaunch(homeDir, launchID, time.Now())
+	if err != nil {
+		return errors.New("invalid or expired launch")
+	}
+	spec, ok := findSpec(launch.Agent)
+	if !ok {
+		return errors.New("unknown agent")
+	}
+	rolePath := ""
+	if launch.Agent == "claude" || launch.Agent == "gemini" {
+		rolePath, err = WriteRoleFile(homeDir, launchID, launch.Role)
+		if err != nil {
+			return errors.New("could not prepare role file")
+		}
+	}
+	program, err := exec.LookPath(spec.binary)
+	if err != nil {
+		if rolePath != "" {
+			_ = os.Remove(rolePath)
+		}
+		return errors.New("agent executable is unavailable in panel PATH")
+	}
+	args, extraEnv, err := buildCommand(launch, rolePath, program)
+	if err != nil {
+		if rolePath != "" {
+			_ = os.Remove(rolePath)
+		}
+		return err
+	}
+	if err := notifyReady(homeDir, port, launchID); err != nil {
+		if rolePath != "" {
+			_ = os.Remove(rolePath)
+		}
+		return errors.New("could not report the new pane to Agent Office")
+	}
+	return syscall.Exec(program, append([]string{program}, args...), mergedEnv(os.Environ(), extraEnv))
+}
+
+func buildCommand(launch launchFile, rolePath, program string) ([]string, map[string]string, error) {
+	if !modelIDRE.MatchString(launch.Model) {
+		return nil, nil, errors.New("invalid model id")
+	}
+	if launch.Effort != "" && !effortPattern.MatchString(launch.Effort) {
+		return nil, nil, errors.New("invalid reasoning effort")
+	}
+	var args []string
+	env := map[string]string{}
+	if launch.Model != "default" {
+		args = append(args, "--model", launch.Model)
+	}
+	switch launch.Agent {
+	case "claude":
+		if rolePath == "" {
+			return nil, nil, errors.New("missing Claude role file")
+		}
+		args = append(args, "--append-system-prompt-file", rolePath)
+		if launch.Effort != "" && launch.Effort != "default" {
+			args = append(args, "--effort", launch.Effort)
+		}
+		if launch.Task != "" {
+			args = append(args, "--", launch.Task)
+		}
+	case "codex":
+		encoded, err := json.Marshal(launch.Role)
+		if err != nil {
+			return nil, nil, errors.New("could not encode Codex role")
+		}
+		args = append(args, "-c", "developer_instructions="+string(encoded))
+		if launch.Effort != "" && launch.Effort != "default" {
+			args = append(args, "-c", "model_reasoning_effort=\""+launch.Effort+"\"")
+		}
+		if launch.Task != "" {
+			args = append(args, "--", launch.Task)
+		}
+	case "gemini":
+		if rolePath == "" {
+			return nil, nil, errors.New("missing Gemini role file")
+		}
+		env["GEMINI_SYSTEM_MD"] = rolePath
+		if launch.Task != "" {
+			args = append(args, "--prompt-interactive", launch.Task)
+		}
+	case "agy":
+		// AGY has no supported system-prompt file/config flag here. Keep the role
+		// in its first interactive message; with no task, send no message and the
+		// role therefore remains unknown to AGY (documented launch exception).
+		if launch.Task != "" {
+			args = append(args, "--prompt-interactive", "Role:\n"+launch.Role+"\n\nTask:\n"+launch.Task)
+		}
+	default:
+		return nil, nil, errors.New("unsupported agent")
+	}
+	_ = program
+	return args, env, nil
+}
+
+func notifyReady(homeDir string, port int, launchID string) error {
+	paneID := os.Getenv("ZENTTY_PANE_ID")
+	worklaneID := os.Getenv("ZENTTY_WORKLANE_ID")
+	if !launchIDPattern.MatchString(launchID) || !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(worklaneID) {
+		return errors.New("missing Zentty panel identity")
+	}
+	token := auth.ReadSecretFile(filepath.Join(homeDir, auth.AuthTokenFile))
+	if token == "" {
+		return errors.New("missing office token")
+	}
+	payload, err := json.Marshal(Ready{LaunchID: launchID, PaneID: paneID, WorklaneID: worklaneID})
+	if err != nil {
+		return err
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/hire/ready", port)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return errors.New("office rejected panel identity")
+	}
+	return nil
+}
+
+func mergedEnv(base []string, extra map[string]string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			out = append(out, entry)
+			continue
+		}
+		if _, replace := extra[key]; !replace {
+			out = append(out, entry)
+		}
+	}
+	for key, value := range extra {
+		out = append(out, key+"="+value)
+	}
+	return out
+}

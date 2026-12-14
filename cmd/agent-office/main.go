@@ -26,6 +26,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/control"
+	"github.com/alexpalyan/agent-office/internal/hire"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/server"
@@ -75,6 +76,8 @@ func main() {
 		runPromptClaim(os.Args[2:])
 	case "mod-ping":
 		runModPing(os.Args[2:])
+	case "hire-run":
+		runHireRunner(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -97,6 +100,7 @@ func printUsage() {
 	fmt.Println("  agent-office hook <claude|codex|antigravity|gemini> [<Event>]")
 	fmt.Println("  agent-office status-line [--subagents]")
 	fmt.Println("  agent-office prompt-claim")
+	fmt.Println("  agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
 	fmt.Println("  agent-office mod-ping")
 	fmt.Println("  agent-office --version")
 }
@@ -231,6 +235,18 @@ func runModPing(args []string) {
 	}
 }
 
+func runHireRunner(args []string) {
+	homeDir, port, launchID, err := hire.ParseRunnerArgs(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Usage: agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
+		os.Exit(2)
+	}
+	if err := hire.Run(homeDir, port, launchID); err != nil {
+		fmt.Fprintf(os.Stderr, "hire-run failed: %v\n", err)
+		os.Exit(1)
+	}
+}
+
 func runRotateToken(args []string) {
 	fsFlags := flag.NewFlagSet("rotate-token", flag.ExitOnError)
 	force := fsFlags.Bool("force", false, "Delete auth-token even if the server is running")
@@ -313,6 +329,15 @@ func runStart(args []string) {
 		}
 	}
 
+	binPath, err := os.Executable()
+	if err != nil {
+		log.Fatalf("Failed to locate Agent Office executable: %v", err)
+	}
+	if err := hire.Cleanup(rt.HomeDir, time.Now()); err != nil {
+		log.Printf("[hire] could not clean old temporary files")
+	}
+	hireService := hire.NewService(rt.HomeDir, binPath, rt.Port, hire.Dependencies{})
+
 	office.Health = state.NewHealth(
 		config.Version,
 		uiFS != nil,
@@ -388,6 +413,7 @@ func runStart(args []string) {
 		Clients: clientStore,
 		Office:  office,
 		Hub:     hub,
+		Hire:    hireService,
 	})
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
 		srv.SetBoundPort(tcpAddr.Port)

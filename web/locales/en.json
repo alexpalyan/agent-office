@@ -5,6 +5,42 @@
     "translators": []
   },
   "ui": {
+    "hire": {
+      "title": "Hire an agent",
+      "close": "Close",
+      "section": { "room": "Room", "agent": "Agent" },
+      "room": "Worklane",
+      "folder": "Working folder",
+      "agent": "Agent",
+      "model": "Model",
+      "reasoning": "Reasoning",
+      "reasoningDefault": "Default",
+      "reasoningDefaultWithLevel": "Default ({level})",
+      "role": "Role",
+      "task": "First task (optional)",
+      "taskHint": "Describe what the agent should do…",
+      "cancel": "Cancel",
+      "submit": "Start agent",
+      "starting": "Opening a panel…",
+      "clickDesk": "Click to hire an agent",
+      "success": "Agent panel opened",
+      "errors": {
+        "generic": "Could not start the agent. Check that its CLI is available and try again.",
+        "bad-request": "The task is invalid or too long.",
+        "unknown-agent": "That agent is unavailable.",
+        "agent-unavailable": "That agent CLI is not available on this computer.",
+        "unknown-model": "Choose a listed model.",
+        "unknown-effort": "Choose a listed reasoning level.",
+        "unknown-role": "Choose a listed role.",
+        "zentty-unavailable": "Zentty is unavailable.",
+        "no-focused-worklane": "Focus a Zentty room, then try again.",
+        "ambiguous-focused-worklane": "More than one Zentty room is focused. Focus one room and try again.",
+        "split-failed": "Could not open an agent panel.",
+        "launch-failed": "Could not prepare the agent launch.",
+        "launch-timeout": "The panel did not respond in time. Check Zentty before retrying.",
+        "hire-unavailable": "Agent hiring is unavailable."
+      }
+    },
     "settings": {
       "language": {
         "title": "Language",
