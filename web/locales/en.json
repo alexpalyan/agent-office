@@ -21,6 +21,8 @@
       "taskHint": "Describe what the agent should do…",
       "cancel": "Cancel",
       "submit": "Start agent",
+      "shortcutMac": "⌘↵",
+      "shortcutOther": "Ctrl+↵",
       "starting": "Opening a panel…",
       "clickDesk": "Click to hire an agent",
       "success": "Agent panel opened",

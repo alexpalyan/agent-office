@@ -94,4 +94,33 @@ describe('HireDialog focus and submitted choices', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(latestClose).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['Cmd+Enter', { metaKey: true }],
+    ['Ctrl+Enter', { ctrlKey: true }],
+  ])('%s submits once from the task field', async (_label, modifiers) => {
+    const onHired = vi.fn()
+    render(element(() => {}, onHired))
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ...modifiers })
+    await waitFor(() => expect(hireAgentMock).toHaveBeenCalledOnce())
+    expect(onHired).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Enter as a newline and ignores shortcut submission during IME composition', () => {
+    render(element(() => {}, () => {}))
+    const task = screen.getByRole('textbox')
+    fireEvent.keyDown(task, { key: 'Enter' })
+    fireEvent.keyDown(task, { key: 'Enter', metaKey: true, isComposing: true })
+    expect(hireAgentMock).not.toHaveBeenCalled()
+  })
+
+  it('does not submit the keyboard shortcut again while busy', async () => {
+    hireAgentMock.mockReturnValue(new Promise(() => {}))
+    render(element(() => {}, () => {}))
+    const task = screen.getByRole('textbox')
+    fireEvent.keyDown(task, { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(hireAgentMock).toHaveBeenCalledOnce())
+    fireEvent.keyDown(task, { key: 'Enter', ctrlKey: true })
+    expect(hireAgentMock).toHaveBeenCalledOnce()
+  })
 })
