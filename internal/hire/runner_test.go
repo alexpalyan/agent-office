@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -61,15 +62,30 @@ func TestAgentExitCommands(t *testing.T) {
 // TestRunAgentSignalHelper runs in subprocesses so the test can signal a whole
 // foreground process group without affecting the go test process.
 func TestRunAgentSignalHelper(t *testing.T) {
-	if os.Getenv("AGENT_OFFICE_SIGNAL_HELPER") != "wrapper" {
-		return
-	}
-	script := `trap -p INT > "$AGENT_OFFICE_SIGNAL_DISPOSITION"
-trap 'exit 0' INT
-printf ready > "$AGENT_OFFICE_SIGNAL_READY"
-while :; do :; done`
-	if err := runAgent("/bin/sh", []string{"-c", script}, os.Environ()); err != nil {
-		t.Errorf("runAgent: %v", err)
+	switch os.Getenv("AGENT_OFFICE_SIGNAL_HELPER") {
+	case "wrapper":
+		if err := os.Setenv("AGENT_OFFICE_SIGNAL_HELPER", "child"); err != nil {
+			t.Fatal(err)
+		}
+		if err := runAgent(os.Args[0], []string{"-test.run=^TestRunAgentSignalHelper$"}, os.Environ()); err != nil {
+			t.Errorf("runAgent: %v", err)
+		}
+	case "child":
+		disposition := fmt.Sprintf("SIGINT ignored=%t SIGQUIT ignored=%t", signal.Ignored(os.Interrupt), signal.Ignored(syscall.SIGQUIT))
+		if err := os.WriteFile(os.Getenv("AGENT_OFFICE_SIGNAL_DISPOSITION"), []byte(disposition), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt)
+		defer signal.Stop(signals)
+		if err := os.WriteFile(os.Getenv("AGENT_OFFICE_SIGNAL_READY"), []byte("ready"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-signals:
+		case <-time.After(5 * time.Second):
+			t.Fatal("child did not receive SIGINT")
+		}
 	}
 }
 
@@ -116,8 +132,8 @@ func TestRunAgentForwardsForegroundInterruptAndClosesPane(t *testing.T) {
 	}
 	if data, err := os.ReadFile(disposition); err != nil {
 		t.Fatalf("child did not report its SIGINT disposition: %v", err)
-	} else if bytes.Contains(data, []byte("''")) {
-		t.Fatalf("child inherited ignored SIGINT disposition: %q", data)
+	} else if !bytes.Contains(data, []byte("SIGINT ignored=false")) || !bytes.Contains(data, []byte("SIGQUIT ignored=false")) {
+		t.Fatalf("child inherited an ignored terminal signal: %q", data)
 	}
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 		t.Fatal(err)
