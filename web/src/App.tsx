@@ -11,6 +11,7 @@ import PixiStage from './components/PixiStage'
 import { DESK_GEOMETRY, deskScreens, previewScreens, SPOT_DESK, type DeskScreen } from './screens'
 import HireDialog from './components/HireDialog'
 import { loadHireOptions, type HireOptions } from './hire'
+import { currentlyHireableDeskIds, getHireEnabledDeskIds } from './hireDesks'
 import { filingOpen, printJob, tvMode, waterBusy, type LastSignal } from './roomLife'
 import SessionStrip from './components/SessionStrip'
 import Meters from './components/Meters'
@@ -834,20 +835,20 @@ const App: React.FC = () => {
   const [hireDialogOpen, setHireDialogOpen] = useState(false)
   const closeHireDialog = useCallback(() => setHireDialogOpen(false), [])
   const [hireNotice, setHireNotice] = useState(false)
-  const [hireDeskIds, setHireDeskIds] = useState<ReadonlySet<string>>(new Set())
+  const [hireEnabledDeskIds, setHireEnabledDeskIds] = useState<ReadonlySet<string>>(new Set())
   useEffect(() => {
     if (trusted !== true || !getUiToken() || isSimMode || isViewerMode || isPhoneFull) {
       setHireOptions(null)
-      setHireDeskIds(new Set())
+      setHireEnabledDeskIds(new Set())
       return
     }
     let active = true
     void loadHireOptions().then(options => {
       if (!active) return
       setHireOptions(options)
-      setHireDeskIds(options.available ? new Set(Object.values(SPOT_DESK)) : new Set())
+      setHireEnabledDeskIds(getHireEnabledDeskIds(options.available))
     }).catch(() => {
-      if (active) { setHireOptions(null); setHireDeskIds(new Set()) }
+      if (active) { setHireOptions(null); setHireEnabledDeskIds(new Set()) }
     })
     return () => { active = false }
   }, [trusted, uiTokenRevision])
@@ -857,9 +858,9 @@ const App: React.FC = () => {
       setHireOptions(options)
       const occupied = new Set(officeRef.current?.agents.map(agent => agent.assignedSpotId).filter(Boolean) ?? [])
       const freeDeskIds = Object.entries(SPOT_DESK).filter(([spot]) => !occupied.has(spot)).map(([, desk]) => desk)
-      setHireDeskIds(options.available ? new Set(freeDeskIds) : new Set())
+      setHireEnabledDeskIds(getHireEnabledDeskIds(options.available))
       if (options.available && freeDeskIds.length) setHireDialogOpen(true)
-    } catch { setHireDeskIds(new Set()) }
+    } catch { setHireEnabledDeskIds(new Set()) }
   }, [])
   const handleHireSuccess = useCallback(() => {
     setHireDialogOpen(false)
@@ -1486,9 +1487,7 @@ const App: React.FC = () => {
   // cooler here. The same array as `agents` while the office is the only room.
   const officeAgents = ROOMS_IN_USE ? agents.filter(a => roomOf(a) === OFFICE_ROOM) : agents
   const occupiedHireSpots = new Set(officeAgents.map(agent => agent.assignedSpotId).filter((id): id is string => !!id))
-  const hireableDeskIds = new Set(Object.entries(SPOT_DESK)
-    .filter(([spot, desk]) => !occupiedHireSpots.has(spot) && hireDeskIds.has(desk))
-    .map(([, desk]) => desk))
+  const hireableDeskIds = currentlyHireableDeskIds(hireEnabledDeskIds, occupiedHireSpots)
   const deskScreensKey = JSON.stringify(previewScreens(PREVIEW_DESKS) ?? deskScreens(officeAgents, typingAgents))
   const deskScreenModes = useMemo(() => JSON.parse(deskScreensKey) as Record<string, DeskScreen>, [deskScreensKey])
   // The room's props (src/roomLife.ts): the filing cabinet opens while an agent reads files
