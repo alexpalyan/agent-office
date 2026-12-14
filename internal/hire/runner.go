@@ -9,10 +9,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
@@ -84,16 +85,38 @@ func runAgent(program string, args, env []string) error {
 	command := exec.Command(program, args...)
 	command.Env = env
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := command.Run(); err != nil {
+	// Match system(3): terminal interrupts should reach the agent without
+	// killing this wrapper before it can wait and close its pane.
+	signal.Ignore(os.Interrupt, syscall.SIGQUIT)
+	defer signal.Reset(os.Interrupt, syscall.SIGQUIT)
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	if err := command.Start(); err != nil {
 		return err
 	}
-	return closeOwnPane()
+	wait := make(chan error, 1)
+	go func() { wait <- command.Wait() }()
+	for {
+		select {
+		case err := <-wait:
+			if err != nil {
+				return err
+			}
+			return closeOwnPane()
+		case received := <-signals:
+			if command.Process != nil {
+				if err := command.Process.Signal(received); err != nil && !errors.Is(err, os.ErrProcessDone) {
+					return err
+				}
+			}
+		}
+	}
 }
 
 func closeOwnPane() error {
-	var tokenPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	paneID, token, worklaneID := os.Getenv("ZENTTY_PANE_ID"), os.Getenv("ZENTTY_PANE_TOKEN"), os.Getenv("ZENTTY_WORKLANE_ID")
-	if !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(worklaneID) || !tokenPattern.MatchString(token) {
+	if !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(worklaneID) || !tokenRE.MatchString(token) {
 		return errors.New("missing Zentty pane credentials")
 	}
 	cli := os.Getenv("ZENTTY_CLI_BIN")

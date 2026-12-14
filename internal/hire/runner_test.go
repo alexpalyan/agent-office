@@ -1,9 +1,15 @@
 package hire
 
 import (
+	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestRunAgentClosesOwnPaneOnlyAfterSuccessfulExit(t *testing.T) {
@@ -50,5 +56,88 @@ func TestAgentExitCommands(t *testing.T) {
 	}
 	if got := agentExitCommand("unknown"); got != "" {
 		t.Fatalf("unknown agent command = %q", got)
+	}
+}
+
+// TestRunAgentSignalHelper runs in subprocesses so the test can signal a whole
+// foreground process group without affecting the go test process.
+func TestRunAgentSignalHelper(t *testing.T) {
+	switch os.Getenv("AGENT_OFFICE_SIGNAL_HELPER") {
+	case "wrapper":
+		_ = os.Setenv("AGENT_OFFICE_SIGNAL_HELPER", "child")
+		err := runAgent(os.Args[0], []string{"-test.run=^TestRunAgentSignalHelper$"}, os.Environ())
+		if err != nil {
+			t.Errorf("runAgent: %v", err)
+		}
+	case "child":
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGINT)
+		defer signal.Stop(signals)
+		if err := os.WriteFile(os.Getenv("AGENT_OFFICE_SIGNAL_READY"), []byte("ready"), 0o600); err != nil {
+			os.Exit(2)
+		}
+		select {
+		case <-signals:
+			os.Exit(0)
+		case <-time.After(10 * time.Second):
+			os.Exit(3)
+		}
+	}
+}
+
+func TestRunAgentForwardsForegroundInterruptAndClosesPane(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess signal test")
+	}
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "agent-ready")
+	closed := filepath.Join(dir, "pane-closed")
+	cli := filepath.Join(dir, "zentty")
+	script := fmt.Sprintf("#!/bin/sh\nprintf closed > %q\n", closed)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunAgentSignalHelper$")
+	cmd.Env = append(os.Environ(),
+		"AGENT_OFFICE_SIGNAL_HELPER=wrapper",
+		"AGENT_OFFICE_SIGNAL_READY="+ready,
+		"ZENTTY_CLI_BIN="+cli,
+		"ZENTTY_PANE_ID=pn_01234567-89ab-cdef-0123-456789abcdef",
+		"ZENTTY_PANE_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"ZENTTY_WORKLANE_ID=wl_01234567-89ab-cdef-0123-456789abcdef",
+		"ZENTTY_INSTANCE_SOCKET="+filepath.Join(dir, "zentty.sock"),
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(ready); err != nil {
+		t.Fatalf("child did not become ready: %v; output: %s", err, output.String())
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("wrapper failed after child handled SIGINT: %v; output: %s", err, output.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("wrapper did not finish after child handled SIGINT")
+	}
+	if _, err := os.Stat(closed); err != nil {
+		t.Fatalf("pane was not closed after child handled SIGINT: %v", err)
 	}
 }
