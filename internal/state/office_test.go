@@ -30,6 +30,24 @@ func TestScreenMenuSetsAndClearsNeedsYou(t *testing.T) {
 	}
 }
 
+func TestOfficeHiredSessionMetadataIsTrustedOnly(t *testing.T) {
+	o := NewOffice(120, nil, nil, nil)
+	if _, msg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "hired-session"}); msg != "" {
+		t.Fatal(msg)
+	}
+	o.SetOfficeHiredSessions(map[string]bool{"hired-session": true})
+	if got := o.SessionsListFor(false, true)[0].OfficeHired; !got {
+		t.Fatal("trusted session list omitted officeHired")
+	}
+	if got := o.SessionsListFor(true, false)[0].OfficeHired; got {
+		t.Fatal("untrusted session list exposed officeHired")
+	}
+	snapshot := o.BuildSnapshot(false, "")
+	if got := RedactForReadOnly(snapshot).(map[string]any)["sessions"].([]any)[0].(map[string]any); got["officeHired"] != nil {
+		t.Fatal("read-only snapshot exposed officeHired")
+	}
+}
+
 func TestSessionModelFallsBackToClaudeTranscript(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")

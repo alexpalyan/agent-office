@@ -21,6 +21,7 @@ import {
 } from '../inspector'
 import { getUiToken, interruptSession, answerScreenMenu, steerCodexSession } from '../permissions'
 import { officeAuthHeaders } from '../officeAuth'
+import { dismissHiredAgent } from '../hire'
 import { useT } from '../i18n'
 import { clientLabel } from '../tools'
 import { useServerSettings } from '../serverSettings'
@@ -33,10 +34,11 @@ interface AgentCardProps {
   agent?: Agent
   /** The sessions the socket knows (their main record carries the prompt text) */
   sessions?: SessionInfo[]
+  trusted?: boolean
   onClose: () => void
 }
 
-const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], onClose }) => {
+const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], trusted = false, onClose }) => {
   const tr = useT()
   const { logPrompts } = useServerSettings()
   const [data, setData] = useState<Inspection | null>(null)
@@ -49,6 +51,8 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   const [steerDraft, setSteerDraft] = useState('')
   const [steerPending, setSteerPending] = useState(false)
   const [steerError, setSteerError] = useState('')
+  const [dismissPending, setDismissPending] = useState(false)
+  const [dismissError, setDismissError] = useState('')
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   // Top-left of the room, unless that would hide the character itself (the
@@ -148,6 +152,14 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
   const name = tool ?? insp.name
   const mainState = session?.main?.state ?? insp.main?.state
   const canInterrupt = isMain && !!(session?.stoppable ?? session?.controllable) && mainState === 'working'
+  const canDismiss = isMain && trusted && session?.officeHired === true
+  const releaseHome = async () => {
+    if (!session || dismissPending) return
+    setDismissPending(true); setDismissError('')
+    const result = await dismissHiredAgent(session.id)
+    if (!result.ok) setDismissError(result.reason === 'agent-busy' ? tr('ui.agentCard.dismissBusy') : tr('ui.agentCard.dismissFailed'))
+    setDismissPending(false)
+  }
   const stopSession = async () => {
     if (!session || interruptPending) return
     setInterruptPending(true)
@@ -192,8 +204,10 @@ const AgentCard: React.FC<AgentCardProps> = ({ agentId, agent, sessions = [], on
         {elapsed && <span className="ac-elapsed" title={done ? tr('ui.agentCard.tookTitle') : tr('ui.agentCard.forTitle')}>{done ? tr('ui.agentCard.took', { elapsed }) : tr('ui.agentCard.for', { elapsed })}</span>}
         {isMain && session?.controllable && <span className="ac-controllable" title={tr('ui.agentCard.controllable')}>Zentty</span>}
         {canInterrupt && <button className="ac-stop" onClick={() => void stopSession()} disabled={interruptPending}>{interruptPending ? '…' : `⏹ ${tr('ui.agentCard.stop')}`}</button>}
+        {canDismiss && <button className="ac-stop" data-testid="agent-card-dismiss" onClick={() => void releaseHome()} disabled={dismissPending}>{dismissPending ? '…' : tr('ui.agentCard.dismiss')}</button>}
       </div>
       {interruptError && <div className="ac-stop-error" role="alert">{interruptError}</div>}
+      {dismissError && <div className="ac-stop-error" role="alert">{dismissError}</div>}
 
       {isBoss ? (
         <div className="ac-section"><div className="ac-text">{tr('ui.agentCard.isBoss')}</div></div>

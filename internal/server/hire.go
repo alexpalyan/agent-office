@@ -17,6 +17,12 @@ type HireService interface {
 	Acknowledge(hire.Ready) bool
 }
 
+type HireDismisser interface {
+	HiredSessions() map[string]bool
+	IsOfficeHiredSession(string) bool
+	DismissSession(context.Context, string) error
+}
+
 func (s *Server) handleGetHireOptions(w http.ResponseWriter, r *http.Request, _ []byte) {
 	if s.hire == nil {
 		writeJSON(w, http.StatusOK, hire.Options{Reason: "hire-unavailable"})
@@ -59,6 +65,41 @@ func (s *Server) handlePostHireReady(w http.ResponseWriter, _ *http.Request, bod
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handlePostHireDismiss(w http.ResponseWriter, r *http.Request, body []byte) {
+	var request struct {
+		SessionID string `json:"sessionId"`
+	}
+	if !decodeStrictJSON(body, &request) || request.SessionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"reason": "bad-request"})
+		return
+	}
+	var sessionFound bool
+	for _, session := range s.office.SessionsList(false) {
+		if session.ID == request.SessionID && session.State == "active" {
+			sessionFound = true
+			break
+		}
+	}
+	if !sessionFound {
+		writeJSON(w, http.StatusNotFound, map[string]string{"reason": "unknown-session"})
+		return
+	}
+	dismisser, ok := s.hire.(HireDismisser)
+	if !ok || !dismisser.IsOfficeHiredSession(request.SessionID) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"reason": "not-office-hired"})
+		return
+	}
+	if err := dismisser.DismissSession(r.Context(), request.SessionID); err != nil {
+		status := http.StatusBadGateway
+		if err.Error() == "agent-busy" {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"reason": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func decodeStrictJSON(data []byte, destination any) bool {

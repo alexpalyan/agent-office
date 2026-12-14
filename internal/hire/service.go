@@ -112,7 +112,16 @@ type Service struct {
 
 type pendingReady struct {
 	worklaneID string
+	agent      string
 	ch         chan Ready
+}
+
+type hiredRun struct {
+	LaunchID   string    `json:"launchId"`
+	PaneID     string    `json:"paneId"`
+	WorklaneID string    `json:"worklaneId"`
+	Agent      string    `json:"agent"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 type launchFile struct {
@@ -267,7 +276,7 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	}
 	ch := make(chan Ready, 1)
 	s.readyMu.Lock()
-	s.pending[id] = pendingReady{worklaneID: focus.WorklaneID, ch: ch}
+	s.pending[id] = pendingReady{worklaneID: focus.WorklaneID, agent: req.Agent, ch: ch}
 	s.readyMu.Unlock()
 	defer func() {
 		s.readyMu.Lock()
@@ -305,6 +314,12 @@ func (s *Service) Acknowledge(ready Ready) bool {
 		ok = false
 	}
 	if ok {
+		run := hiredRun{LaunchID: ready.LaunchID, PaneID: ready.PaneID, WorklaneID: ready.WorklaneID, Agent: pending.agent, CreatedAt: s.deps.Now().UTC()}
+		if err := s.writeHiredRun(run); err != nil {
+			ok = false
+		}
+	}
+	if ok {
 		select {
 		case pending.ch <- ready:
 		default:
@@ -313,6 +328,121 @@ func (s *Service) Acknowledge(ready Ready) bool {
 	}
 	s.readyMu.Unlock()
 	return ok
+}
+
+// HiredSessions returns active pane-backed sessions created by this office.
+func (s *Service) HiredSessions() map[string]bool {
+	runs := s.readHiredRuns()
+	out := make(map[string]bool)
+	records := zentty.ReadPaneRecords(filepath.Join(s.homeDir, zentty.DirName))
+	for _, run := range runs {
+		for _, record := range records {
+			if record.PaneID == run.PaneID && record.WorklaneID == run.WorklaneID {
+				out[record.SessionID] = true
+			}
+		}
+	}
+	return out
+}
+
+func (s *Service) IsOfficeHiredSession(sessionID string) bool {
+	record, ok := zentty.FindPaneRecord(s.homeDir, sessionID)
+	if !ok {
+		return false
+	}
+	for _, run := range s.readHiredRuns() {
+		if run.PaneID == record.PaneID && run.WorklaneID == record.WorklaneID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) DismissSession(ctx context.Context, sessionID string) error {
+	record, ok := zentty.FindPaneRecord(s.homeDir, sessionID)
+	if !ok || !s.IsOfficeHiredSession(sessionID) {
+		return errors.New("not-office-hired")
+	}
+	var agent string
+	for _, run := range s.readHiredRuns() {
+		if run.PaneID == record.PaneID && run.WorklaneID == record.WorklaneID {
+			agent = run.Agent
+			break
+		}
+	}
+	if agent == "" {
+		return errors.New("not-office-hired")
+	}
+	command := agentExitCommand(agent)
+	if command == "" {
+		return errors.New("not-office-hired")
+	}
+	cli := record.CLI
+	if cli == "" {
+		var err error
+		cli, err = s.deps.LookPath("zentty")
+		if err != nil {
+			return errors.New("dismiss-failed")
+		}
+	}
+	args := []string{"pane", "send", "--pane-id", record.PaneID, "--worklane-id", record.WorklaneID, "--pane-token", record.Token, "--", command}
+	commandProc := exec.CommandContext(ctx, cli, args...)
+	commandProc.Env = zentty.CommandEnv(record.Socket)
+	if err := commandProc.Run(); err != nil {
+		return errors.New("agent-busy")
+	}
+	return nil
+}
+
+func agentExitCommand(agent string) string {
+	switch agent {
+	case "claude", "codex", "agy":
+		return "/exit"
+	case "gemini":
+		return "/quit"
+	default:
+		return ""
+	}
+}
+
+func (s *Service) writeHiredRun(run hiredRun) error {
+	dir := filepath.Join(s.homeDir, "hire", "runs")
+	if err := ensurePrivateDir(dir); err != nil {
+		return err
+	}
+	data, err := json.Marshal(run)
+	if err != nil {
+		return err
+	}
+	return writePrivateAtomic(filepath.Join(dir, run.LaunchID+".json"), data)
+}
+
+func (s *Service) readHiredRuns() []hiredRun {
+	dir := filepath.Join(s.homeDir, "hire", "runs")
+	if err := rejectSymlink(dir); err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []hiredRun
+	for _, entry := range entries {
+		if entry.IsDir() || !launchIDPattern.MatchString(strings.TrimSuffix(entry.Name(), ".json")) || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		f, err := openPrivateRegular(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var run hiredRun
+		decodeErr := json.NewDecoder(io.LimitReader(f, 4096)).Decode(&run)
+		_ = f.Close()
+		if decodeErr == nil && run.LaunchID == strings.TrimSuffix(entry.Name(), ".json") && paneIDRE.MatchString(run.PaneID) && worklaneRE.MatchString(run.WorklaneID) {
+			out = append(out, run)
+		}
+	}
+	return out
 }
 
 func (s *Service) RoleFile(launchID string) (string, error) {

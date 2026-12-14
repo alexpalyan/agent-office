@@ -10,12 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 func ParseRunnerArgs(args []string) (homeDir string, port int, launchID string, err error) {
@@ -76,7 +77,36 @@ func Run(homeDir string, port int, launchID string) error {
 		}
 		return errors.New("could not report the new pane to Agent Office")
 	}
-	return syscall.Exec(program, append([]string{program}, args...), mergedEnv(os.Environ(), extraEnv))
+	return runAgent(program, args, mergedEnv(os.Environ(), extraEnv))
+}
+
+func runAgent(program string, args, env []string) error {
+	command := exec.Command(program, args...)
+	command.Env = env
+	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := command.Run(); err != nil {
+		return err
+	}
+	return closeOwnPane()
+}
+
+func closeOwnPane() error {
+	var tokenPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	paneID, token, worklaneID := os.Getenv("ZENTTY_PANE_ID"), os.Getenv("ZENTTY_PANE_TOKEN"), os.Getenv("ZENTTY_WORKLANE_ID")
+	if !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(worklaneID) || !tokenPattern.MatchString(token) {
+		return errors.New("missing Zentty pane credentials")
+	}
+	cli := os.Getenv("ZENTTY_CLI_BIN")
+	if cli == "" {
+		var err error
+		cli, err = exec.LookPath("zentty")
+		if err != nil {
+			return errors.New("zentty executable is unavailable")
+		}
+	}
+	cmd := exec.Command(cli, "pane", "close", "--pane-id", paneID, "--worklane-id", worklaneID, "--pane-token", token)
+	cmd.Env = zentty.CommandEnv(os.Getenv("ZENTTY_INSTANCE_SOCKET"))
+	return cmd.Run()
 }
 
 func buildCommand(launch launchFile, rolePath, program string) ([]string, map[string]string, error) {

@@ -43,3 +43,16 @@ export async function hireAgent(request: { agent: string; model: string; effort:
   if (!response.ok) throw new Error(payload.reason || `HTTP ${response.status}`)
   return payload
 }
+
+export async function dismissHiredAgent(sessionId: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  try {
+    const response = await fetch(`${officeHttpBase()}/hire/dismiss`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...hireAuthHeaders('POST') },
+      body: JSON.stringify({ sessionId }), signal: AbortSignal.timeout(12000),
+    })
+    const body = await response.json().catch(() => ({})) as { reason?: string }
+    return response.ok ? { ok: true } : { ok: false, reason: body.reason ?? `HTTP ${response.status}` }
+  } catch {
+    return { ok: false, reason: 'request-failed' }
+  }
+}

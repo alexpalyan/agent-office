@@ -234,6 +234,8 @@ export interface SessionInfo {
   origin?: string
   /** true when the session's live pane is in a local Zentty instance */
   controllable?: boolean
+  /** Session was started in a panel created by this office's hire flow. */
+  officeHired?: boolean
   /** true when a Claude mod or controllable terminal can stop the session */
   stoppable?: boolean
   state: 'active' | 'ended'

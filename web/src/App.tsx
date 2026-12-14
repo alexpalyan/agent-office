@@ -1631,7 +1631,7 @@ const App: React.FC = () => {
             simMode={false}
           />
         }
-        inspector={<AgentCard agentId={inspectedId} agent={agents.find(a => a.id === inspectedId)} sessions={sessions} onClose={() => setInspectedId(null)} />}
+        inspector={<AgentCard agentId={inspectedId} agent={agents.find(a => a.id === inspectedId)} sessions={sessions} trusted={trusted === true} onClose={() => setInspectedId(null)} />}
       />
     )
   }
@@ -1707,7 +1707,7 @@ const App: React.FC = () => {
       </div>
 
       <ErrorBoundary key={inspectedId ?? 'none'} name="AgentCard">
-        <AgentCard agentId={inspectedId} agent={agents.find(a => a.id === inspectedId)} sessions={sessions} onClose={() => setInspectedId(null)} />
+        <AgentCard agentId={inspectedId} agent={agents.find(a => a.id === inspectedId)} sessions={sessions} trusted={trusted === true} onClose={() => setInspectedId(null)} />
       </ErrorBoundary>
       <div className="chat-column">
       {!isSimMode && (

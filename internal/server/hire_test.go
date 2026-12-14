@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,9 +16,11 @@ import (
 )
 
 type testHireService struct {
-	started hire.Started
-	request hire.Request
-	called  bool
+	started    hire.Started
+	request    hire.Request
+	called     bool
+	hired      map[string]bool
+	dismissErr error
 }
 
 func (h *testHireService) Options(context.Context) hire.Options { return hire.Options{Available: true} }
@@ -26,7 +29,10 @@ func (h *testHireService) Start(_ context.Context, request hire.Request) (hire.S
 	h.request = request
 	return h.started, nil
 }
-func (*testHireService) Acknowledge(hire.Ready) bool { return false }
+func (*testHireService) Acknowledge(hire.Ready) bool                    { return false }
+func (h *testHireService) HiredSessions() map[string]bool               { return h.hired }
+func (h *testHireService) IsOfficeHiredSession(id string) bool          { return h.hired[id] }
+func (h *testHireService) DismissSession(context.Context, string) error { return h.dismissErr }
 
 func TestHireRoutesRequireAuthAndStrictRequest(t *testing.T) {
 	tokens, err := auth.NewTokens()
@@ -65,6 +71,40 @@ func TestHireRoutesRequireAuthAndStrictRequest(t *testing.T) {
 	handler.ServeHTTP(goodRec, good)
 	if goodRec.Code != http.StatusOK || !fake.called || fake.request.Task != "hello" {
 		t.Fatalf("hire response = %d, request = %#v", goodRec.Code, fake.request)
+	}
+}
+
+func TestHireDismissRequiresKnownOfficeHiredSessionAndMapsBusy(t *testing.T) {
+	tokens, err := auth.NewTokens()
+	if err != nil {
+		t.Fatal(err)
+	}
+	office := state.NewOffice(120, nil, nil, nil)
+	office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "local-test"})
+	fake := &testHireService{hired: map[string]bool{}}
+	srv := New(config.Runtime{Host: "127.0.0.1", Port: 3334}, fstest.MapFS{"index.html": {Data: []byte("ok")}}, Options{Tokens: tokens, Office: office, Hire: fake})
+	request := func(body string, token bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire/dismiss", strings.NewReader(body))
+		if token {
+			req.Header.Set("Authorization", "Bearer "+tokens.UIToken)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	if got := request(`{"sessionId":"missing"}`, true).Code; got != http.StatusNotFound {
+		t.Fatalf("unknown session status %d", got)
+	}
+	if got := request(`{"sessionId":"local-test"}`, true).Code; got != http.StatusForbidden {
+		t.Fatalf("non-hired session status %d", got)
+	}
+	fake.hired["local-test"] = true
+	fake.dismissErr = errors.New("agent-busy")
+	if got := request(`{"sessionId":"local-test"}`, true).Code; got != http.StatusConflict {
+		t.Fatalf("busy session status %d", got)
+	}
+	if got := request(`{"sessionId":"local-test"}`, false).Code; got != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status %d", got)
 	}
 }
 

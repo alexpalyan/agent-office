@@ -15,6 +15,7 @@ func RedactForReadOnly(payload any) any {
 		return nil
 	}
 	typ, _ := m["type"].(string)
+	delete(m, "officeHired")
 	switch typ {
 	case "session_prompt", "session_thought", "session_turn_end":
 		delete(m, "text")
@@ -42,6 +43,13 @@ func RedactForReadOnly(payload any) any {
 		redactMainMap(m)
 	case "snapshot":
 		delete(m, "uiToken")
+		if sessions, ok := m["sessions"].([]any); ok {
+			for _, item := range sessions {
+				if session, ok := item.(map[string]any); ok {
+					delete(session, "officeHired")
+				}
+			}
+		}
 		redactMainMap(m)
 	default:
 		redactMainMap(m)
