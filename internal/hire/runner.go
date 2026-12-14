@@ -85,12 +85,11 @@ func runAgent(program string, args, env []string) error {
 	command := exec.Command(program, args...)
 	command.Env = env
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
-	// Match system(3): terminal interrupts should reach the agent without
-	// killing this wrapper before it can wait and close its pane.
-	signal.Ignore(os.Interrupt, syscall.SIGQUIT)
-	defer signal.Reset(os.Interrupt, syscall.SIGQUIT)
-	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP)
+	// Catch terminal signals in the wrapper without leaving SIG_IGN for the
+	// agent to inherit across exec. The child remains in the terminal's group
+	// and receives SIGINT/SIGQUIT directly; the wrapper only forwards TERM/HUP.
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, os.Interrupt, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	if err := command.Start(); err != nil {
 		return err
@@ -105,6 +104,9 @@ func runAgent(program string, args, env []string) error {
 			}
 			return closeOwnPane()
 		case received := <-signals:
+			if received == os.Interrupt || received == syscall.SIGQUIT {
+				continue
+			}
 			if command.Process != nil {
 				if err := command.Process.Signal(received); err != nil && !errors.Is(err, os.ErrProcessDone) {
 					return err

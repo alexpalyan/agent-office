@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -62,26 +61,15 @@ func TestAgentExitCommands(t *testing.T) {
 // TestRunAgentSignalHelper runs in subprocesses so the test can signal a whole
 // foreground process group without affecting the go test process.
 func TestRunAgentSignalHelper(t *testing.T) {
-	switch os.Getenv("AGENT_OFFICE_SIGNAL_HELPER") {
-	case "wrapper":
-		_ = os.Setenv("AGENT_OFFICE_SIGNAL_HELPER", "child")
-		err := runAgent(os.Args[0], []string{"-test.run=^TestRunAgentSignalHelper$"}, os.Environ())
-		if err != nil {
-			t.Errorf("runAgent: %v", err)
-		}
-	case "child":
-		signals := make(chan os.Signal, 1)
-		signal.Notify(signals, syscall.SIGINT)
-		defer signal.Stop(signals)
-		if err := os.WriteFile(os.Getenv("AGENT_OFFICE_SIGNAL_READY"), []byte("ready"), 0o600); err != nil {
-			os.Exit(2)
-		}
-		select {
-		case <-signals:
-			os.Exit(0)
-		case <-time.After(10 * time.Second):
-			os.Exit(3)
-		}
+	if os.Getenv("AGENT_OFFICE_SIGNAL_HELPER") != "wrapper" {
+		return
+	}
+	script := `trap -p INT > "$AGENT_OFFICE_SIGNAL_DISPOSITION"
+trap 'exit 0' INT
+printf ready > "$AGENT_OFFICE_SIGNAL_READY"
+while :; do :; done`
+	if err := runAgent("/bin/sh", []string{"-c", script}, os.Environ()); err != nil {
+		t.Errorf("runAgent: %v", err)
 	}
 }
 
@@ -91,6 +79,7 @@ func TestRunAgentForwardsForegroundInterruptAndClosesPane(t *testing.T) {
 	}
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "agent-ready")
+	disposition := filepath.Join(dir, "agent-sigint-disposition")
 	closed := filepath.Join(dir, "pane-closed")
 	cli := filepath.Join(dir, "zentty")
 	script := fmt.Sprintf("#!/bin/sh\nprintf closed > %q\n", closed)
@@ -101,6 +90,7 @@ func TestRunAgentForwardsForegroundInterruptAndClosesPane(t *testing.T) {
 	cmd.Env = append(os.Environ(),
 		"AGENT_OFFICE_SIGNAL_HELPER=wrapper",
 		"AGENT_OFFICE_SIGNAL_READY="+ready,
+		"AGENT_OFFICE_SIGNAL_DISPOSITION="+disposition,
 		"ZENTTY_CLI_BIN="+cli,
 		"ZENTTY_PANE_ID=pn_01234567-89ab-cdef-0123-456789abcdef",
 		"ZENTTY_PANE_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -123,6 +113,11 @@ func TestRunAgentForwardsForegroundInterruptAndClosesPane(t *testing.T) {
 	}
 	if _, err := os.Stat(ready); err != nil {
 		t.Fatalf("child did not become ready: %v; output: %s", err, output.String())
+	}
+	if data, err := os.ReadFile(disposition); err != nil {
+		t.Fatalf("child did not report its SIGINT disposition: %v", err)
+	} else if bytes.Contains(data, []byte("''")) {
+		t.Fatalf("child inherited ignored SIGINT disposition: %q", data)
 	}
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 		t.Fatal(err)
