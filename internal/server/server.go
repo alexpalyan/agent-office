@@ -29,6 +29,8 @@ const (
 	maxEventBodyBytes     = 64 * 1024
 	maxToolBodyBytes      = 1 << 20 // 1 MiB (TOOL_JSON_LIMIT)
 	codexPermissionWaitMs = 600_000
+	agyReplyWait          = 1500 * time.Millisecond
+	agyReplyPollInterval  = 150 * time.Millisecond
 )
 
 // Server serves the embedded Agent Office UI, HTTP API, and /ws stream.
@@ -402,25 +404,54 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 			payload = nil
 		}
 	}
+	ar := authFromRequest(r)
 	nonce := r.URL.Query().Get("nonce")
 	if len(nonce) != 32 || !isHexString(nonce) {
 		nonce = ""
 	}
 	event := r.URL.Query().Get("event")
 	askOffice := nonce != "" && s.office.AnswerPermissionsEnabled()
-
-	events, knownTool := tools.Translate(tool, payload, event, askOffice)
+	translationPayload := payload
+	remoteTranscriptPath := ""
+	if tool == "antigravity" && payload != nil {
+		if ar.kind == authClient {
+			remoteTranscriptPath = tools.Short(payload["transcriptPath"], 400)
+			if remoteTranscriptPath != "" {
+				translationPayload = make(map[string]any, len(payload))
+				for key, value := range payload {
+					if key != "transcriptPath" {
+						translationPayload[key] = value
+					}
+				}
+			}
+		} else if event == "Stop" && tools.Short(payload["transcriptPath"], 400) == "" {
+			sessionID := "antigravity:" + tools.Short(payload["conversationId"], 200)
+			if path := s.office.SessionTranscriptPath(sessionID); path != "" {
+				translationPayload = make(map[string]any, len(payload)+1)
+				for key, value := range payload {
+					translationPayload[key] = value
+				}
+				translationPayload["transcriptPath"] = path
+			}
+		}
+	}
+	events, knownTool := tools.Translate(tool, translationPayload, event, askOffice)
 	if !knownTool {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown tool: " + tool})
 		return
+	}
+	for _, ev := range events {
+		if remoteTranscriptPath != "" {
+			ev["transcriptPath"] = remoteTranscriptPath
+		}
 	}
 	count := 0
 	var permID string
 	var waitInfo perms.WaitInfo
 	var claimedPrompt map[string]any
+	var agyReplySession, agyReplyPath string
 	claimParam := r.URL.Query().Get("claim")
 	isClaim := claimParam == "1" || claimParam == "true"
-	ar := authFromRequest(r)
 	toolWaitMs := toolPermissionWaitMs()
 	if tool == "codex" && event == "PermissionRequest" {
 		toolWaitMs = codexPermissionWaitMs
@@ -442,6 +473,12 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 			s.syncOfficeHiredSessions()
 		}
 		count++
+		if tool == "antigravity" && event == "Stop" && ar.kind != authClient && ev["type"] == "session_turn_end" {
+			if text, _ := ev["text"].(string); text == "" {
+				agyReplySession = tools.Short(ev["sessionId"], 120)
+				agyReplyPath = tools.Short(ev["transcriptPath"], 400)
+			}
+		}
 		if tool == "codex" && isClaim && nonce != "" && claimedPrompt == nil && ev["type"] == "session_turn_end" {
 			if sid, _ := ev["sessionId"].(string); sid != "" {
 				if item := s.office.DeliverQueuedPrompt(sid); item != nil {
@@ -470,6 +507,14 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if agyReplySession != "" && agyReplyPath != "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			turnEndAt := s.office.SessionTurnEndAt(agyReplySession)
+			if turnEndAt != 0 {
+				go s.pollAgyReply(agyReplySession, agyReplyPath, home, turnEndAt)
+			}
+		}
+	}
 	resp := map[string]any{"ok": true, "count": count}
 	if permID != "" {
 		resp["permissionId"] = permID
@@ -479,6 +524,14 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 		resp["prompt"] = claimedPrompt
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) pollAgyReply(sessionID, transcriptPath, home string, turnEndAt int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), agyReplyWait)
+	defer cancel()
+	if reply := transcript.WaitForAgyReply(ctx, transcriptPath, home, agyReplyPollInterval); reply != "" {
+		s.office.UpdateAgyLastReply(sessionID, transcriptPath, reply, turnEndAt)
+	}
 }
 
 func (s *Server) syncOfficeHiredSessions() {

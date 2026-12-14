@@ -1,6 +1,11 @@
 package tools
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestCodexAdapterAndSafety(t *testing.T) {
 	evs := TranslateCodex(map[string]any{
@@ -90,6 +95,64 @@ func TestAntigravityAdapterAndSafety(t *testing.T) {
 	}
 	if qs, ok := qEvs[1]["questions"].([]map[string]any); !ok || len(qs) != 1 || qs[0]["multiSelect"] != true {
 		t.Fatalf("expected structured questions[], got %+v", qEvs[1]["questions"])
+	}
+}
+
+func TestAntigravityStopIncludesLatestCurrentTurnReply(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conversation", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := `{"type":"USER_INPUT","content":"old prompt"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","content":"old reply"}` + "\n" +
+		`{"type":"USER_INPUT","content":"current prompt"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","content":"current reply"}` + "\n"
+	if err := os.WriteFile(path, []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events := TranslateAntigravity(map[string]any{
+		"conversationId": "agy-stop-test",
+		"transcriptPath": path,
+	}, "Stop", false)
+	if len(events) != 1 || events[0]["type"] != "session_turn_end" || events[0]["text"] != "current reply" {
+		t.Fatalf("Stop event = %+v, want current-turn reply", events)
+	}
+}
+
+func TestAntigravityStopOmitsReplyForStaleMissingOrOutsideTranscript(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	stalePath := filepath.Join(root, "conversation", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(stalePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stalePath, []byte(`{"type":"USER_INPUT"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"previous reply"}`+"\n"+`{"type":"USER_INPUT"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"previous turn": stalePath,
+		"missing":       filepath.Join(root, "missing", "transcript.jsonl"),
+		"outside root":  filepath.Join(t.TempDir(), "transcript.jsonl"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			events := TranslateAntigravity(map[string]any{"conversationId": "agy-stop-test", "transcriptPath": path}, "Stop", false)
+			if len(events) != 1 || events[0]["type"] != "session_turn_end" {
+				t.Fatalf("Stop events = %+v", events)
+			}
+			if _, ok := events[0]["text"]; ok {
+				t.Fatalf("Stop event unexpectedly included stale/untrusted reply: %+v", events[0])
+			}
+		})
+	}
+}
+
+func TestLimitAgyReplyUsesMaxTextLenRunes(t *testing.T) {
+	got := limitAgyReply(strings.Repeat("🙂", agyReplyMaxTextLen+1), agyReplyMaxTextLen)
+	if runes := []rune(got); len(runes) != agyReplyMaxTextLen {
+		t.Fatalf("reply rune count = %d, want %d", len(runes), agyReplyMaxTextLen)
 	}
 }
 

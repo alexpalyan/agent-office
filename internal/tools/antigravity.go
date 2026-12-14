@@ -2,8 +2,14 @@ package tools
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/alexpalyan/agent-office/internal/transcript"
 )
+
+const agyReplyMaxTextLen = 2000
 
 // AgyQuestionTools lists agy tools that put a question to the user in the terminal.
 var AgyQuestionTools = map[string]bool{
@@ -166,11 +172,25 @@ func TranslateAntigravity(p map[string]any, event string, _ bool) []map[string]a
 				cloneBase(base, "session_error", map[string]any{"error": "agy_error", "detail": errMsg}),
 			}
 		}
-		return []map[string]any{cloneBase(base, "session_turn_end", nil)}
+		fields := map[string]any(nil)
+		if home, err := os.UserHomeDir(); err == nil {
+			if reply := transcript.LastAgyReply(Short(p["transcriptPath"], 400), home); reply != "" {
+				fields = map[string]any{"text": limitAgyReply(reply, agyReplyMaxTextLen)}
+			}
+		}
+		return []map[string]any{cloneBase(base, "session_turn_end", fields)}
 
 	default:
 		return nil
 	}
+}
+
+func limitAgyReply(text string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(text) <= maxRunes {
+		return text
+	}
+	runes := []rune(text)
+	return string(runes[:maxRunes])
 }
 
 // AgyQuestionsOf extracts structured questions from ask_question args.
