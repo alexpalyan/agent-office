@@ -1,0 +1,213 @@
+package hire
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLaunchIsPrivateSingleUseAndExpires(t *testing.T) {
+	home := t.TempDir()
+	id := strings.Repeat("a", 32)
+	created := time.Now().UTC()
+	if err := writeLaunch(home, id, launchFile{Agent: "claude", Model: "default", Role: "role", Task: "hello\nworld", CreatedAt: created}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "hire", id+".json")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %o, want 600", info.Mode().Perm())
+	}
+	got, err := ConsumeLaunch(home, id, created.Add(time.Second))
+	if err != nil || got.Task != "hello\nworld" {
+		t.Fatalf("ConsumeLaunch = %#v, %v", got, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("launch file remains: %v", err)
+	}
+	if _, err := ConsumeLaunch(home, id, created.Add(time.Second)); err == nil {
+		t.Fatal("second consume succeeded")
+	}
+	if err := writeLaunch(home, id, launchFile{Agent: "claude", Model: "default", Role: "role", CreatedAt: created}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConsumeLaunch(home, id, created.Add(launchTTL+time.Second)); err == nil {
+		t.Fatal("expired launch succeeded")
+	}
+}
+
+func TestBuildCommandKeepsTaskOutOfSplitArguments(t *testing.T) {
+	task := "hello\n$(touch /tmp/should-not-run); --flag"
+	role := "Do the role"
+	cases := []struct {
+		agent string
+		want  []string
+	}{
+		{"claude", []string{"--append-system-prompt-file", "/private/role.md", "--", task}},
+		{"codex", []string{"-c", `developer_instructions="Do the role"`, "--", task}},
+		{"gemini", []string{"--prompt-interactive", task}},
+		{"agy", []string{"--prompt-interactive", "Role:\nDo the role\n\nTask:\n" + task}},
+	}
+	for _, tc := range cases {
+		launch := launchFile{Agent: tc.agent, Model: "default", Role: role, Task: task}
+		got, _, err := buildCommand(launch, "/private/role.md", "/bin/agent")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.agent, err)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s argv = %#v, want %#v", tc.agent, got, tc.want)
+		}
+	}
+	launch := launchFile{Agent: "agy", Model: "default", Role: role}
+	args, _, err := buildCommand(launch, "", "/bin/agy")
+	if err != nil || len(args) != 0 {
+		t.Fatalf("empty task should not be sent: args=%q err=%v", args, err)
+	}
+}
+
+func TestBuildCommandPassesSourceModelIDsAsSeparateArguments(t *testing.T) {
+	cases := []struct {
+		agent string
+		model string
+		want  []string
+	}{
+		{"codex", "gpt-6.3-astra", []string{"--model", "gpt-6.3-astra", "-c", `developer_instructions="Do the role"`, "--", "work"}},
+		{"agy", "gemini-4-neon-high", []string{"--model", "gemini-4-neon-high", "--prompt-interactive", "Role:\nDo the role\n\nTask:\nwork"}},
+	}
+	for _, tc := range cases {
+		got, _, err := buildCommand(launchFile{Agent: tc.agent, Model: tc.model, Role: "Do the role", Task: "work"}, "/private/role.md", "/bin/agent")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.agent, err)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s args = %#v, want %#v", tc.agent, got, tc.want)
+		}
+	}
+}
+
+func TestStartAllowsOnlyLaunchTupleAfterSplitSeparator(t *testing.T) {
+	home := t.TempDir()
+	var service *Service
+	focus := Focus{CLI: "/bin/zentty", Socket: "/tmp/zentty.sock", WorklaneID: "wl_01234567-89ab-cdef-0123-456789abcdef", PaneID: "pn_01234567-89ab-cdef-0123-456789abcdef", PaneToken: strings.Repeat("b", 64)}
+	service = NewService(home, "/private/agent-office", 3434, Dependencies{
+		LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
+		Focus:    func(context.Context) (Focus, error) { return focus, nil },
+		Split: func(_ context.Context, _ string, _ []string, args []string) error {
+			separator := -1
+			for i, arg := range args {
+				if arg == "--" {
+					separator = i
+					break
+				}
+			}
+			want := []string{"/private/agent-office", "hire-run", "--home", home, "--port", "3434", filepath.Base(args[len(args)-1])}
+			if separator < 0 || !reflect.DeepEqual(args[separator+1:], want) {
+				t.Errorf("split argv after separator has untrusted extras: %#v", args)
+			}
+			service.Acknowledge(Ready{LaunchID: args[len(args)-1], PaneID: "pn_11111111-2222-3333-4444-555555555555", WorklaneID: focus.WorklaneID})
+			return nil
+		},
+	})
+	started, err := service.Start(context.Background(), Request{Agent: "claude", Model: "default", Effort: "default", Role: "developer", Task: "untrusted text\n; $(touch /tmp/x)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.PaneID == "" || started.WorklaneID != focus.WorklaneID {
+		t.Fatalf("unexpected result: %#v", started)
+	}
+}
+
+func TestStartRejectsUnknownFieldsByServiceAllowlist(t *testing.T) {
+	s := NewService(t.TempDir(), "/bin/office", 3434, Dependencies{LookPath: func(name string) (string, error) { return "/bin/" + name, nil }})
+	if _, err := s.Start(context.Background(), Request{Agent: "shell", Model: "default", Role: "developer"}); err == nil || err.Error() != "unknown-agent" {
+		t.Fatalf("unknown agent error = %v", err)
+	}
+	if _, err := s.Start(context.Background(), Request{Agent: "claude", Model: "unlisted", Role: "developer"}); err == nil || err.Error() != "unknown-model" {
+		t.Fatalf("unknown model error = %v", err)
+	}
+}
+
+func TestStartRejectsInvalidServerRuntimeBeforeSplit(t *testing.T) {
+	splitCalled := false
+	s := NewService("relative-home", "/bin/office", 3434, Dependencies{
+		LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
+		Split:    func(context.Context, string, []string, []string) error { splitCalled = true; return nil },
+	})
+	if _, err := s.Start(context.Background(), Request{Agent: "claude", Model: "default", Effort: "default", Role: "developer"}); err == nil || err.Error() != "launch-failed" {
+		t.Fatalf("invalid runtime error = %v", err)
+	}
+	if splitCalled {
+		t.Fatal("split called with invalid server runtime")
+	}
+}
+
+func TestAgyRequiresPublishedComposedVariant(t *testing.T) {
+	s := NewService(t.TempDir(), "/bin/office", 3434, Dependencies{
+		LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
+		AgyModels: func(context.Context) ([]Model, error) {
+			return parseAgyModels("gemini-4-neon-high\tGemini 4 Neon (High)\n")
+		},
+		Focus: func(context.Context) (Focus, error) {
+			t.Fatal("focus lookup ran for unpublished composed id")
+			return Focus{}, nil
+		},
+	})
+	deadline := time.Now().Add(time.Second)
+	for len(s.modelsFor("agy")) < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := s.Start(context.Background(), Request{Agent: "agy", Model: "gemini-4-neon", Effort: "low", Role: "developer"}); err == nil || err.Error() != "unknown-effort" {
+		t.Fatalf("unpublished composed model effort error = %v", err)
+	}
+}
+
+func TestBuildCommandPassesReasoningEffortAsControlledArguments(t *testing.T) {
+	claude, _, err := buildCommand(launchFile{Agent: "claude", Model: "default", Effort: "low", Role: "role", Task: "hello"}, "/private/role.md", "/bin/claude")
+	if err != nil || !reflect.DeepEqual(claude, []string{"--append-system-prompt-file", "/private/role.md", "--effort", "low", "--", "hello"}) {
+		t.Fatalf("Claude argv = %#v, %v", claude, err)
+	}
+	codexDefault, _, err := buildCommand(launchFile{Agent: "codex", Model: "gpt-6.3-astra", Effort: "default", Role: "role"}, "", "/bin/codex")
+	if err != nil || containsArg(codexDefault, "model_reasoning_effort=\"default\"") {
+		t.Fatalf("Codex default argv = %#v, %v", codexDefault, err)
+	}
+	codexHigh, _, err := buildCommand(launchFile{Agent: "codex", Model: "gpt-6.3-astra", Effort: "high", Role: "role"}, "", "/bin/codex")
+	if err != nil || !containsArg(codexHigh, `model_reasoning_effort="high"`) {
+		t.Fatalf("Codex high argv = %#v, %v", codexHigh, err)
+	}
+}
+
+func containsArg(args []string, expected string) bool {
+	for _, arg := range args {
+		if arg == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func TestParseRunnerArgsValidatesServerHomeAndPort(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	home, port, gotID, err := ParseRunnerArgs([]string{"--home", "/tmp/office", "--port", "3434", id})
+	if err != nil || home != "/tmp/office" || port != 3434 || gotID != id {
+		t.Fatalf("parsed config = %q %d %q, %v", home, port, gotID, err)
+	}
+	for _, args := range [][]string{
+		{"--home", "relative", "--port", "3434", id},
+		{"--home", "/tmp/office\nattack", "--port", "3434", id},
+		{"--home", "/tmp/office", "--port", "0", id},
+		{"--home", "/tmp/office", "--port", "65536", id},
+		{"--home", "/tmp/office", "--port", "3434", "../bad"},
+		{"--home", "/tmp/office", "--port", "3434", id, "extra"},
+	} {
+		if _, _, _, err := ParseRunnerArgs(args); err == nil {
+			t.Errorf("accepted invalid args: %#v", args)
+		}
+	}
+}

@@ -42,6 +42,7 @@ type Server struct {
 	office           *state.Office
 	hub              *Hub
 	companion        *CompanionHub
+	hire             HireService
 	videoPaused      bool
 	promptLocksMu    sync.Mutex
 	promptLocks      map[string]*sessionPromptLock
@@ -60,6 +61,7 @@ type Options struct {
 	Clients *auth.ClientStore
 	Office  *state.Office
 	Hub     *Hub
+	Hire    HireService
 }
 
 // New creates a new Server instance.
@@ -85,6 +87,7 @@ func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
 		if opts[0].Hub != nil {
 			s.hub = opts[0].Hub
 		}
+		s.hire = opts[0].Hire
 	}
 	if s.office != nil && s.office.RemoteTranscript == nil {
 		s.office.RemoteTranscript = func(origin, sessionID, client string) []transcript.Entry {
@@ -139,6 +142,9 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /recap", s.handleGetRecap)
 		mux.HandleFunc("GET /settings", s.handleGetSettings)
 		mux.HandleFunc("POST /settings", s.requireUi(maxJSONBodyBytes, s.handlePostSettings))
+		mux.HandleFunc("GET /hire/options", s.requireUi(0, s.handleGetHireOptions))
+		mux.HandleFunc("POST /hire", s.requireUi(maxJSONBodyBytes, s.handlePostHire))
+		mux.HandleFunc("POST /hire/ready", s.requireToken(4*1024, s.handlePostHireReady))
 
 		// Permissions
 		mux.HandleFunc("GET /permissions", s.handleGetPermissions)
