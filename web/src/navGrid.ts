@@ -368,6 +368,13 @@ export function navGridFor(room: RoomId): NavGrid | null {
 interface DepthItem { poly: Pt[]; z: number; left: number; right: number }
 const depthItems = new Map<RoomId, DepthItem[]>()
 
+export interface OccupiedDepthSeat {
+  x: number
+  y: number
+  zIndex: number
+  spriteFacing?: string
+}
+
 /** Half a figure's width, in % of the stage: how far beside a desk its drawing still overlaps */
 const FIGURE_HALF_W = 2
 
@@ -410,7 +417,7 @@ function frontEdgeY(poly: Pt[], x: number): number {
  * than the desk's lowest point, is not drawn behind it, and one walking
  * behind a cafe table is not drawn standing on it.
  */
-export function depthAt(room: RoomId, pos: Pt): number {
+export function depthAt(room: RoomId, pos: Pt, occupiedSeats: readonly OccupiedDepthSeat[] = []): number {
   let above = -Infinity, below = Infinity
   for (const it of depthItemsFor(room)) {
     if (pos.x < it.left || pos.x > it.right) continue
@@ -418,5 +425,11 @@ export function depthAt(room: RoomId, pos: Pt): number {
     else below = Math.min(below, it.z - 1)
   }
   // Why above wins a tie: being in front of something is what shows
-  return Math.max(above, Math.min(below, Math.round(pos.y)))
+  let z = Math.max(above, Math.min(below, Math.round(pos.y)))
+  for (const seat of occupiedSeats) {
+    if (!seat.spriteFacing?.startsWith('rear')) continue
+    if (Math.abs(pos.x - seat.x) > FIGURE_HALF_W * 2 || pos.y <= seat.y) continue
+    z = Math.max(z, seat.zIndex + 1)
+  }
+  return z
 }
