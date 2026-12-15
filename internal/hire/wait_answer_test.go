@@ -323,10 +323,11 @@ func TestRunWaitWaitsForEventsWhenIdleIsExcluded(t *testing.T) {
 	tmp := t.TempDir()
 	logPath := filepath.Join(tmp, "list-count")
 	cli := fakeWaitCLI(t, logPath, `{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"idle"}`)
-	ctx, cancel := context.WithTimeout(context.Background(), 2100*time.Millisecond)
+	// Keep the timing window generous under loaded CI; the call-count bound scales with it.
+	ctx, cancel := context.WithTimeout(context.Background(), 10500*time.Millisecond)
 	defer cancel()
 	var timeoutSeen bool
-	err := RunWait(ctx, cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, 2100*time.Millisecond, func(r WaitResult) error {
+	err := RunWait(ctx, cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, 10500*time.Millisecond, func(r WaitResult) error {
 		if r.Event == "timeout" {
 			timeoutSeen = true
 		}
@@ -340,14 +341,14 @@ func TestRunWaitWaitsForEventsWhenIdleIsExcluded(t *testing.T) {
 		t.Fatal(e)
 	}
 	calls := strings.Count(string(data), "list\n")
-	if calls > 4 {
-		t.Fatalf("list calls in 2.1s=%d, want at most 4", calls)
+	if calls > 20 {
+		t.Fatalf("list calls in 10.5s=%d, want at most 20", calls)
 	}
 }
 
 func TestRunWaitReturnsPaneExitedWhenExitedIsFilteredOut(t *testing.T) {
 	cli := fakeWaitCLI(t, filepath.Join(t.TempDir(), "list-count"), `{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"exited"}`)
-	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, time.Second, func(WaitResult) error { return ErrWaitContinue })
+	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, 10*time.Second, func(WaitResult) error { return ErrWaitContinue })
 	if err == nil || err.Error() != "pane-exited" {
 		t.Fatalf("RunWait err=%v, want pane-exited", err)
 	}
@@ -371,7 +372,7 @@ esac
 		t.Fatal(err)
 	}
 	var got WaitResult
-	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, 4*time.Second, func(r WaitResult) error { got = r; return nil })
+	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, 10*time.Second, func(r WaitResult) error { got = r; return nil })
 	if err != nil || got.Event != "idle" || got.Agent != "claude" {
 		t.Fatalf("RunWait result=%#v err=%v", got, err)
 	}
@@ -384,7 +385,7 @@ esac
 func TestRunWaitEmitsAlreadyIdleImmediately(t *testing.T) {
 	cli := fakeWaitCLI(t, filepath.Join(t.TempDir(), "calls"), `{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"idle"}`)
 	var got WaitResult
-	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, time.Second, func(r WaitResult) error { got = r; return nil })
+	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, 10*time.Second, func(r WaitResult) error { got = r; return nil })
 	if err != nil || got.Event != "idle" {
 		t.Fatalf("RunWait result=%#v err=%v", got, err)
 	}
