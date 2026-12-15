@@ -78,6 +78,8 @@ func main() {
 		runModPing(os.Args[2:])
 	case "hire-run":
 		runHireRunner(os.Args[2:])
+	case "hire":
+		runHireCLI(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -101,6 +103,7 @@ func printUsage() {
 	fmt.Println("  agent-office status-line [--subagents]")
 	fmt.Println("  agent-office prompt-claim")
 	fmt.Println("  agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
+	fmt.Println("  agent-office hire [options] <task> | --list")
 	fmt.Println("  agent-office mod-ping")
 	fmt.Println("  agent-office --version")
 }
@@ -236,6 +239,13 @@ func runModPing(args []string) {
 }
 
 func runHireRunner(args []string) {
+	if home, id, err := hire.ParseLocalRunnerArgs(args); err == nil {
+		if err := hire.RunLocal(home, id); err != nil {
+			fmt.Fprintf(os.Stderr, "hire-run failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	homeDir, port, launchID, err := hire.ParseRunnerArgs(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Usage: agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")

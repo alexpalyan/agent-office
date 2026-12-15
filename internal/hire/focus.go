@@ -244,6 +244,15 @@ func socketExists(path string) bool {
 	return err == nil && info.Mode()&os.ModeSocket != 0 && info.Mode()&os.ModeSymlink == 0
 }
 
+// ValidateLocalIdentity verifies the inherited panel credentials before a CLI
+// launch can issue a split command.
+func ValidateLocalIdentity(paneID, paneToken, worklaneID, socket string) error {
+	if !paneIDRE.MatchString(paneID) || !tokenRE.MatchString(paneToken) || !worklaneRE.MatchString(worklaneID) || !socketExists(socket) {
+		return errors.New("not-in-zentty")
+	}
+	return nil
+}
+
 func listWorklanes(parent context.Context, cli, socket string) ([]worklaneEntry, error) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()

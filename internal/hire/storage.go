@@ -53,6 +53,41 @@ func ConsumeLaunch(homeDir, id string, now time.Time) (launchFile, error) {
 	return launch, nil
 }
 
+// ConsumeLocalLaunch reads and removes a local CLI launch while preserving cwd/title.
+func ConsumeLocalLaunch(homeDir, id string, now time.Time) (launchFile, error) {
+	launch, err := ConsumeLaunch(homeDir, id, now)
+	if err != nil {
+		return launchFile{}, err
+	}
+	return launch, nil
+}
+
+func writeLocalLaunch(homeDir, id string, launch launchFile) error {
+	if !launchIDPattern.MatchString(id) {
+		return errors.New("invalid launch id")
+	}
+	dir := filepath.Join(homeDir, "hire")
+	if err := ensurePrivateDir(dir); err != nil {
+		return err
+	}
+	data, err := json.Marshal(launch)
+	if err != nil {
+		return err
+	}
+	return writePrivateAtomic(filepath.Join(dir, id+".json"), data)
+}
+
+func writeReady(homeDir, id, paneID string) error {
+	if !launchIDPattern.MatchString(id) || !paneIDRE.MatchString(paneID) {
+		return errors.New("invalid pane identity")
+	}
+	dir := filepath.Join(homeDir, "hire")
+	if err := ensurePrivateDir(dir); err != nil {
+		return err
+	}
+	return writePrivateAtomic(filepath.Join(dir, id+".ready"), []byte(paneID+"\n"))
+}
+
 func WriteRoleFile(homeDir, id, role string) (string, error) {
 	if !launchIDPattern.MatchString(id) || strings.TrimSpace(role) == "" {
 		return "", errors.New("invalid role file")
@@ -81,6 +116,10 @@ func Cleanup(homeDir string, now time.Time) error {
 		return err
 	}
 	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".ready") && launchIDPattern.MatchString(strings.TrimSuffix(entry.Name(), ".ready")) {
+			removeOlderThan(filepath.Join(dir, entry.Name()), now.Add(-launchTTL))
+			continue
+		}
 		if entry.IsDir() {
 			if entry.Name() == "roles" {
 				_ = cleanupOldFiles(filepath.Join(dir, entry.Name()), now)

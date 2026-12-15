@@ -132,7 +132,150 @@ type launchFile struct {
 	Effort    string    `json:"effort,omitempty"`
 	Role      string    `json:"role"`
 	Task      string    `json:"task"`
+	CWD       string    `json:"cwd,omitempty"`
+	Title     string    `json:"title,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+func (s *Service) validateRequest(req Request) (agentSpec, Model, Role, error) {
+	if len([]rune(req.Task)) > MaxTaskRunes || strings.IndexByte(req.Task, 0) >= 0 {
+		return agentSpec{}, Model{}, Role{}, errors.New("bad-request")
+	}
+	spec, ok := findSpec(req.Agent)
+	if !ok {
+		return agentSpec{}, Model{}, Role{}, errors.New("unknown-agent")
+	}
+	if _, err := s.deps.LookPath(spec.binary); err != nil {
+		return agentSpec{}, Model{}, Role{}, errors.New("agent-unavailable")
+	}
+	models := s.modelsFor(req.Agent)
+	if !containsModel(models, req.Model) {
+		return agentSpec{}, Model{}, Role{}, errors.New("unknown-model")
+	}
+	model, _ := findModel(models, req.Model)
+	if req.Effort != "" && (!effortPattern.MatchString(req.Effort) || !containsEffort(model.Efforts, req.Effort)) {
+		return agentSpec{}, Model{}, Role{}, errors.New("unknown-effort")
+	}
+	if req.Effort == "" && len(model.Efforts) > 0 {
+		return agentSpec{}, Model{}, Role{}, errors.New("unknown-effort")
+	}
+	if req.Agent == "agy" && req.Effort != "" && model.VariantIDs[req.Effort] == "" {
+		return agentSpec{}, Model{}, Role{}, errors.New("unknown-effort")
+	}
+	for _, role := range s.loadRoles() {
+		if role.ID == req.Role {
+			if req.Agent == "agy" && req.Effort != "" {
+				model.ID = model.VariantIDs[req.Effort]
+			}
+			return spec, model, role, nil
+		}
+	}
+	return agentSpec{}, Model{}, Role{}, errors.New("unknown-role")
+}
+
+// StartLocal validates and launches directly in the caller's Zentty. It never
+// contacts the office server; approval requests are a later workflow.
+func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string, env []string) (Started, error) {
+	_, model, selected, err := s.validateRequest(req)
+	if err != nil {
+		return Started{}, err
+	}
+	if envValue(env, "AGENT_OFFICE_HIRED") == "1" {
+		return Started{}, errors.New("hired-cannot-hire")
+	}
+	paneID, paneToken, worklaneID, socket := envValue(env, "ZENTTY_PANE_ID"), envValue(env, "ZENTTY_PANE_TOKEN"), envValue(env, "ZENTTY_WORKLANE_ID"), envValue(env, "ZENTTY_INSTANCE_SOCKET")
+	if err := ValidateLocalIdentity(paneID, paneToken, worklaneID, socket); err != nil {
+		return Started{}, err
+	}
+	if s.binary == "" {
+		return Started{}, errors.New("launch-failed")
+	}
+	normalizedTitle, err := ValidateTitle(title)
+	if err != nil {
+		return Started{}, errors.New("invalid-title")
+	}
+	title = normalizedTitle
+	id, err := newLaunchID()
+	if err != nil {
+		return Started{}, errors.New("launch-failed")
+	}
+	launch := launchFile{Agent: req.Agent, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, Task: req.Task, CWD: cwd, Title: title, CreatedAt: s.deps.Now().UTC()}
+	if err := writeLocalLaunch(s.homeDir, id, launch); err != nil {
+		return Started{}, errors.New("launch-failed")
+	}
+	cli := envValue(env, "ZENTTY_CLI_BIN")
+	if cli == "" {
+		cli, err = s.deps.LookPath("zentty")
+		if err != nil {
+			_ = removeLaunch(s.homeDir, id)
+			return Started{}, errors.New("zentty-unavailable")
+		}
+	}
+	args := []string{"split", "right", "--pane-id", paneID, "--worklane-id", worklaneID, "--pane-token", paneToken, "--", s.binary, "hire-run", "--home", s.homeDir, "--local", id}
+	if err := s.deps.Split(ctx, cli, zentty.CommandEnv(socket), args); err != nil {
+		_ = removeLaunch(s.homeDir, id)
+		return Started{}, errors.New("split-failed")
+	}
+	return waitForLocalReady(ctx, s.homeDir, id, worklaneID, readyTimeout)
+}
+
+func waitForLocalReady(ctx context.Context, homeDir, id, worklaneID string, timeout time.Duration) (Started, error) {
+	readyPath := filepath.Join(homeDir, "hire", id+".ready")
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if pane, err := readReady(readyPath); err == nil {
+			_ = os.Remove(readyPath)
+			return Started{LaunchID: id, PaneID: pane, WorklaneID: worklaneID}, nil
+		}
+		select {
+		case <-ctx.Done():
+			_ = os.Remove(readyPath)
+			_ = removeLaunch(homeDir, id)
+			return Started{}, errors.New("launch-timeout")
+		case <-deadline.C:
+			_ = os.Remove(readyPath)
+			_ = removeLaunch(homeDir, id)
+			return Started{}, errors.New("launch-timeout")
+		case <-ticker.C:
+		}
+	}
+}
+
+func envValue(env []string, key string) string {
+	for _, item := range env {
+		k, v, ok := strings.Cut(item, "=")
+		if ok && k == key {
+			return v
+		}
+	}
+	return ""
+}
+
+func readReady(path string) (string, error) {
+	f, err := openPrivateRegular(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 128))
+	if err != nil {
+		return "", err
+	}
+	pane := strings.TrimSpace(string(b))
+	if !paneIDRE.MatchString(pane) {
+		return "", errors.New("invalid ready pane")
+	}
+	return pane, nil
+}
+
+// ListOptions exposes agent/model/role catalogs without inspecting Zentty.
+func (s *Service) ListOptions(ctx context.Context) Options {
+	s.refreshCodexModels()
+	s.scheduleAgyRefresh(false)
+	return Options{Available: true, Agents: s.availableAgents(), Roles: s.loadRoles()}
 }
 
 type agentSpec struct {
@@ -235,48 +378,11 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if !validServerRuntime(s.homeDir, s.port) {
 		return Started{}, errors.New("launch-failed")
 	}
-	if len([]rune(req.Task)) > MaxTaskRunes || strings.IndexByte(req.Task, 0) >= 0 {
-		return Started{}, errors.New("bad-request")
-	}
-	spec, ok := findSpec(req.Agent)
-	if !ok {
-		return Started{}, errors.New("unknown-agent")
-	}
-	if _, err := s.deps.LookPath(spec.binary); err != nil {
-		return Started{}, errors.New("agent-unavailable")
-	}
-	if !containsModel(s.modelsFor(req.Agent), req.Model) {
-		return Started{}, errors.New("unknown-model")
-	}
-	model, _ := findModel(s.modelsFor(req.Agent), req.Model)
-	if req.Effort != "" && (!effortPattern.MatchString(req.Effort) || !containsEffort(model.Efforts, req.Effort)) {
-		return Started{}, errors.New("unknown-effort")
-	}
-	if req.Effort == "" && len(model.Efforts) > 0 && req.Agent == "agy" {
-		return Started{}, errors.New("unknown-effort")
-	}
-	if req.Effort == "" && len(model.Efforts) > 0 && req.Agent != "agy" {
-		return Started{}, errors.New("unknown-effort")
-	}
-	if req.Agent == "agy" && req.Effort != "" {
-		if model.VariantIDs[req.Effort] == "" {
-			return Started{}, errors.New("unknown-effort")
-		}
-		model.ID = model.VariantIDs[req.Effort]
-	}
-	roles := s.loadRoles()
-	var selected *Role
-	for i := range roles {
-		if roles[i].ID == req.Role {
-			selected = &roles[i]
-			break
-		}
-	}
-	if selected == nil {
-		return Started{}, errors.New("unknown-role")
+	_, model, selected, err := s.validateRequest(req)
+	if err != nil {
+		return Started{}, err
 	}
 	var focus Focus
-	var err error
 	if req.WorklaneID == "" || !worklaneRE.MatchString(req.WorklaneID) {
 		err = errors.New("worklane-closed")
 	} else if s.deps.Target != nil {
