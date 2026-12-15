@@ -44,7 +44,8 @@
 
 import type { Agent, Position } from './types'
 import type { AgentMeta, OfficeEnv, PendingStatus } from './officeReducer'
-import { ROOMS, HUB_ROOM, OFFICE_ROOM, doorTo, findSpot, getFreeSpot, type RoomId, type AgentSpot } from './rooms'
+import { ROOMS, HUB_ROOM, OFFICE_ROOM, findSpot, getFreeSpot, type RoomId, type AgentSpot } from './rooms'
+import { doorToRoom, findSpotInRoom, getFreeSpotInRoom, getRoom, isOfficeLayoutRoom } from './roomCatalog'
 import { stepToward, WALK_SPEED } from './agentManager'
 import { agentStateFor, isHardNeedsYou, isMainAgent } from './mainState'
 import { wantedRoom, dwellMs, MEETING_ROOM, type RoomFacts } from './roomRules'
@@ -63,6 +64,7 @@ export type TransferWhy =
   | 'break'
   /** The boss, sent to a room the person put on the stage: he stands just inside its door */
   | 'drop-in'
+  /** The boss leaves the office unseen on a Worklane change before returning from the corridor. */
 
 export interface Transfer {
   /** The room it is going to */
@@ -127,11 +129,11 @@ const STAND_SPOTS: Partial<Record<RoomId, Position>> = {
  * @param room the room he was sent to (not the office: there he sits at his desk)
  * @returns the spot, on the room's floor
  */
-export function standInside(room: RoomId): Position {
+export function standInside(room: RoomId, catalog?: OfficeEnv['roomCatalog']): Position {
   const placed = STAND_SPOTS[room]
   if (placed) return { ...placed }
-  const door = doorTo(room, room === HUB_ROOM ? OFFICE_ROOM : HUB_ROOM) ?? ROOMS[room].entryPoint
-  const floor = ROOMS[room].walkableArea
+  const door = doorToRoom(room, room === HUB_ROOM ? OFFICE_ROOM : HUB_ROOM, catalog) ?? getRoom(room, catalog).entryPoint
+  const floor = getRoom(room, catalog).walkableArea
   if (!floor || floor.length === 0) return { ...door }
   // Why the corners' average: every room is the same isometric box, so it is the floor's middle
   const mid = {
@@ -160,7 +162,7 @@ export function roomOf(agent: Pick<Agent, 'room'>): RoomId {
  * @returns true when office-only behaviour may touch it
  */
 export function inOffice(agent: Pick<Agent, 'room' | 'visitSpotId' | 'type'>): boolean {
-  return roomOf(agent) === OFFICE_ROOM && !agent.visitSpotId && agent.type !== 'mcp'
+  return isOfficeLayoutRoom(roomOf(agent)) && !agent.visitSpotId && agent.type !== 'mcp'
 }
 
 /** How long a straight walk takes at WALK_SPEED, in ms at 60 fps */
@@ -170,7 +172,7 @@ function walkMs(from: Position, to: Position): number {
 
 /** Where in the corridor a transfer to `to` is heading */
 function corridorGoal(to: RoomId, target: Position): Position {
-  return to === HUB_ROOM ? target : (doorTo(HUB_ROOM, to) ?? target)
+  return to === HUB_ROOM ? target : (doorToRoom(HUB_ROOM, to) ?? target)
 }
 
 /**
@@ -186,7 +188,7 @@ function corridorGoal(to: RoomId, target: Position): Position {
  */
 export function beginTransfer(agent: Agent, to: RoomId, target: Position, why: TransferWhy, env: OfficeEnv): { agent: Agent; transfer: Transfer } {
   const from = roomOf(agent)
-  const lastLegFrom = to === HUB_ROOM ? null : doorTo(to, HUB_ROOM)
+  const lastLegFrom = to === HUB_ROOM ? null : doorToRoom(to, HUB_ROOM, env.roomCatalog)
   const corridorBy = env.now + TRANSFER_MAX_MS - (lastLegFrom ? walkMs(lastLegFrom, target) : 0)
   const transfer: Transfer = { to, target: { ...target }, leg: 'to-door', corridorBy, why }
 
@@ -203,7 +205,7 @@ export function beginTransfer(agent: Agent, to: RoomId, target: Position, why: T
       transfer: { ...transfer, leg: 'to-spot' },
     }
   }
-  const door = doorTo(from, HUB_ROOM) ?? ROOMS[from].entryPoint
+  const door = doorToRoom(from, HUB_ROOM, env.roomCatalog) ?? getRoom(from, env.roomCatalog).entryPoint
   return {
     agent: { ...agent, targetPosition: { ...door }, pathQueue: env.computePath(agent.position, door, from) },
     transfer,
@@ -212,7 +214,7 @@ export function beginTransfer(agent: Agent, to: RoomId, target: Position, why: T
 
 /** Hand the agent from the corridor into the destination room, just inside its door */
 function enterDestination(agent: Agent, t: Transfer, env: OfficeEnv): { agent: Agent; transfer: Transfer | null } {
-  const door = doorTo(t.to, HUB_ROOM) ?? ROOMS[t.to].entryPoint
+  const door = doorToRoom(t.to, HUB_ROOM, env.roomCatalog) ?? getRoom(t.to, env.roomCatalog).entryPoint
   const next: Agent = {
     ...agent,
     room: t.to,
@@ -254,7 +256,7 @@ export function stepTransfer(agent: Agent, t: Transfer, dt: number, env: OfficeE
   switch (t.leg) {
     case 'to-door': {
       const from = roomOf(agent)
-      const inHub = doorTo(HUB_ROOM, from) ?? ROOMS[HUB_ROOM].entryPoint
+      const inHub = doorToRoom(HUB_ROOM, from, env.roomCatalog) ?? ROOMS[HUB_ROOM].entryPoint
       const next: Agent = { ...agent, room: HUB_ROOM, position: { ...inHub }, targetPosition: { ...corridorGoal(t.to, t.target) }, pathQueue: [] }
       const corridor: Transfer = { ...t, leg: 'corridor' }
       // The first leg used the whole budget: door to door, no corridor at all
@@ -283,19 +285,21 @@ export function stepTransfer(agent: Agent, t: Transfer, dt: number, env: OfficeE
  * @param now the reducer's clock
  * @returns the settled agent, the meta fields to set, and whether `pending` was used
  */
-export function settleTransfer(agent: Agent, why: TransferWhy, pending: PendingStatus | undefined, now: number): { agent: Agent; meta: Partial<AgentMeta>; usedPending: boolean } {
+export function settleTransfer(agent: Agent, why: TransferWhy, pending: PendingStatus | undefined, now: number, catalog?: OfficeEnv['roomCatalog']): { agent: Agent; meta: Partial<AgentMeta>; usedPending: boolean } {
   if (why === 'arrive' || why === 'leave') return { agent, meta: {}, usedPending: false }
   if (why === 'drop-in') {
     // Standing just inside, facing into the room the way its door's arrivals do;
     // idle (no typing, no props), and not at his desk, so no coffee break is due
-    const door = ROOMS[roomOf(agent)].connections.find(c => c.toRoom === HUB_ROOM)
+    const door = getRoom(roomOf(agent), catalog).connections.find(c => c.toRoom === HUB_ROOM)
     return {
       agent: { ...agent, state: 'idle', spriteFacing: door?.entryFacing ?? 'front-left' },
       meta: { arrivedAtDeskAt: null, idleSince: null, onBreak: false, breakStartedAt: null },
       usedPending: false,
     }
   }
-  const seat = findSpot(why === 'return' ? agent.assignedSpotId : agent.visitSpotId)?.spot
+  const seat = why === 'return'
+    ? findSpotInRoom(agent.assignedRoom, agent.assignedSpotId, catalog)?.spot
+    : findSpot(agent.visitSpotId)?.spot
   const facing = seat?.spriteFacing ?? agent.spriteFacing
   if (why === 'break') {
     return { agent: { ...agent, state: 'coffee-break', spriteFacing: facing }, meta: { onBreak: true, breakStartedAt: now }, usedPending: false }
@@ -316,7 +320,7 @@ export function settleTransfer(agent: Agent, why: TransferWhy, pending: PendingS
 
 /** The kind of seat a visitor takes in each room */
 function visitSeat(room: RoomId, taken: Set<string>): AgentSpot | null {
-  return getFreeSpot(room, taken, room === MEETING_ROOM ? 'meeting-seat' : 'lounge')
+  return getFreeSpotInRoom(room, taken, room === MEETING_ROOM ? 'meeting-seat' : 'lounge')
 }
 
 /**

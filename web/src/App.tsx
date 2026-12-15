@@ -54,9 +54,10 @@ import { dispatchTaskBoards } from './taskBoard'
 import RoomBackdrop from './components/RoomBackdrop'
 import RoomSwitcher from './components/RoomSwitcher'
 import { ROOMS, OFFICE_ROOM, findSpot, type RoomId } from './rooms'
+import { buildRoomCatalog, getRoom, isOfficeLayoutRoom, pruneRoomCatalog, worklaneRoomId, type RoomCatalog } from './roomCatalog'
 import { DRAWN_ROOMS, openRoomSet, previewAllRooms, roomArt } from './roomAccess'
 import { roomOf, TRANSFER_MAX_MS } from './roomTransfer'
-import { switcherModel, viewableRoom } from './roomSwitcher'
+import { switcherModel, viewableRoom, worklaneSelectionAfterCatalogChange } from './roomSwitcher'
 import { startRoomsDemo } from './roomsDemo'
 
 // ---------------------------------------------------------------------------
@@ -126,6 +127,8 @@ function timeNow(): string {
 let nextMsgId = 1
 function makeMsgId() { return -(nextMsgId++) }
 
+const roomFurnitureStateKey = (room: RoomId, id: string) => `${room}::${id}`
+
 // Waypoints for the main office
 const MAIN_WAYPOINTS = MAIN_ROOM.waypoints ?? []
 // Where people stand at the water cooler (it bubbles while someone is there)
@@ -150,13 +153,14 @@ function computePath(
   from: { x: number; y: number },
   to: { x: number; y: number },
   room: RoomId = OFFICE_ROOM,
+  catalog?: RoomCatalog,
 ): { x: number; y: number }[] {
   // Why no warning for another room: the corridor has no waypoints on purpose
   // (it is one straight strip), so an empty graph there is not a mistake
   // Rooms walked on a grid go around their furniture (src/navGrid.ts)
-  const around = findRoomPath(room, from, to)
+  const around = findRoomPath(room, from, to, catalog)
   if (around) return around
-  if (room !== OFFICE_ROOM) return findWaypointPath(from.x, from.y, to.x, to.y, ROOMS[room].waypoints ?? [])
+  if (!isOfficeLayoutRoom(room, catalog)) return findWaypointPath(from.x, from.y, to.x, to.y, getRoom(room, catalog).waypoints ?? [])
   if (MAIN_WAYPOINTS.length === 0) {
     console.warn('[pathfinding] No waypoints loaded!')
     return []
@@ -301,6 +305,10 @@ const App: React.FC = () => {
   // computed inside a setState updater, so no event or side-effect can be
   // dropped or doubled (C12/C14/C31).
   const officeRef = useRef<OfficeState | null>(null)
+  const roomCatalogRef = useRef<RoomCatalog>(new Map())
+  const openRoomsRef = useRef<ReadonlySet<RoomId>>(OPEN_ROOMS)
+  const knownWorklaneIdsRef = useRef<string[]>([])
+  const displayOfficeRef = useRef<OfficeState | null>(null)
   // Live: the boss alone until the server names a session — each terminal
   // then gets its own Claude (officeReducer ensureClaude). ?sim / ?video have
   // no sessions, so the decorative Claude keeps its desk there.
@@ -312,10 +320,11 @@ const App: React.FC = () => {
   const commit = useCallback((next: OfficeState) => {
     officeRef.current = next
     agentsRef.current = next.agents
-    // Walks go round whoever stands working at their desk (src/navGrid.ts)
-    setDeskWorkers(OFFICE_ROOM, next.agents
-      .filter(a => roomOf(a) === OFFICE_ROOM && atSpot(a.position, a.deskPosition) && atSpot(a.targetPosition, a.deskPosition))
-      .map(a => a.position))
+    // Each physical office-layout room has its own desk obstacles.
+    const rooms: RoomId[] = [...OPEN_ROOMS, ...roomCatalogRef.current.keys()]
+    for (const room of rooms) setDeskWorkers(room, next.agents
+      .filter(agent => agent.room === room && agent.assignedRoom === room && atSpot(agent.position, agent.deskPosition) && atSpot(agent.targetPosition, agent.deskPosition))
+      .map(agent => agent.position))
     setAgents(next.agents)
   }, [])
 
@@ -425,9 +434,9 @@ const App: React.FC = () => {
       const bossNow = agentsRef.current.find(a => a.id === BOSS_ID)
       if (!bossNow) return
       const deskFacing = findSpot(bossNow.assignedSpotId)?.spot.spriteFacing ?? bossNow.spriteFacing
-      const itemPos = ROOMS[OFFICE_ROOM].furniture.find(f => f.id === itemId)
+      const itemPos = getRoom(bossNow.room, roomCatalogRef.current).furniture.find(f => f.id === itemId)
       const errandFacing = itemPos ? facingToward(target, itemPos) : undefined
-      const path = computePath(bossNow.position, target)
+      const path = computePath(bossNow.position, target, bossNow.room, roomCatalogRef.current)
       const waitMs = errandWaitMs(walkDurationMs(bossNow.position, path, target))
       updateAgents(prev => prev.map(a => {
         if (a.id !== BOSS_ID) return a
@@ -496,12 +505,13 @@ const App: React.FC = () => {
         // Furniture state change
         if (interaction.furnitureState) {
           const fs = interaction.furnitureState
-          setFurnitureStates(prev => ({ ...prev, [fs.id]: fs.state }))
+          const stateKey = roomFurnitureStateKey(bossNow.room, fs.id)
+          setFurnitureStates(prev => ({ ...prev, [stateKey]: fs.state }))
           if (fs.revertAfter) {
             schedule(() => {
               setFurnitureStates(prev => {
                 const next = { ...prev }
-                delete next[fs.id]
+                delete next[stateKey]
                 return next
               })
             }, fs.revertAfter)
@@ -620,7 +630,7 @@ const App: React.FC = () => {
           setTitlePrefix(fx.prefix)
           break
         case 'furniture':
-          setFurnitureStates(prev => ({ ...prev, [fx.id]: fx.state }))
+          setFurnitureStates(prev => ({ ...prev, [roomFurnitureStateKey(fx.room ?? OFFICE_ROOM, fx.id)]: fx.state }))
           break
         case 'schedule':
           schedule(() => handleEventRef.current(fx.action), fx.delayMs)
@@ -760,7 +770,9 @@ const App: React.FC = () => {
   }, [])
 
   const officeEnv = useCallback((): OfficeEnv => ({
-    now: Date.now(), live: !isSimMode, showToolCalls: showToolCallsRef.current, computePath, random: Math.random, openRooms: ROOMS_IN_USE,
+    now: Date.now(), live: !isSimMode, showToolCalls: showToolCallsRef.current,
+    computePath: (from, to, room) => computePath(from, to, room, roomCatalogRef.current), random: Math.random,
+    openRooms: openRoomsRef.current, roomCatalog: roomCatalogRef.current,
   }), [])
 
   // Permission dialogs waiting on the office (src/permissions.ts): their own
@@ -825,12 +837,39 @@ const App: React.FC = () => {
   // WebSocket connection
   // ---------------------------------------------------------------------------
 
-  const { sessions, trusted, connected, shareInteraction } = useAgentSocket({
+  const { sessions, worklanes, trusted, connected, shareInteraction } = useAgentSocket({
     onEvent: handleEvent,
     // Why same-origin on the phone too: the phone secret may only go back to the listener that served the page
     url: isViewerMode || isPhoneFull ? sameOriginWsUrl() : officeWsUrl(),
     disabled: isSimMode || (isPhoneFull && !phoneHasSecret),
   })
+  const worklaneCatalogKey = JSON.stringify(worklanes.map(lane => [lane.id, lane.order, lane.room]))
+  const activeWorklaneRoomIds = new Set<RoomId>(worklanes.map(lane => worklaneRoomId(lane.id)))
+  const retiredRoomRefsKey = [...new Set([
+    ...agents.flatMap(agent => [agent.room, agent.assignedRoom]),
+    ...Object.values(officeRef.current?.meta ?? {}).map(item => item.transfer?.to).filter((room): room is RoomId => !!room),
+  ].filter(room => room.startsWith('worklane:') && !activeWorklaneRoomIds.has(room)))].sort().join('|')
+  const nextRoomCatalog = useMemo(() => {
+    const built = buildRoomCatalog(worklanes, roomCatalogRef.current)
+    const activeIds = new Set(worklanes.map(lane => lane.id))
+    const occupied = new Set<RoomId>()
+    for (const agent of officeRef.current?.agents ?? []) {
+      if (agent.room.startsWith('worklane:')) occupied.add(agent.room)
+      if (agent.assignedRoom.startsWith('worklane:')) occupied.add(agent.assignedRoom)
+    }
+    for (const item of Object.values(officeRef.current?.meta ?? {})) {
+      if (item.transfer?.to.startsWith('worklane:')) occupied.add(item.transfer.to)
+    }
+    return pruneRoomCatalog(built, activeIds, occupied)
+  }, [worklaneCatalogKey, retiredRoomRefsKey])
+  roomCatalogRef.current = nextRoomCatalog
+  openRoomsRef.current = new Set([...OPEN_ROOMS, ...worklanes.map(lane => worklaneRoomId(lane.id))])
+  useEffect(() => {
+    const current = worklanes.map(lane => lane.id)
+    const previous = knownWorklaneIdsRef.current
+    if (previous.some(id => !current.includes(id))) handleEvent({ type: 'worklane_catalog', worklaneIds: current })
+    knownWorklaneIdsRef.current = current
+  }, [worklanes, handleEvent])
   const [hireOptions, setHireOptions] = useState<HireOptions | null>(null)
   const [hireDialogOpen, setHireDialogOpen] = useState(false)
   const closeHireDialog = useCallback(() => setHireDialogOpen(false), [])
@@ -852,11 +891,12 @@ const App: React.FC = () => {
     })
     return () => { active = false }
   }, [trusted, uiTokenRevision])
-  const handleDeskClick = useCallback(async () => {
+  const handleDeskClick = useCallback(async (worklaneId?: string | null) => {
+    if (!worklaneId) return
     try {
-      const options = await loadHireOptions()
+      const options = await loadHireOptions(worklaneId)
       setHireOptions(options)
-      const occupied = new Set(officeRef.current?.agents.map(agent => agent.assignedSpotId).filter(Boolean) ?? [])
+      const occupied = new Set(officeRef.current?.agents.filter(agent => agent.worklaneId === worklaneId || agent.id === BOSS_ID).map(agent => agent.assignedSpotId).filter(Boolean) ?? [])
       const freeDeskIds = Object.entries(SPOT_DESK).filter(([spot]) => !occupied.has(spot)).map(([, desk]) => desk)
       setHireEnabledDeskIds(getHireEnabledDeskIds(options.available))
       if (options.available && freeDeskIds.length) setHireDialogOpen(true)
@@ -887,19 +927,35 @@ const App: React.FC = () => {
   // Rooms — the stage shows one room at a time (src/roomSwitcher.ts)
   // ---------------------------------------------------------------------------
 
-  // Why it starts in the office and only the user changes it: the plan's
-  // marks say where something needs you; the stage never jumps by itself
+  // The office is the startup room. A Worklane becomes active only after the
+  // owner selects its square in the room switcher.
   const [pickedRoom, setPickedRoom] = useState<RoomId>(OFFICE_ROOM)
-  const viewRoom = viewableRoom(pickedRoom, OPEN_ROOMS)
-  const officeInView = viewRoom === OFFICE_ROOM
+  const [pickedWorklane, setPickedWorklane] = useState<string | null>(null)
+  useEffect(() => {
+    const next = worklaneSelectionAfterCatalogChange(pickedWorklane, worklanes.map(lane => lane.id))
+    if (next !== pickedWorklane) {
+      setPickedWorklane(next)
+      setPickedRoom(OFFICE_ROOM)
+      handleEvent({ type: 'boss_go', room: OFFICE_ROOM })
+    }
+  }, [worklanes, pickedWorklane, handleEvent])
+  const viewRoom = viewableRoom(pickedRoom, openRoomsRef.current)
+  const officeInView = isOfficeLayoutRoom(viewRoom, roomCatalogRef.current)
   // Picking a room (the floor plan, a door in the picture) shows it at once,
   // and the boss follows: he walks there through the doors and the corridor
   // and turns up a moment later (officeReducer sendBoss); the office sends
   // him back to his desk
   const pickRoom = useCallback((room: RoomId) => {
     setPickedRoom(room)
-    handleEvent({ type: 'boss_go', room: viewableRoom(room, OPEN_ROOMS) })
+    handleEvent({ type: 'boss_go', room: viewableRoom(room, openRoomsRef.current) })
   }, [handleEvent])
+  const pickWorklane = useCallback((id: string | null) => {
+    const target = id ? worklaneRoomId(id) : OFFICE_ROOM
+    if (pickedRoom === target) return
+    setPickedWorklane(id)
+    setPickedRoom(target)
+    handleEvent({ type: 'boss_go', room: target })
+  }, [handleEvent, pickedRoom])
 
   // ?sim: MCP calls and a three-worker session, so the server room
   // and the meeting room have somebody in them too (src/roomsDemo.ts)
@@ -1485,9 +1541,12 @@ const App: React.FC = () => {
   // Why officeAgents: these props are the office's, and somebody standing in
   // another room at the same percent of its picture is not at a desk or the
   // cooler here. The same array as `agents` while the office is the only room.
-  const officeAgents = ROOMS_IN_USE ? agents.filter(a => roomOf(a) === OFFICE_ROOM) : agents
+  const visibleAgents = agents
+  const officeAgents = openRoomsRef.current.size > 1 ? agents.filter(a => roomOf(a) === viewRoom) : agents
+  displayOfficeRef.current = officeRef.current ? { ...officeRef.current, agents } : null
   const occupiedHireSpots = new Set(officeAgents.map(agent => agent.assignedSpotId).filter((id): id is string => !!id))
-  const hireableDeskIds = currentlyHireableDeskIds(hireEnabledDeskIds, occupiedHireSpots)
+  const viewWorklaneId = getRoom(viewRoom, roomCatalogRef.current).worklaneId ?? null
+  const hireableDeskIds = viewWorklaneId ? currentlyHireableDeskIds(hireEnabledDeskIds, occupiedHireSpots) : new Set<string>()
   const deskScreensKey = JSON.stringify(previewScreens(PREVIEW_DESKS) ?? deskScreens(officeAgents, typingAgents))
   const deskScreenModes = useMemo(() => JSON.parse(deskScreensKey) as Record<string, DeskScreen>, [deskScreensKey])
   // The room's props (src/roomLife.ts): the filing cabinet opens while an agent reads files
@@ -1495,9 +1554,9 @@ const App: React.FC = () => {
   // Why memoised: a fresh object each render would re-render every furniture sprite
   const printedPage = useMemo(() => printJob(lastSignal), [lastSignal])
   // Why: a new items array every frame would re-render all 24 furniture sprites
-  const furnitureItems = useMemo(() => MAIN_ROOM.furniture.map(item => {
+  const furnitureItems = useMemo(() => getRoom(viewRoom, roomCatalogRef.current).furniture.map(item => {
     if (item.id === 'filing-1' && filesOpen) return { ...item, sprite: 'filing-open' }
-    const stateOverride = furnitureStates[item.id]
+    const stateOverride = furnitureStates[roomFurnitureStateKey(viewRoom, item.id)]
     if (!stateOverride) return item
     // Swap sprite based on state
     if (item.id === 'coffee' && stateOverride === 'on') {
@@ -1510,7 +1569,7 @@ const App: React.FC = () => {
       return { ...item, sprite: 'printer-broken' }
     }
     return item
-  }), [furnitureStates, filesOpen])
+  }), [furnitureStates, filesOpen, viewRoom, roomCatalogRef.current])
 
   // ---------------------------------------------------------------------------
   // Render — helper mode renders PlacementHelper in place of the full app
@@ -1549,14 +1608,16 @@ const App: React.FC = () => {
             <RoomBackdrop
               room={viewRoom}
               night={nightLevel}
+              catalog={roomCatalogRef.current}
             />
           )}
 
           <PixiStage
-            officeRef={officeRef}
+            officeRef={displayOfficeRef}
             viewRoom={viewRoom}
             officeInView={officeInView}
-            openRooms={OPEN_ROOMS}
+            openRooms={openRoomsRef.current}
+            roomCatalog={roomCatalogRef.current}
             nightOpacity={nightLevel}
             phase={effectivePhase}
             flickering={flickering}
@@ -1574,7 +1635,7 @@ const App: React.FC = () => {
             onCharacterClick={handleCharacterClick}
             onFurnitureClick={handleFurnitureClick}
             hireableDeskIds={hireableDeskIds}
-            onDeskClick={() => { void handleDeskClick() }}
+            onDeskClick={() => { void handleDeskClick(viewWorklaneId) }}
             onDoorOpen={pickRoom}
           />
           {hireDialogOpen && hireOptions && <HireDialog options={hireOptions} onClose={closeHireDialog} onHired={handleHireSuccess} />}
@@ -1690,17 +1751,21 @@ const App: React.FC = () => {
       )}
 
       <div className="app-body">
-      <div className={`office-view${ROOMS_IN_USE ? ' has-rooms' : ''}`}>
+      <div className={`office-view${openRoomsRef.current.size > 1 ? ' has-rooms' : ''}`}>
         {scene}
         {/* The floor plan (nothing at all while the office is the only open room) */}
-        {ROOMS_IN_USE && (
+        {openRoomsRef.current.size > 1 && (
           <RoomSwitcher
             rooms={switcherModel(agents, {
-              open: OPEN_ROOMS,
+              open: openRoomsRef.current,
               view: viewRoom,
+              worklanes,
               pendingSessionIds: permissionCards.filter(c => !c.resolved).map(c => c.sessionId),
+              pendingWorklaneBySession: Object.fromEntries(sessions.filter(s => s.worklaneId).map(s => [s.id, s.worklaneId!])),
               officeIncident: variant === 'incident',
+              roomCatalog: roomCatalogRef.current,
             })}
+            onSelectWorklane={pickWorklane}
             onSelect={pickRoom}
           />
         )}

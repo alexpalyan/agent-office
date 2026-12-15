@@ -78,6 +78,12 @@ func main() {
 		runModPing(os.Args[2:])
 	case "hire-run":
 		runHireRunner(os.Args[2:])
+	case "hire":
+		runHireCLI(os.Args[2:])
+	case "wait":
+		runWaitCLI(os.Args[2:])
+	case "answer":
+		runAnswerCLI(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -101,6 +107,9 @@ func printUsage() {
 	fmt.Println("  agent-office status-line [--subagents]")
 	fmt.Println("  agent-office prompt-claim")
 	fmt.Println("  agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
+	fmt.Println("  agent-office hire [options] <task> | --list")
+	fmt.Println("  agent-office wait <paneId> [--for states] [--timeout duration] [--tail lines]")
+	fmt.Println("  agent-office answer <paneId> --prompt <id> <n> [text] | -- <text>")
 	fmt.Println("  agent-office mod-ping")
 	fmt.Println("  agent-office --version")
 }
@@ -236,6 +245,13 @@ func runModPing(args []string) {
 }
 
 func runHireRunner(args []string) {
+	if home, id, err := hire.ParseLocalRunnerArgs(args); err == nil {
+		if err := hire.RunLocal(home, id); err != nil {
+			fmt.Fprintf(os.Stderr, "hire-run failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	homeDir, port, launchID, err := hire.ParseRunnerArgs(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Usage: agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
@@ -336,7 +352,16 @@ func runStart(args []string) {
 	if err := hire.Cleanup(rt.HomeDir, time.Now()); err != nil {
 		log.Printf("[hire] could not clean old temporary files")
 	}
-	hireService := hire.NewService(rt.HomeDir, binPath, rt.Port, hire.Dependencies{})
+	worklaneCatalog := zentty.NewWorklaneCatalog(rt.HomeDir, nil)
+	worklaneCatalog.Refresh(context.Background())
+	hireService := hire.NewService(rt.HomeDir, binPath, rt.Port, hire.Dependencies{
+		Target: func(ctx context.Context, worklaneID string) (hire.Focus, error) {
+			if !worklaneCatalog.Has(worklaneID) {
+				return hire.Focus{}, &hire.FocusError{Code: "worklane-closed"}
+			}
+			return hire.FindWorklane(ctx, rt.HomeDir, worklaneID, nil)
+		},
+	})
 
 	office.Health = state.NewHealth(
 		config.Version,
@@ -409,12 +434,14 @@ func runStart(args []string) {
 	}
 
 	srv := server.New(rt, uiFS, server.Options{
-		Tokens:  tokens,
-		Clients: clientStore,
-		Office:  office,
-		Hub:     hub,
-		Hire:    hireService,
+		Tokens:    tokens,
+		Clients:   clientStore,
+		Office:    office,
+		Hub:       hub,
+		Hire:      hireService,
+		Worklanes: worklaneCatalog,
 	})
+	office.SetSessionWorklaneIDs(worklaneCatalog.SessionAssociations())
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
 		srv.SetBoundPort(tcpAddr.Port)
 	}
@@ -437,6 +464,7 @@ func runStart(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go worklaneCatalog.Run(ctx)
 
 	go func() {
 		ticker := time.NewTicker(10 * time.Second)

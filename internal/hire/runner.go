@@ -39,6 +39,72 @@ func ParseRunnerArgs(args []string) (homeDir string, port int, launchID string, 
 	return homeDir, port, launchID, nil
 }
 
+// ParseLocalRunnerArgs parses the CLI-owned mode without changing the server mode.
+func ParseLocalRunnerArgs(args []string) (string, string, error) {
+	if len(args) != 4 || args[0] != "--home" || args[2] != "--local" {
+		return "", "", errors.New("expected --home <absolute-path> --local <launch-id>")
+	}
+	if !filepath.IsAbs(args[1]) || strings.ContainsAny(args[1], "\r\n\x00") || !launchIDPattern.MatchString(args[3]) {
+		return "", "", errors.New("invalid local launch arguments")
+	}
+	return args[1], args[3], nil
+}
+
+func RunLocal(homeDir, launchID string) error {
+	launch, err := ConsumeLocalLaunch(homeDir, launchID, time.Now())
+	if err != nil {
+		return errors.New("invalid or expired launch")
+	}
+	cwd, err := ValidateWorkingDirectory(launch.CWD, "")
+	if err != nil {
+		return errors.New("working directory is unavailable")
+	}
+	if err := os.Chdir(cwd); err != nil {
+		return errors.New("could not enter working directory")
+	}
+	if launch.Title != "" {
+		_ = renameOwnPane(launch.Title)
+	}
+	program, args, extraEnv, err := prepareAgentLaunch(homeDir, launchID, launch)
+	if err != nil {
+		return err
+	}
+	paneID := os.Getenv("ZENTTY_PANE_ID")
+	if err := writeReady(homeDir, launchID, paneID); err != nil {
+		removeRoleFile(homeDir, launchID)
+		return errors.New("could not report new pane identity")
+	}
+	extraEnv["AGENT_OFFICE_HIRED"] = "1"
+	return runAgent(program, args, mergedEnv(os.Environ(), extraEnv))
+}
+
+func renameOwnPane(title string) error {
+	if !paneIDRE.MatchString(os.Getenv("ZENTTY_PANE_ID")) || !tokenRE.MatchString(os.Getenv("ZENTTY_PANE_TOKEN")) {
+		return errors.New("missing Zentty pane identity")
+	}
+	cli := os.Getenv("ZENTTY_CLI_BIN")
+	if cli == "" {
+		var err error
+		cli, err = exec.LookPath("zentty")
+		if err != nil {
+			return err
+		}
+	}
+	cmd := exec.Command(cli, "pane", "rename", title)
+	cmd.Env = envWithZenttySocket(os.Environ(), os.Getenv("ZENTTY_INSTANCE_SOCKET"))
+	return cmd.Run()
+}
+
+func envWithZenttySocket(env []string, socket string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, item := range env {
+		if !strings.HasPrefix(item, "ZENTTY_INSTANCE_SOCKET=") {
+			out = append(out, item)
+		}
+	}
+	return append(out, "ZENTTY_INSTANCE_SOCKET="+socket)
+}
+
 func Run(homeDir string, port int, launchID string) error {
 	if !validServerRuntime(homeDir, port) {
 		return errors.New("invalid office runtime configuration")
@@ -47,38 +113,84 @@ func Run(homeDir string, port int, launchID string) error {
 	if err != nil {
 		return errors.New("invalid or expired launch")
 	}
+	program, args, extraEnv, err := prepareAgentLaunch(homeDir, launchID, launch)
+	if err != nil {
+		return err
+	}
+	if err := notifyReady(homeDir, port, launchID); err != nil {
+		removeRoleFile(homeDir, launchID)
+		return errors.New("could not report the new pane to Agent Office")
+	}
+	return runAgent(program, args, mergedEnv(os.Environ(), extraEnv))
+}
+
+func removeRoleFile(homeDir, launchID string) {
+	if launchIDPattern.MatchString(launchID) {
+		_ = os.Remove(filepath.Join(homeDir, "hire", "roles", launchID+".md"))
+	}
+}
+
+func prepareAgentLaunch(homeDir, launchID string, launch launchFile) (string, []string, map[string]string, error) {
 	spec, ok := findSpec(launch.Agent)
 	if !ok {
-		return errors.New("unknown agent")
+		return "", nil, nil, errors.New("unknown agent")
 	}
 	rolePath := ""
-	if launch.Agent == "claude" || launch.Agent == "gemini" {
+	if launch.Agent == "claude" {
+		var err error
 		rolePath, err = WriteRoleFile(homeDir, launchID, launch.Role)
 		if err != nil {
-			return errors.New("could not prepare role file")
+			return "", nil, nil, errors.New("could not prepare role file")
 		}
 	}
-	program, err := exec.LookPath(spec.binary)
+	program, err := findAgentExecutable(spec.binary, os.Environ(), exec.LookPath)
 	if err != nil {
 		if rolePath != "" {
 			_ = os.Remove(rolePath)
 		}
-		return errors.New("agent executable is unavailable in panel PATH")
+		return "", nil, nil, errors.New("agent executable is unavailable in panel PATH")
 	}
 	args, extraEnv, err := buildCommand(launch, rolePath, program)
 	if err != nil {
 		if rolePath != "" {
 			_ = os.Remove(rolePath)
 		}
-		return err
+		return "", nil, nil, err
 	}
-	if err := notifyReady(homeDir, port, launchID); err != nil {
-		if rolePath != "" {
-			_ = os.Remove(rolePath)
+	return program, args, extraEnv, nil
+}
+
+// findAgentExecutable prefers Zentty's wrapped binaries so the terminal can
+// identify the active agent. The environment comes from the newly split pane;
+// normal PATH lookup remains the fallback for non-Zentty environments.
+func findAgentExecutable(binary string, env []string, lookPath func(string) (string, error)) (string, error) {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	values := make(map[string]string, len(env))
+	for _, item := range env {
+		key, value, ok := strings.Cut(item, "=")
+		if ok {
+			values[key] = value
 		}
-		return errors.New("could not report the new pane to Agent Office")
 	}
-	return runAgent(program, args, mergedEnv(os.Environ(), extraEnv))
+	seen := map[string]bool{}
+	for _, key := range []string{"ZENTTY_ALL_WRAPPER_BIN_DIRS", "ZENTTY_WRAPPER_BIN_DIRS", "ZENTTY_WRAPPER_BIN_DIR"} {
+		for _, dir := range filepath.SplitList(values[key]) {
+			dir = strings.TrimSpace(dir)
+			if dir == "" || !filepath.IsAbs(dir) || seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			for _, candidate := range []string{filepath.Join(dir, binary), filepath.Join(dir, binary, binary)} {
+				info, err := os.Stat(candidate)
+				if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+					return candidate, nil
+				}
+			}
+		}
+	}
+	return lookPath(binary)
 }
 
 func runAgent(program string, args, env []string) error {
@@ -171,12 +283,8 @@ func buildCommand(launch launchFile, rolePath, program string) ([]string, map[st
 			args = append(args, "--", launch.Task)
 		}
 	case "gemini":
-		if rolePath == "" {
-			return nil, nil, errors.New("missing Gemini role file")
-		}
-		env["GEMINI_SYSTEM_MD"] = rolePath
 		if launch.Task != "" {
-			args = append(args, "--prompt-interactive", launch.Task)
+			args = append(args, "--prompt-interactive", "Role:\n"+launch.Role+"\n\nTask:\n"+launch.Task)
 		}
 	case "agy":
 		// AGY has no supported system-prompt file/config flag here. Keep the role

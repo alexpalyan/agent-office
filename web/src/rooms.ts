@@ -24,12 +24,15 @@
  * fine-tuned with /?helper&room=<id> (docs/reference.md, "Rooms").
  */
 
-export type RoomId =
+export type StaticRoomId =
   | 'main-office'
   | 'corridor'
   | 'meeting-room'
   | 'server-room'
   | 'lunch-room'
+
+export type WorklaneRoomId = `worklane:${string}`
+export type RoomId = StaticRoomId | WorklaneRoomId
 
 export interface Waypoint {
   id: string
@@ -121,16 +124,18 @@ export interface Room {
   landmarks?: RoomLandmark[]
   /** true while the layout was placed without art: re-place it with /?helper when the art lands */
   provisional?: boolean
+  /** Present on a physical room cloned from the office for a Zentty Worklane. */
+  worklaneId?: string
 }
 
 /** The room every other room opens onto */
-export const HUB_ROOM: RoomId = 'corridor'
+export const HUB_ROOM: StaticRoomId = 'corridor'
 /** Where everyone has a desk; the room shown by default */
-export const OFFICE_ROOM: RoomId = 'main-office'
+export const OFFICE_ROOM: StaticRoomId = 'main-office'
 
 // ===== ROOM DEFINITIONS =====
 
-export const ROOMS: Record<RoomId, Room> = {
+export const ROOMS: Record<StaticRoomId, Room> = {
   'main-office': {
     id: 'main-office',
     name: 'Main Office',
@@ -521,7 +526,7 @@ export const ROOMS: Record<RoomId, Room> = {
 }
 
 /** Every room, in the order the floor plan lists them */
-export const ROOM_IDS = Object.keys(ROOMS) as RoomId[]
+export const ROOM_IDS = Object.keys(ROOMS) as StaticRoomId[]
 
 // ===== ROOM NAVIGATION =====
 
@@ -541,7 +546,8 @@ export function findRoomPath(from: RoomId, to: RoomId): RoomId[] {
 
   while (queue.length > 0) {
     const { room, path } = queue.shift()!
-    const connections = ROOMS[room].connections
+    if (typeof room === 'string' && room.startsWith('worklane:')) continue
+    const connections = ROOMS[room as StaticRoomId].connections
 
     for (const conn of connections) {
       if (conn.toRoom === to) return [...path, to]
@@ -560,7 +566,7 @@ export function findRoomPath(from: RoomId, to: RoomId): RoomId[] {
  * @param roomId the room to stand in
  * @returns the rooms next door
  */
-export function getConnectedRooms(roomId: RoomId): RoomId[] {
+export function getConnectedRooms(roomId: StaticRoomId): RoomId[] {
   return ROOMS[roomId].connections.map(c => c.toRoom)
 }
 
@@ -570,7 +576,7 @@ export function getConnectedRooms(roomId: RoomId): RoomId[] {
  * @param toRoom the room behind the door
  * @returns the door's position, or null when no door of this room leads there
  */
-export function doorTo(roomId: RoomId, toRoom: RoomId): { x: number; y: number } | null {
+export function doorTo(roomId: StaticRoomId, toRoom: RoomId): { x: number; y: number } | null {
   const conn = ROOMS[roomId].connections.find(c => c.toRoom === toRoom)
   return conn ? { x: conn.position.x, y: conn.position.y } : null
 }
@@ -583,7 +589,7 @@ export function doorTo(roomId: RoomId, toRoom: RoomId): { x: number; y: number }
  * @returns the first free spot, or null when the room is full
  */
 export function getFreeSpot(
-  roomId: RoomId,
+  roomId: StaticRoomId,
   occupiedSpotIds: Set<string>,
   type?: AgentSpot['type'],
 ): AgentSpot | null {

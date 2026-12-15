@@ -130,6 +130,75 @@ func FindFocusedWorklane(ctx context.Context, officeHome string, lookPath func(s
 	return selected.focus, nil
 }
 
+// FindWorklane resolves an explicitly requested Worklane across every live
+// Zentty socket and selects a valid pane token from that lane. The caller must
+// first verify the ID against its recently published Worklane catalogue.
+func FindWorklane(ctx context.Context, officeHome, worklaneID string, lookPath func(string) (string, error)) (Focus, error) {
+	if !worklaneRE.MatchString(worklaneID) {
+		return Focus{}, &FocusError{Code: "worklane-closed"}
+	}
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	bySocket := zentty.DiscoverSocketCLIs(officeHome, lookPath)
+	if len(bySocket) == 0 {
+		return Focus{}, &FocusError{Code: "zentty-unavailable"}
+	}
+	var found *Focus
+	answered := false
+	for socket, cli := range bySocket {
+		lanes, err := listWorklanes(ctx, cli, socket)
+		if err != nil {
+			continue
+		}
+		answered = true
+		for _, lane := range lanes {
+			if lane.ID != worklaneID {
+				continue
+			}
+			if found != nil {
+				return Focus{}, &FocusError{Code: "ambiguous-worklane"}
+			}
+			title := strings.TrimSpace(lane.Title)
+			if title == "" {
+				title = strings.TrimSpace(lane.Name)
+			}
+			selected := Focus{CLI: cli, Socket: socket, WorklaneID: lane.ID, PaneID: lane.FocusedPaneID, WorklaneTitle: title, WorklaneOrder: lane.Order}
+			panes, err := listPanes(ctx, cli, socket, lane.ID)
+			if err != nil {
+				return Focus{}, &FocusError{Code: "worklane-closed"}
+			}
+			var chosen *paneEntry
+			for i := range panes {
+				pane := &panes[i]
+				if pane.WorklaneID != lane.ID || !paneIDRE.MatchString(pane.ID) || !tokenRE.MatchString(pane.ControlToken) {
+					continue
+				}
+				if pane.ID == lane.FocusedPaneID {
+					chosen = pane
+					break
+				}
+				if chosen == nil {
+					chosen = pane
+				}
+			}
+			if chosen == nil {
+				return Focus{}, &FocusError{Code: "worklane-closed"}
+			}
+			selected.PaneID, selected.PaneToken, selected.CWD = chosen.ID, chosen.ControlToken, chosen.WorkingDir
+			selected.Room = roomCaption(selected.WorklaneTitle, selected.WorklaneOrder, chosen.Title, chosen.WorkingDir)
+			found = &selected
+		}
+	}
+	if found != nil {
+		return *found, nil
+	}
+	if !answered {
+		return Focus{}, &FocusError{Code: "zentty-unavailable"}
+	}
+	return Focus{}, &FocusError{Code: "worklane-closed"}
+}
+
 func roomCaption(worklaneTitle string, worklaneOrder int, paneTitle, workingDirectory string) string {
 	name := strings.TrimSpace(worklaneTitle)
 	if name == "" {
@@ -173,6 +242,15 @@ func socketExists(path string) bool {
 	}
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode()&os.ModeSocket != 0 && info.Mode()&os.ModeSymlink == 0
+}
+
+// ValidateLocalIdentity verifies the inherited panel credentials before a CLI
+// launch can issue a split command.
+func ValidateLocalIdentity(paneID, paneToken, worklaneID, socket string) error {
+	if !paneIDRE.MatchString(paneID) || !tokenRE.MatchString(paneToken) || !worklaneRE.MatchString(worklaneID) || !socketExists(socket) {
+		return errors.New("not-in-zentty")
+	}
+	return nil
 }
 
 func listWorklanes(parent context.Context, cli, socket string) ([]worklaneEntry, error) {

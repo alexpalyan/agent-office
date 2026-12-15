@@ -23,6 +23,8 @@
 
 import type { FurnitureItem, Room, RoomId } from './rooms'
 import { ROOMS } from './rooms'
+import type { RoomCatalog } from './roomCatalog'
+import { getRoom, isOfficeLayoutRoom } from './roomCatalog'
 import { ASSETS } from './assets'
 
 type Pt = { x: number; y: number }
@@ -158,7 +160,7 @@ export function buildNavGrid(room: Room, stageH = 563): NavGrid {
     const fp = footprintOf(f, stageH)
     if (fp) (f.type.startsWith('desk') ? desks : rest).push(fp)
   }
-  const obstacles = [...islands(desks), ...rest, ...(BAKED[room.id] ?? [])]
+  const obstacles = [...islands(desks), ...rest, ...(BAKED[room.worklaneId ? 'main-office' : room.id as keyof typeof BAKED] ?? [])]
   const cols = Math.round(100 / NAV_CELL), rows = cols
   const free = new Uint8Array(cols * rows)
   for (let r = 0; r < rows; r++) {
@@ -344,8 +346,8 @@ function withoutWorkers(g: NavGrid, people: Pt[], from: Pt, to: Pt): NavGrid {
  * findGridPath around the furniture and the people working at their desks;
  * when they block the only way (a narrow aisle), around the furniture alone.
  */
-export function findRoomPath(room: RoomId, from: Pt, to: Pt): Pt[] | null {
-  const g = navGridFor(room)
+export function findRoomPath(room: RoomId, from: Pt, to: Pt, catalog?: RoomCatalog): Pt[] | null {
+  const g = navGridFor(room, catalog)
   if (!g) return null
   const people = workers.get(room) ?? []
   return (people.length ? findGridPath(withoutWorkers(g, people, from, to), from, to) : null) ?? findGridPath(g, from, to)
@@ -354,10 +356,11 @@ export function findRoomPath(room: RoomId, from: Pt, to: Pt): Pt[] | null {
 const grids = new Map<RoomId, NavGrid>()
 
 /** The grid of a room walked on one, built on first use; null for the waypoint-graph rooms */
-export function navGridFor(room: RoomId): NavGrid | null {
-  if (!GRID_ROOMS.has(room)) return null
-  let g = grids.get(room)
-  if (!g) { g = buildNavGrid(ROOMS[room]); grids.set(room, g) }
+export function navGridFor(room: RoomId, catalog?: RoomCatalog): NavGrid | null {
+  if (!GRID_ROOMS.has(room) && !isOfficeLayoutRoom(room, catalog)) return null
+  const cacheKey = isOfficeLayoutRoom(room, catalog) ? 'main-office' : room
+  let g = grids.get(cacheKey)
+  if (!g) { g = buildNavGrid(getRoom(room, catalog)); grids.set(cacheKey, g) }
   return g
 }
 
@@ -378,11 +381,12 @@ export interface OccupiedDepthSeat {
 /** Half a figure's width, in % of the stage: how far beside a desk its drawing still overlaps */
 const FIGURE_HALF_W = 2
 
-function depthItemsFor(room: RoomId, stageH = 563): DepthItem[] {
-  let items = depthItems.get(room)
+function depthItemsFor(room: RoomId, stageH = 563, catalog?: RoomCatalog): DepthItem[] {
+  const cacheKey = getRoom(room, catalog).worklaneId ? 'main-office' : room
+  let items = depthItems.get(cacheKey)
   if (items) return items
   items = []
-  for (const f of ROOMS[room].furniture) {
+  for (const f of getRoom(room, catalog).furniture) {
     const poly = footprintOf(f, stageH)
     const asset = ASSETS[f.sprite] ?? ASSETS[f.type]
     if (!poly || !asset) continue
@@ -390,7 +394,7 @@ function depthItemsFor(room: RoomId, stageH = 563): DepthItem[] {
     // The same z FurnitureRenderer draws it at
     items.push({ poly, z: f.zIndex ?? Math.round(f.y), left: f.x - w / 2 - FIGURE_HALF_W, right: f.x + w / 2 + FIGURE_HALF_W })
   }
-  depthItems.set(room, items)
+  depthItems.set(cacheKey, items)
   return items
 }
 
@@ -417,9 +421,9 @@ function frontEdgeY(poly: Pt[], x: number): number {
  * than the desk's lowest point, is not drawn behind it, and one walking
  * behind a cafe table is not drawn standing on it.
  */
-export function depthAt(room: RoomId, pos: Pt, occupiedSeats: readonly OccupiedDepthSeat[] = []): number {
+export function depthAt(room: RoomId, pos: Pt, occupiedSeats: readonly OccupiedDepthSeat[] = [], catalog?: RoomCatalog): number {
   let above = -Infinity, below = Infinity
-  for (const it of depthItemsFor(room)) {
+  for (const it of depthItemsFor(room, 563, catalog)) {
     if (pos.x < it.left || pos.x > it.right) continue
     if (pos.y > frontEdgeY(it.poly, pos.x)) above = Math.max(above, it.z + 1)
     else below = Math.min(below, it.z - 1)

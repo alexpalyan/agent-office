@@ -54,7 +54,7 @@ func TestBuildCommandKeepsTaskOutOfSplitArguments(t *testing.T) {
 	}{
 		{"claude", []string{"--append-system-prompt-file", "/private/role.md", "--", task}},
 		{"codex", []string{"-c", `developer_instructions="Do the role"`, "--", task}},
-		{"gemini", []string{"--prompt-interactive", task}},
+		{"gemini", []string{"--prompt-interactive", "Role:\n" + role + "\n\nTask:\n" + task}},
 		{"agy", []string{"--prompt-interactive", "Role:\nDo the role\n\nTask:\n" + task}},
 	}
 	for _, tc := range cases {
@@ -67,10 +67,12 @@ func TestBuildCommandKeepsTaskOutOfSplitArguments(t *testing.T) {
 			t.Errorf("%s argv = %#v, want %#v", tc.agent, got, tc.want)
 		}
 	}
-	launch := launchFile{Agent: "agy", Model: "default", Role: role}
-	args, _, err := buildCommand(launch, "", "/bin/agy")
-	if err != nil || len(args) != 0 {
-		t.Fatalf("empty task should not be sent: args=%q err=%v", args, err)
+	for _, agent := range []string{"agy", "gemini"} {
+		launch := launchFile{Agent: agent, Model: "default", Role: role}
+		args, env, err := buildCommand(launch, "", "/bin/"+agent)
+		if err != nil || len(args) != 0 || len(env) != 0 {
+			t.Fatalf("empty %s task should send neither role nor environment: args=%q env=%v err=%v", agent, args, env, err)
+		}
 	}
 }
 
@@ -101,6 +103,12 @@ func TestStartAllowsOnlyLaunchTupleAfterSplitSeparator(t *testing.T) {
 	service = NewService(home, "/private/agent-office", 3434, Dependencies{
 		LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
 		Focus:    func(context.Context) (Focus, error) { return focus, nil },
+		Target: func(_ context.Context, id string) (Focus, error) {
+			if id != focus.WorklaneID {
+				t.Fatalf("target Worklane = %q", id)
+			}
+			return focus, nil
+		},
 		Split: func(_ context.Context, _ string, _ []string, args []string) error {
 			separator := -1
 			for i, arg := range args {
@@ -117,7 +125,7 @@ func TestStartAllowsOnlyLaunchTupleAfterSplitSeparator(t *testing.T) {
 			return nil
 		},
 	})
-	started, err := service.Start(context.Background(), Request{Agent: "claude", Model: "default", Effort: "default", Role: "developer", Task: "untrusted text\n; $(touch /tmp/x)"})
+	started, err := service.Start(context.Background(), Request{Agent: "claude", Model: "default", Effort: "default", Role: "developer", Task: "untrusted text\n; $(touch /tmp/x)", WorklaneID: focus.WorklaneID})
 	if err != nil {
 		t.Fatal(err)
 	}

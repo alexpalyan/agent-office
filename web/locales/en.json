@@ -185,6 +185,7 @@
     },
     "rooms": {
       "mainOffice": "Main Office",
+      "worklaneRoom": "Room {number}",
       "corridor": "Corridor",
       "meetingRoom": "Meeting Room",
       "serverRoom": "Server Room",
