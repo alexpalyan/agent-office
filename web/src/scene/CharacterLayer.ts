@@ -12,6 +12,8 @@ import { ROLE_TO_CHAR, BOSS_ROLE } from '../config'
 import { BOSS_ID } from '../officeReducer'
 import { getSpritePath } from '../officeArt'
 import type { VariantName } from '../incident'
+import type { RoomCatalog } from '../roomCatalog'
+import { findSpotInRoom } from '../roomCatalog'
 import { currentSeason } from '../season'
 import {
   SANTA_HAT, halloweenPiece, hatKindOf, hatMirrored, hatOnHead,
@@ -27,7 +29,7 @@ import { mainSpriteBase } from '../mainCast'
 import { isMainAgent, isHardNeedsYou, needsYouBadge, needsYouShort } from '../mainState'
 import { getEffect } from '../agentManager'
 import { depthAt, type OccupiedDepthSeat } from '../navGrid'
-import { findSpot, type RoomId } from '../rooms'
+import { type RoomId } from '../rooms'
 import { roomOf } from '../roomTransfer'
 import { t as tr } from '../i18n'
 import { PX_SCALE, WORLD_H, WORLD_W, pctToWorldX, pctToWorldY, prefersReducedMotion } from './coords'
@@ -137,6 +139,7 @@ export interface CharacterRenderContext {
   agents: Agent[]
   meta: Record<string, { idleSince?: number | null }>
   viewRoom: RoomId
+  roomCatalog: RoomCatalog
   officeInView: boolean
   variant: VariantName
   typingAgents: ReadonlySet<string>
@@ -201,7 +204,7 @@ export class CharacterLayer {
     const visibleAgents = ctx.agents.filter(a => roomOf(a) === ctx.viewRoom)
     const occupiedSeats: OccupiedDepthSeat[] = []
     for (const seated of visibleAgents) {
-      const spotInfo = findSpot(seated.visitSpotId ?? seated.assignedSpotId)
+      const spotInfo = findSpotInRoom(seated.visitSpotId ? roomOf(seated) : seated.assignedRoom, seated.visitSpotId ?? seated.assignedSpotId, ctx.roomCatalog)
       const spot = spotInfo?.spot
       if (!spot || spotInfo?.room !== ctx.viewRoom || !spot.spriteFacing?.startsWith('rear')) continue
       const seatAt = seated.visitSpotId ? spot : seated.deskPosition
@@ -230,7 +233,7 @@ export class CharacterLayer {
     }
 
     // Boss interaction effect
-    const boss = ctx.bossEffect && ctx.officeInView ? ctx.agents.find(a => a.id === BOSS_ID) : undefined
+    const boss = ctx.bossEffect && ctx.officeInView ? ctx.agents.find(a => a.id === BOSS_ID && roomOf(a) === ctx.viewRoom) : undefined
     if (boss && ctx.bossEffect) {
       const managedBoss = this.managed.get(boss.id)
       const charH = 85 * PX_SCALE
@@ -537,10 +540,10 @@ export class CharacterLayer {
     const speaking = !!rawBubble && m.bubbleStartMs >= 0 && now - m.bubbleStartMs < BUBBLE_MS
 
     // Depth sorting
-    const spot = findSpot(agent.visitSpotId ?? agent.assignedSpotId)?.spot
+    const spot = findSpotInRoom(agent.visitSpotId ? roomOf(agent) : agent.assignedRoom, agent.visitSpotId ?? agent.assignedSpotId, ctx.roomCatalog)?.spot
     const seatAt = agent.visitSpotId && spot ? spot : agent.deskPosition
     const atDesk = Math.abs(agent.position.x - seatAt.x) < 1 && Math.abs(agent.position.y - seatAt.y) < 1
-    const zOverride = atDesk && spot?.zIndex ? spot.zIndex : depthAt(ctx.viewRoom, agent.position, occupiedSeats)
+    const zOverride = atDesk && spot?.zIndex ? spot.zIndex : depthAt(ctx.viewRoom, agent.position, occupiedSeats, ctx.roomCatalog)
     m.wrapper.zIndex = speaking ? SPEAKING_Z : zOverride
 
     // Sprite resolution

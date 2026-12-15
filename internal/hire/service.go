@@ -53,11 +53,12 @@ type Options struct {
 }
 
 type Request struct {
-	Agent  string `json:"agent"`
-	Model  string `json:"model"`
-	Effort string `json:"effort"`
-	Role   string `json:"role"`
-	Task   string `json:"task"`
+	Agent      string `json:"agent"`
+	Model      string `json:"model"`
+	Effort     string `json:"effort"`
+	Role       string `json:"role"`
+	Task       string `json:"task"`
+	WorklaneID string `json:"worklaneId"`
 }
 
 type Started struct {
@@ -87,6 +88,7 @@ type Focus struct {
 type Dependencies struct {
 	LookPath    func(string) (string, error)
 	Focus       func(context.Context) (Focus, error)
+	Target      func(context.Context, string) (Focus, error)
 	Split       func(context.Context, string, []string, []string) error
 	Now         func() time.Time
 	CodexModels func() ([]Model, error)
@@ -183,6 +185,12 @@ func NewService(homeDir, binary string, port int, deps Dependencies) *Service {
 }
 
 func (s *Service) Options(ctx context.Context) Options {
+	return s.OptionsFor(ctx, "")
+}
+
+// OptionsFor resolves hiring metadata for the selected Worklane, or the focused
+// Worklane when called by the legacy settings surface.
+func (s *Service) OptionsFor(ctx context.Context, worklaneID string) Options {
 	s.refreshCodexModels()
 	s.scheduleAgyRefresh(false)
 	roles := s.loadRoles()
@@ -191,7 +199,15 @@ func (s *Service) Options(ctx context.Context) Options {
 		out.Reason = "agent-unavailable"
 		return out
 	}
-	focus, err := s.deps.Focus(ctx)
+	var focus Focus
+	var err error
+	if worklaneID != "" && s.deps.Target != nil {
+		focus, err = s.deps.Target(ctx, worklaneID)
+	} else if worklaneID != "" {
+		err = errors.New("worklane-closed")
+	} else {
+		focus, err = s.deps.Focus(ctx)
+	}
 	if err != nil {
 		out.Reason = focusReason(err)
 		return out
@@ -259,9 +275,22 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if selected == nil {
 		return Started{}, errors.New("unknown-role")
 	}
-	focus, err := s.deps.Focus(ctx)
+	var focus Focus
+	var err error
+	if req.WorklaneID == "" || !worklaneRE.MatchString(req.WorklaneID) {
+		err = errors.New("worklane-closed")
+	} else if s.deps.Target != nil {
+		focus, err = s.deps.Target(ctx, req.WorklaneID)
+	} else if s.deps.Focus != nil {
+		focus, err = s.deps.Focus(ctx)
+		if err == nil && focus.WorklaneID != req.WorklaneID {
+			err = errors.New("worklane-closed")
+		}
+	} else {
+		err = errors.New("worklane-closed")
+	}
 	if err != nil {
-		return Started{}, errors.New(focusReason(err))
+		return Started{}, errors.New(targetReason(err))
 	}
 	id, err := newLaunchID()
 	if err != nil {
@@ -479,6 +508,14 @@ func runSplit(ctx context.Context, cli string, env, args []string) error {
 }
 
 func focusReason(err error) string {
+	var focusErr *FocusError
+	if errors.As(err, &focusErr) {
+		return focusErr.Code
+	}
+	return "zentty-unavailable"
+}
+
+func targetReason(err error) string {
 	var focusErr *FocusError
 	if errors.As(err, &focusErr) {
 		return focusErr.Code

@@ -69,7 +69,8 @@ export default function HireDialog({ options, onClose, onHired }: {
     setBusy(true)
     setError('')
     try {
-      await hireAgent({ agent: selectedAgent.id, model: modelID, effort, role: roleID, task })
+      if (!options.worklaneId) throw new Error('worklane-closed')
+      await hireAgent({ agent: selectedAgent.id, model: modelID, effort, role: roleID, task, worklaneId: options.worklaneId })
       onHired()
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'launch-failed'

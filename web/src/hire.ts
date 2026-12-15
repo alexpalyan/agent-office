@@ -23,8 +23,9 @@ function hireAuthHeaders(method: 'GET' | 'POST'): Record<string, string> {
   return officeAuthHeaders({ method })
 }
 
-export async function loadHireOptions(): Promise<HireOptions> {
-  const response = await fetch(`${officeHttpBase()}/hire/options`, {
+export async function loadHireOptions(worklaneId?: string): Promise<HireOptions> {
+  const query = worklaneId ? `?worklaneId=${encodeURIComponent(worklaneId)}` : ''
+  const response = await fetch(`${officeHttpBase()}/hire/options${query}`, {
     headers: hireAuthHeaders('GET'),
     signal: AbortSignal.timeout(4000),
   })
@@ -32,7 +33,7 @@ export async function loadHireOptions(): Promise<HireOptions> {
   return response.json() as Promise<HireOptions>
 }
 
-export async function hireAgent(request: { agent: string; model: string; effort: string; role: string; task: string }): Promise<HireStarted> {
+export async function hireAgent(request: { agent: string; model: string; effort: string; role: string; task: string; worklaneId: string }): Promise<HireStarted> {
   const response = await fetch(`${officeHttpBase()}/hire`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...hireAuthHeaders('POST') },

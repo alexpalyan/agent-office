@@ -194,6 +194,7 @@
     },
     "rooms": {
       "mainOffice": "Головний офіс",
+      "worklaneRoom": "Кімната {number}",
       "corridor": "Коридор",
       "meetingRoom": "Переговорна",
       "serverRoom": "Серверна",

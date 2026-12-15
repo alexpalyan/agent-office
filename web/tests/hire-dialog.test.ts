@@ -12,6 +12,7 @@ const options: HireOptions = {
   available: true,
   room: 'Studio',
   cwd: '/tmp/project',
+  worklaneId: 'wl_01234567-89ab-cdef-0123-456789abcdef',
   agents: [
     { id: 'codex', name: 'Codex', models: [
       { id: 'model-a', name: 'Model A', efforts: ['default', 'low', 'high'], defaultEffort: 'low' },
@@ -59,7 +60,7 @@ describe('HireDialog focus and submitted choices', () => {
 
     fireEvent.submit(dialog.querySelector('form')!)
     await waitFor(() => expect(hireAgentMock).toHaveBeenCalledWith({
-      agent: 'codex', model: 'model-b', effort: 'medium', role: 'reviewer', task: '',
+      agent: 'codex', model: 'model-b', effort: 'medium', role: 'reviewer', task: '', worklaneId: options.worklaneId,
     }))
     expect(onHired).toHaveBeenCalledOnce()
   })

@@ -127,6 +127,33 @@ func (h *Hub) Broadcast(payload any) {
 	}
 }
 
+// BroadcastTrusted sends an event only to authenticated owner UI clients.
+// Worklane titles can contain project names and are not published to
+// read-only clients.
+func (h *Hub) BroadcastTrusted(payload any) {
+	if payload == nil {
+		return
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	clients := make([]*wsClient, 0, len(h.clients))
+	for client := range h.clients {
+		if client.trusted {
+			clients = append(clients, client)
+		}
+	}
+	h.mu.Unlock()
+	for _, client := range clients {
+		select {
+		case client.send <- data:
+		default:
+		}
+	}
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if !isAllowedHost(r.Host) {
 		http.Error(w, "Forbidden host", http.StatusMisdirectedRequest)
@@ -184,7 +211,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if trusted && s.tokens != nil {
 			uiTok = s.tokens.UIToken
 		}
-		snapFrame, _ := json.Marshal(s.office.BuildSnapshot(trusted, uiTok))
+		snapshot := s.office.BuildSnapshot(trusted, uiTok)
+		if trusted && s.worklanes != nil {
+			snapshot["worklanes"] = s.worklanes.Snapshot()
+		}
+		snapFrame, _ := json.Marshal(snapshot)
 		_ = conn.Write(ctx, websocket.MessageText, snapFrame)
 	}
 

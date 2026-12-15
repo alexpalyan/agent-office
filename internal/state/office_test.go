@@ -80,6 +80,67 @@ func TestOfficeHiredSessionMetadataIsTrustedOnly(t *testing.T) {
 	}
 }
 
+func TestSessionWorklaneIDsFollowLiveAssociation(t *testing.T) {
+	o := NewOffice(120, nil, nil, nil)
+	_, errText := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "local-session"})
+	if errText != "" {
+		t.Fatal(errText)
+	}
+	_, errText = o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "remote-session", "origin": "companion"})
+	if errText != "" {
+		t.Fatal(errText)
+	}
+	o.SetSessionWorklaneIDs(map[string]string{"local-session": "wl_01234567-89ab-cdef-0123-456789abcdef", "remote-session": "wl_11234567-89ab-cdef-0123-456789abcdef"})
+	got := map[string]string{}
+	for _, session := range o.SessionsList(false) {
+		got[session.ID] = session.WorklaneID
+	}
+	if got["local-session"] != "wl_01234567-89ab-cdef-0123-456789abcdef" || got["remote-session"] != "" {
+		t.Fatalf("initial associations = %#v", got)
+	}
+	o.SetSessionWorklaneIDs(nil)
+	for _, session := range o.SessionsList(false) {
+		if session.ID == "local-session" && session.WorklaneID != "" {
+			t.Fatalf("closed lane association remained: %q", session.WorklaneID)
+		}
+	}
+}
+
+func TestSnapshotOnlyPublishesWorklaneIDToTrustedClients(t *testing.T) {
+	o := NewOffice(120, nil, nil, nil)
+	if _, msg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "snapshot-session"}); msg != "" {
+		t.Fatal(msg)
+	}
+	o.SetSessionWorklaneIDs(map[string]string{"snapshot-session": "wl_01234567-89ab-cdef-0123-456789abcdef"})
+	readOnly := o.BuildSnapshot(false, "")
+	readOnlySessions := readOnly["sessions"].([]Session)
+	if len(readOnlySessions) != 1 || readOnlySessions[0].WorklaneID != "" {
+		t.Fatalf("read-only snapshot exposed Worklane ID: %#v", readOnlySessions)
+	}
+	trusted := o.BuildSnapshot(true, "ui-token")
+	trustedSessions := trusted["sessions"].([]Session)
+	if len(trustedSessions) != 1 || trustedSessions[0].WorklaneID != "wl_01234567-89ab-cdef-0123-456789abcdef" {
+		t.Fatalf("trusted snapshot missed Worklane ID: %#v", trustedSessions)
+	}
+}
+
+func TestReadOnlyRedactionHidesWorklaneMetadata(t *testing.T) {
+	got := RedactForReadOnly(map[string]any{"type": "snapshot", "uiToken": "secret", "worklanes": []any{map[string]any{"id": "wl", "room": "private · project"}}, "sessions": []any{map[string]any{"id": "s", "worklaneId": "wl"}}}).(map[string]any)
+	if _, ok := got["worklanes"]; ok {
+		t.Fatal("read-only snapshot included Worklane catalogue")
+	}
+	sessions := got["sessions"].([]any)
+	if _, ok := sessions[0].(map[string]any)["worklaneId"]; ok {
+		t.Fatal("read-only session included Worklane ID")
+	}
+	if _, ok := got["uiToken"]; ok {
+		t.Fatal("read-only snapshot included UI token")
+	}
+	if RedactForReadOnly(map[string]any{"type": "worklanes", "worklanes": []any{}}) != nil {
+		t.Fatal("read-only update was not suppressed")
+	}
+}
+
 func TestSessionModelFallsBackToClaudeTranscript(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")

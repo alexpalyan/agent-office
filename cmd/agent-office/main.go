@@ -336,7 +336,16 @@ func runStart(args []string) {
 	if err := hire.Cleanup(rt.HomeDir, time.Now()); err != nil {
 		log.Printf("[hire] could not clean old temporary files")
 	}
-	hireService := hire.NewService(rt.HomeDir, binPath, rt.Port, hire.Dependencies{})
+	worklaneCatalog := zentty.NewWorklaneCatalog(rt.HomeDir, nil)
+	worklaneCatalog.Refresh(context.Background())
+	hireService := hire.NewService(rt.HomeDir, binPath, rt.Port, hire.Dependencies{
+		Target: func(ctx context.Context, worklaneID string) (hire.Focus, error) {
+			if !worklaneCatalog.Has(worklaneID) {
+				return hire.Focus{}, &hire.FocusError{Code: "worklane-closed"}
+			}
+			return hire.FindWorklane(ctx, rt.HomeDir, worklaneID, nil)
+		},
+	})
 
 	office.Health = state.NewHealth(
 		config.Version,
@@ -409,12 +418,14 @@ func runStart(args []string) {
 	}
 
 	srv := server.New(rt, uiFS, server.Options{
-		Tokens:  tokens,
-		Clients: clientStore,
-		Office:  office,
-		Hub:     hub,
-		Hire:    hireService,
+		Tokens:    tokens,
+		Clients:   clientStore,
+		Office:    office,
+		Hub:       hub,
+		Hire:      hireService,
+		Worklanes: worklaneCatalog,
 	})
+	office.SetSessionWorklaneIDs(worklaneCatalog.SessionAssociations())
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
 		srv.SetBoundPort(tcpAddr.Port)
 	}
@@ -437,6 +448,7 @@ func runStart(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go worklaneCatalog.Run(ctx)
 
 	go func() {
 		ticker := time.NewTicker(10 * time.Second)

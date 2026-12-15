@@ -16,7 +16,9 @@
  */
 
 import React from 'react'
-import { ROOMS, type AgentSpot, type RoomId } from '../rooms'
+import { type AgentSpot, type RoomId } from '../rooms'
+import type { RoomCatalog } from '../roomCatalog'
+import { getRoom } from '../roomCatalog'
 import { DRAWN_ROOMS, roomArt } from '../roomAccess'
 import { useT } from '../i18n'
 import { landmarkLabel, roomName } from '../roomText'
@@ -28,6 +30,7 @@ interface RoomBackdropProps {
   night: number
   /** The rooms that have art (the default is the real list; tests and the helper pass their own) */
   drawn?: readonly RoomId[]
+  catalog?: RoomCatalog
 }
 
 // The placeholder's drawing surface: the room picture's 4800 x 3584 at a
@@ -108,9 +111,9 @@ function tables(spots: AgentSpot[]): { x: number; y: number; w: number; h: numbe
  * The backdrop for one room.
  * @returns the room's two pictures, or the code-drawn placeholder when it has no art
  */
-export default function RoomBackdrop({ room, night, drawn = DRAWN_ROOMS }: RoomBackdropProps) {
+export default function RoomBackdrop({ room, night, drawn = DRAWN_ROOMS, catalog }: RoomBackdropProps) {
   const tr = useT()
-  const art = roomArt(room, drawn)
+  const art = roomArt(room, drawn, catalog)
   if (art) {
     return (
       <>
@@ -124,7 +127,7 @@ export default function RoomBackdrop({ room, night, drawn = DRAWN_ROOMS }: RoomB
     )
   }
 
-  const def = ROOMS[room]
+  const def = getRoom(room, catalog)
   const floor = def.walkableArea ?? [{ x: 5, y: 50 }, { x: 95, y: 50 }, { x: 95, y: 90 }, { x: 5, y: 90 }]
   const xs = floor.map(p => p.x)
   const ys = floor.map(p => p.y)

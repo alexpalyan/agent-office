@@ -29,7 +29,7 @@
  */
 
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { OfficeEvent, PendingPermission, ServerHealth, SessionInfo, SessionRegistry, SnapshotAgent } from '../types'
+import { OfficeEvent, PendingPermission, ServerHealth, SessionInfo, SessionRegistry, SnapshotAgent, WorklaneInfo } from '../types'
 import type { SessionStatus, MeterTotals, UsageLimit } from '../meters'
 import type { TaskBoardInfo } from '../taskBoard'
 import { projectFromCwd } from '../mainState'
@@ -78,6 +78,7 @@ export interface AgentSocketResult {
   offline: boolean
   /** Claude Code sessions the server knows about (ended ones linger briefly) */
   sessions: SessionInfo[]
+  worklanes: WorklaneInfo[]
   /**
    * The server's `auth` message: true when this page's token was accepted,
    * false when the office is shown read-only, null until a server says
@@ -100,6 +101,7 @@ interface SnapshotMessage {
   type: 'snapshot'
   activeAgents: SnapshotAgent[]
   sessions?: Array<SessionInfo & { agentIds?: string[]; agentCount?: number }>
+  worklanes?: WorklaneInfo[]
   /** Payroll / electricity / memory: the server's status store (server/status.js) */
   statuses?: { sessions: SessionStatus[]; totals: MeterTotals; usageLimits?: UsageLimit[] }
   /** Permission dialogs waiting on the office, and the token that answers them (server/permissions.js) */
@@ -161,6 +163,7 @@ function toSessionInfo(id: string, src: SessionPatch, prev?: SessionInfo): Sessi
     ...prev,
     id,
     project:        src.project        ?? prev?.project,
+    worklaneId:     src.worklaneId    ?? prev?.worklaneId,
     cwd:            src.cwd            ?? prev?.cwd,
     title:          src.title          ?? prev?.title,
     model:          src.model          ?? prev?.model,
@@ -201,6 +204,7 @@ export function useAgentSocket(options: AgentSocketOptions = {}): AgentSocketRes
   const [events, setEvents]         = useState<OfficeEvent[]>([])
   const [offline, setOffline]       = useState(false)
   const [sessions, setSessions]     = useState<SessionInfo[]>([])
+  const [worklanes, setWorklanes]   = useState<WorklaneInfo[]>([])
   const [trusted, setTrusted]       = useState<boolean | null>(null)
 
   // Refs so reconnect logic can read latest values without re-creating effects
@@ -282,6 +286,9 @@ export function useAgentSocket(options: AgentSocketOptions = {}): AgentSocketRes
       case 'session_registry':
         upsertSession(id, fullRecord(msg, id))
         return
+      case 'session_worklane':
+        upsertSession(id, { worklaneId: msg.worklaneId || undefined })
+        return
       case 'agent_working':
         // Main-thread activity (no agentId) is the session's own status
         if (!msg.agentId) upsertSession(id, { project: msg.project, lastStatus: msg.status, lastStatusAt: msg.timestamp ?? Date.now() })
@@ -344,6 +351,7 @@ export function useAgentSocket(options: AgentSocketOptions = {}): AgentSocketRes
       // The server's session list replaces ours (a reconnect may have missed ends)
       const snapSessions = (snap.sessions ?? []).filter(s => s?.id)
       setSessions(snapSessions.map(s => toSessionInfo(s.id, { ...s, registry: s.registry ?? null })))
+      setWorklanes(Array.isArray(snap.worklanes) ? snap.worklanes : [])
       for (const s of snapSessions) if (s.state === 'ended') dropSessionLater(s.id)
       // The server's status store replaces ours too (a restart forgets sessions)
       if (snap.statuses) {
@@ -366,6 +374,7 @@ export function useAgentSocket(options: AgentSocketOptions = {}): AgentSocketRes
         type: 'snapshot',
         activeAgents: snap.activeAgents ?? [],
         sessions: snapSessions.map(s => toSessionInfo(s.id, s)),
+        worklanes: snap.worklanes ?? [],
         // The pending permission dialogs and the UI token ride along for
         // src/permissions.ts (the token is left undefined on a read-only
         // connection, and both by a server without them)
@@ -384,6 +393,12 @@ export function useAgentSocket(options: AgentSocketOptions = {}): AgentSocketRes
           void setLanguage(first)
         }
       }
+      return
+    }
+
+    if (msg.type === 'worklanes' && Array.isArray((msg as OfficeEvent).worklanes)) {
+      setWorklanes((msg as OfficeEvent).worklanes!)
+      pushEvent(msg as OfficeEvent)
       return
     }
 
@@ -514,5 +529,5 @@ export function useAgentSocket(options: AgentSocketOptions = {}): AgentSocketRes
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'interact', item }))
   }, [])
 
-  return { connected, mcpServers, events, offline, sessions, trusted, shareInteraction }
+  return { connected, mcpServers, events, offline, sessions, worklanes, trusted, shareInteraction }
 }

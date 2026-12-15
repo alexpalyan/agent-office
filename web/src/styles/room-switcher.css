@@ -54,6 +54,9 @@
 .plan-row {
   display: flex;
   gap: 2px;
+  max-width: min(82vw, 620px);
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .plan-room {

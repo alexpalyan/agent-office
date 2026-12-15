@@ -15,7 +15,8 @@
 
 import { Application, Container, Graphics, Sprite, Text } from 'pixi.js'
 import type { FurnitureItem, RoomId } from '../rooms'
-import { ROOMS } from '../rooms'
+import type { RoomCatalog } from '../roomCatalog'
+import { getRoom, worklaneRoomId } from '../roomCatalog'
 import { DRAWN_ROOMS, roomArt } from '../roomAccess'
 import { getRoomImage } from '../officeArt'
 import type { DeskScreen } from '../screens'
@@ -41,6 +42,7 @@ export interface OfficeSceneProps {
   viewRoom: RoomId
   officeInView: boolean
   openRooms: ReadonlySet<RoomId>
+  roomCatalog: RoomCatalog
   nightOpacity: number
   phase: DayPhase
   flickering: boolean
@@ -277,7 +279,7 @@ export class OfficeScene {
 
   private syncLayers(): void {
     const p = this.props
-    const art = p.officeInView ? null : roomArt(p.viewRoom, DRAWN_ROOMS)
+    const art = p.officeInView ? null : roomArt(p.viewRoom, DRAWN_ROOMS, p.roomCatalog)
 
     this.backdrop.update(art?.day ?? null, art?.night ?? null, p.nightOpacity)
 
@@ -293,11 +295,23 @@ export class OfficeScene {
       nightImage: getRoomImage('night'),
     }, this.elapsedSec)
 
-    this.doors.update(p.viewRoom, p.openRooms, p.language)
+    this.doors.update(p.viewRoom, p.openRooms, p.language, p.roomCatalog)
 
     this.taskBoard.visible = p.officeInView
     if (p.officeInView) {
-      this.taskBoard.update(p.taskBoards, p.sessions, p.nightOpacity, p.language, p.incident)
+      const laneId = getRoom(p.viewRoom, p.roomCatalog).worklaneId
+      const sessionIds = new Set(p.sessions.filter(session => laneId
+        ? session.worklaneId === laneId
+        : p.viewRoom === 'main-office' && (!session.worklaneId || !p.roomCatalog.has(worklaneRoomId(session.worklaneId)))).map(session => session.id))
+      const boards = p.taskBoards.boards.filter(board => sessionIds.has(board.sessionId))
+      const keys = new Set(boards.map(board => board.boardId || board.sessionId))
+      const projected = {
+        ...p.taskBoards,
+        boards,
+        pinned: p.taskBoards.pinned && keys.has(p.taskBoards.pinned) ? p.taskBoards.pinned : null,
+        fx: p.taskBoards.fx && keys.has(p.taskBoards.fx.boardId) ? p.taskBoards.fx : null,
+      }
+      this.taskBoard.update(projected, p.sessions, p.nightOpacity, p.language, p.incident)
     }
 
     if (p.officeInView && p.incident.variant === 'incident') {
@@ -321,7 +335,7 @@ export class OfficeScene {
       this.pizzaSprite.visible = false
     }
 
-    const items = p.officeInView ? p.furnitureItems : ROOMS[p.viewRoom].furniture
+    const items = p.officeInView ? p.furnitureItems : getRoom(p.viewRoom, p.roomCatalog).furniture
     this.furniture.update(
       items,
       p.officeInView ? p.deskScreenModes : undefined,
@@ -353,6 +367,7 @@ export class OfficeScene {
         agents: office.agents,
         meta: office.meta,
         viewRoom: p.viewRoom,
+        roomCatalog: p.roomCatalog,
         officeInView: p.officeInView,
           variant: p.incident.variant,
         typingAgents: p.typingAgents,
