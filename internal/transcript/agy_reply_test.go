@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,6 +28,27 @@ func TestLastAgyReplyIgnoresPreviousTurn(t *testing.T) {
 		`{"type":"USER_INPUT","content":"current prompt"}`+"\n")
 	if got := LastAgyReply(path, home); got != "" {
 		t.Fatalf("stale AGY reply = %q, want empty", got)
+	}
+}
+
+func TestLastAgyReplyFindsReplyWhenCurrentTurnStartsBeforeTail(t *testing.T) {
+	home := t.TempDir()
+	contents := `{"type":"USER_INPUT","content":"current prompt"}` + "\n" +
+		`{"type":"OTHER","content":"` + strings.Repeat("x", TailBytes+128) + `"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","content":"reply after long turn"}` + "\n"
+	path := writeAgyReplyFixture(t, home, contents)
+	if got := LastAgyReply(path, home); got != "reply after long turn" {
+		t.Fatalf("long-turn AGY reply = %q, want reply from truncated tail", got)
+	}
+}
+
+func TestLastAgyReplyLongTurnWithoutReplyInTailIsEmpty(t *testing.T) {
+	home := t.TempDir()
+	contents := `{"type":"USER_INPUT","content":"current prompt"}` + "\n" +
+		`{"type":"OTHER","content":"` + strings.Repeat("x", TailBytes+128) + `"}` + "\n"
+	path := writeAgyReplyFixture(t, home, contents)
+	if got := LastAgyReply(path, home); got != "" {
+		t.Fatalf("long-turn AGY reply without PLANNER_RESPONSE = %q, want empty", got)
 	}
 }
 

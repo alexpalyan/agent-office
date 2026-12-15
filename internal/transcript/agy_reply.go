@@ -33,6 +33,7 @@ func LastAgyReply(path, home string) string {
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
+	truncated := info.Size() > TailBytes
 	realPath, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return ""
@@ -69,7 +70,7 @@ func LastAgyReply(path, home string) string {
 			}
 		}
 	}
-	if !sawUserInput {
+	if !sawUserInput && !truncated {
 		return ""
 	}
 	return reply
