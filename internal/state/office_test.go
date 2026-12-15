@@ -244,7 +244,7 @@ func TestSessionMentionNamesAreDerivedForListsSnapshotsAndEvents(t *testing.T) {
 		}
 	})
 	for _, session := range []map[string]any{
-		{"sessionId": "claude-mention", "title": "Claude One"},
+		{"sessionId": "ab12345", "title": "Claude One", "cwd": "/tmp/office"},
 		{"sessionId": "codex-mention", "client": "codex", "title": "Codex One", "cwd": "/tmp/office"},
 		{"sessionId": "antigravity:mention", "client": "antigravity", "title": "Agy One", "cwd": "/tmp/office"},
 		{"sessionId": "gemini-mention", "client": "gemini", "title": "Gemini One"},
@@ -255,7 +255,7 @@ func TestSessionMentionNamesAreDerivedForListsSnapshotsAndEvents(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"claude-mention":      "claude-one",
+		"ab12345":             "claude-office-ab",
 		"codex-mention":       "codex-office-co",
 		"antigravity:mention": "agy-office-me",
 		"gemini-mention":      "",
@@ -284,17 +284,17 @@ func TestSessionMentionNamesAreDerivedForListsSnapshotsAndEvents(t *testing.T) {
 		}
 	}
 
-	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "claude-mention", "title": "Claude Renamed"}); errMsg != "" {
+	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "ab12345", "title": "Claude Renamed"}); errMsg != "" {
 		t.Fatal(errMsg)
 	}
 	updated := office.SessionsList(false)
 	for _, session := range updated {
-		if session.ID == "claude-mention" && session.Mention != "claude-renamed" {
-			t.Fatalf("renamed session mention = %q, want fresh name", session.Mention)
+		if session.ID == "ab12345" && session.Mention != "claude-office-ab" {
+			t.Fatalf("renamed session mention = %q, want folder-and-id name", session.Mention)
 		}
 	}
-	if got, _ := events[len(events)-1]["mention"].(string); got != "claude-renamed" {
-		t.Fatalf("updated session event mention = %q, want fresh name", got)
+	if got, _ := events[len(events)-1]["mention"].(string); got != "claude-office-ab" {
+		t.Fatalf("updated session event mention = %q, want folder-and-id name", got)
 	}
 }
 
