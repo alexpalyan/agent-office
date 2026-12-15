@@ -26,7 +26,7 @@ func TestFindWorklaneUsesPaneFromExplicitUnfocusedWorklane(t *testing.T) {
 	const pane = "pn_01234567-89ab-cdef-0123-456789abcdef"
 	home := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
-	socketDir, err := os.MkdirTemp("/private/tmp", "hw")
+	socketDir, err := os.MkdirTemp("/tmp", "hw")
 	if err != nil {
 		t.Fatal(err)
 	}

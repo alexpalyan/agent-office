@@ -118,7 +118,7 @@ func listenTestSocket(t *testing.T, path string) net.Listener {
 
 func shortTestDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/private/tmp", "wl")
+	dir, err := os.MkdirTemp("/tmp", "wl")
 	if err != nil {
 		t.Fatal(err)
 	}
