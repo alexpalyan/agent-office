@@ -30,6 +30,38 @@ func TestScreenMenuSetsAndClearsNeedsYou(t *testing.T) {
 	}
 }
 
+func TestUpdateAgyLastReplyBroadcastsMainAndRejectsStaleTurn(t *testing.T) {
+	var broadcasts []any
+	o := NewOffice(120, nil, nil, func(event any) { broadcasts = append(broadcasts, event) })
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if _, msg := o.IngestEvent(map[string]any{
+		"type": "session_started", "sessionId": "antigravity:reply-test", "client": "antigravity", "transcriptPath": path,
+	}); msg != "" {
+		t.Fatal(msg)
+	}
+	if _, msg := o.IngestEvent(map[string]any{"type": "session_turn_end", "sessionId": "antigravity:reply-test"}); msg != "" {
+		t.Fatal(msg)
+	}
+	turnEndAt := o.SessionTurnEndAt("antigravity:reply-test")
+	if !o.UpdateAgyLastReply("antigravity:reply-test", path, "transcript reply", turnEndAt) {
+		t.Fatal("delayed AGY reply was not applied")
+	}
+	sessions := o.SessionsList(true)
+	if len(sessions) != 1 || sessions[0].Main.LastReply != "transcript reply" {
+		t.Fatalf("session main after reply = %+v", sessions)
+	}
+	last, ok := broadcasts[len(broadcasts)-1].(map[string]any)
+	if !ok || last["type"] != "session_main" {
+		t.Fatalf("last broadcast = %#v, want session_main", broadcasts[len(broadcasts)-1])
+	}
+	if _, msg := o.IngestEvent(map[string]any{"type": "session_prompt", "sessionId": "antigravity:reply-test", "text": "next"}); msg != "" {
+		t.Fatal(msg)
+	}
+	if o.UpdateAgyLastReply("antigravity:reply-test", path, "stale reply", turnEndAt) {
+		t.Fatal("reply from an earlier turn updated the session")
+	}
+}
+
 func TestOfficeHiredSessionMetadataIsTrustedOnly(t *testing.T) {
 	o := NewOffice(120, nil, nil, nil)
 	if _, msg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "hired-session"}); msg != "" {

@@ -1,0 +1,150 @@
+package transcript
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLastAgyReplyUsesLatestUserTurn(t *testing.T) {
+	home := t.TempDir()
+	path := writeAgyReplyFixture(t, home, `{"type":"USER_INPUT","content":"old prompt"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","content":"old reply"}`+"\n"+
+		`{"type":"USER_INPUT","content":"current prompt"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","content":"current reply"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","content":"  final current reply  "}`+"\n")
+	if got := LastAgyReply(path, home); got != "final current reply" {
+		t.Fatalf("last AGY reply = %q, want latest current-turn reply", got)
+	}
+}
+
+func TestLastAgyReplyAcceptsTranscriptFull(t *testing.T) {
+	home := t.TempDir()
+	path := writeAgyReplyFixtureNamed(t, home, "transcript_full.jsonl", `{"type":"USER_INPUT","content":"prompt"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","content":"reply"}`+"\n")
+	if got := LastAgyReply(path, home); got != "reply" {
+		t.Fatalf("transcript_full.jsonl reply = %q, want reply", got)
+	}
+}
+
+func TestLastAgyReplyRejectsOtherJSONLName(t *testing.T) {
+	home := t.TempDir()
+	path := writeAgyReplyFixtureNamed(t, home, "other.jsonl", `{"type":"USER_INPUT","content":"prompt"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","content":"reply"}`+"\n")
+	if got := LastAgyReply(path, home); got != "" {
+		t.Fatalf("other JSONL transcript reply = %q, want empty", got)
+	}
+}
+
+func TestLastAgyReplyIgnoresPreviousTurn(t *testing.T) {
+	home := t.TempDir()
+	path := writeAgyReplyFixture(t, home, `{"type":"USER_INPUT","content":"old prompt"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","content":"old reply"}`+"\n"+
+		`{"type":"USER_INPUT","content":"current prompt"}`+"\n")
+	if got := LastAgyReply(path, home); got != "" {
+		t.Fatalf("stale AGY reply = %q, want empty", got)
+	}
+}
+
+func TestLastAgyReplyFindsReplyWhenCurrentTurnStartsBeforeTail(t *testing.T) {
+	home := t.TempDir()
+	contents := `{"type":"USER_INPUT","content":"current prompt"}` + "\n" +
+		`{"type":"OTHER","content":"` + strings.Repeat("x", TailBytes+128) + `"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","content":"reply after long turn"}` + "\n"
+	path := writeAgyReplyFixture(t, home, contents)
+	if got := LastAgyReply(path, home); got != "reply after long turn" {
+		t.Fatalf("long-turn AGY reply = %q, want reply from truncated tail", got)
+	}
+}
+
+func TestLastAgyReplyLongTurnWithoutReplyInTailIsEmpty(t *testing.T) {
+	home := t.TempDir()
+	contents := `{"type":"USER_INPUT","content":"current prompt"}` + "\n" +
+		`{"type":"OTHER","content":"` + strings.Repeat("x", TailBytes+128) + `"}` + "\n"
+	path := writeAgyReplyFixture(t, home, contents)
+	if got := LastAgyReply(path, home); got != "" {
+		t.Fatalf("long-turn AGY reply without PLANNER_RESPONSE = %q, want empty", got)
+	}
+}
+
+func TestWaitForAgyReplyFindsDelayedTranscriptEntry(t *testing.T) {
+	home := t.TempDir()
+	path := writeAgyReplyFixture(t, home, `{"type":"USER_INPUT","content":"current prompt"}`+"\n")
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err == nil {
+			_, _ = f.WriteString(`{"type":"PLANNER_RESPONSE","content":"late reply"}` + "\n")
+			_ = f.Close()
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if got := WaitForAgyReply(ctx, path, home, 10*time.Millisecond); got != "late reply" {
+		t.Fatalf("waited AGY reply = %q, want delayed reply", got)
+	}
+}
+
+func TestWaitForAgyReplyMissingFileTimesOutWithoutError(t *testing.T) {
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if got := WaitForAgyReply(ctx, filepath.Join(AgyCLITranscriptRoot(home), "missing", "transcript.jsonl"), home, time.Millisecond); got != "" {
+		t.Fatalf("missing transcript reply = %q, want empty", got)
+	}
+}
+
+func TestLastAgyReplyRejectsMissingOutsideAndSymlinkPaths(t *testing.T) {
+	home := t.TempDir()
+	root := AgyCLITranscriptRoot(home)
+	if got := LastAgyReply(filepath.Join(root, "missing", "transcript.jsonl"), home); got != "" {
+		t.Fatalf("missing transcript reply = %q, want empty", got)
+	}
+
+	outside := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err := os.WriteFile(outside, []byte(`{"type":"USER_INPUT"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"outside"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastAgyReply(outside, home); got != "" {
+		t.Fatalf("outside transcript reply = %q, want empty", got)
+	}
+
+	link := filepath.Join(root, "conversation", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastAgyReply(link, home); got != "" {
+		t.Fatalf("symlink transcript reply = %q, want empty", got)
+	}
+
+	actual := writeAgyReplyFixture(t, home, `{"type":"USER_INPUT"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"linked"}`)
+	linkedDir := filepath.Join(root, "linked-directory")
+	if err := os.Symlink(filepath.Dir(actual), linkedDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastAgyReply(filepath.Join(linkedDir, "transcript.jsonl"), home); got != "" {
+		t.Fatalf("symlink-directory transcript reply = %q, want empty", got)
+	}
+}
+
+func writeAgyReplyFixture(t *testing.T, home, contents string) string {
+	return writeAgyReplyFixtureNamed(t, home, "transcript.jsonl", contents)
+}
+
+func writeAgyReplyFixtureNamed(t *testing.T, home, name, contents string) string {
+	t.Helper()
+	path := filepath.Join(AgyCLITranscriptRoot(home), "conversation", ".system_generated", "logs", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

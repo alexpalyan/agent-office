@@ -1877,6 +1877,53 @@ func (o *Office) NoteSessionInterrupted(sessionID string) string {
 	return name
 }
 
+// SessionTranscriptPath returns the transcript path already associated with a session.
+func (o *Office) SessionTranscriptPath(sessionID string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s := o.sessions[sessionID]; s != nil {
+		return s.TranscriptPath
+	}
+	return ""
+}
+
+// SessionTurnEndAt returns the current turn's end marker for delayed transcript updates.
+func (o *Office) SessionTurnEndAt(sessionID string) int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s := o.sessions[sessionID]; s != nil {
+		return s.Main.LastTurnEndAt
+	}
+	return 0
+}
+
+// UpdateAgyLastReply applies a transcript reply only if it still belongs to the
+// same active AGY turn that ended without a reply in its Stop hook.
+func (o *Office) UpdateAgyLastReply(sessionID, transcriptPath, text string, turnEndAt int64) bool {
+	if turnEndAt == 0 {
+		return false
+	}
+	nowMs := time.Now().UnixMilli()
+	o.mu.Lock()
+	text = o.trimPromptText(clampStr(text, MaxTextLen))
+	s := o.sessions[sessionID]
+	if text == "" || s == nil || s.State != "active" || s.Client != "antigravity" || s.Origin != "" ||
+		s.TranscriptPath != transcriptPath || s.Main.State != "idle" || s.Main.LastTurnEndAt != turnEndAt || s.Main.LastReply == text {
+		o.mu.Unlock()
+		return false
+	}
+	s.Main.LastReply = text
+	s.Main.UpdatedAt = nowMs
+	o.recordActivityLocked("main:"+s.ID, "reply", text, nowMs)
+	event := o.mainEventLocked(s, "reply received", nowMs)
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	if broadcast != nil {
+		broadcast(event)
+	}
+	return true
+}
+
 // SystemLine persists and broadcasts a system chat message.
 func (o *Office) SystemLine(text string) {
 	if text == "" || o.ChatDB == nil {
