@@ -16,6 +16,58 @@ import (
 )
 
 func writeJSON(v any) { _ = json.NewEncoder(os.Stdout).Encode(v) }
+
+const waitCLIHelpText = `Usage: agent-office wait <paneId> [options]
+
+Wait for an agent pane to become idle, request input, or exit.
+
+Options:
+  --for STATES       Comma-separated idle,waiting,exited (default: all)
+  --timeout DURATION Maximum wait (default: 30m)
+  --tail LINES       Screen lines to include (default: 40)
+  -h, --help         Show this help
+
+Output JSON examples:
+  {"event":"waiting","paneId":"pn_…","promptId":"…","question":"…","command":"…","options":[]}
+  {"event":"timeout","paneId":"pn_…"}
+Exit codes: 0 event received; 1 error; 2 timeout.
+Error reasons include invalid-pane, pane-not-in-worklane, own-pane,
+no-agent, pane-exited, and zentty-failed.
+`
+
+const answerCLIHelpText = `Usage: agent-office answer <paneId> --prompt <promptId> <n> [text]
+       agent-office answer <paneId> -- <text>
+
+Choose a displayed option, optionally with text when that option accepts it,
+or send a message to an idle agent.
+
+Options:
+  --prompt ID N [TEXT]  Answer option N for the current prompt ID
+  -- TEXT               Send a message to an idle agent
+  -h, --help            Show this help
+
+Output JSON examples:
+  {"status":"answered","paneId":"pn_…"}
+  {"status":"error","reason":"prompt-changed"}
+Exit codes: 0 success; 1 error; 2 timeout (wait command).
+Error reasons include invalid-pane, pane-not-in-worklane, own-pane, no-agent,
+hired-cannot-answer, pane-exited, prompt-changed, prompt-needs-option,
+option-takes-no-text, bad-option, screen-unknown, empty-text, agent-busy,
+composer-not-empty, agent-not-started, and zentty-failed.
+`
+
+func helpFlagRequested(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
 func interactionErrorPayload(err error) map[string]any {
 	payload := map[string]any{"status": "error", "reason": err.Error()}
 	var withScreen interface{ ScreenText() string }
@@ -40,6 +92,10 @@ func localCommandContext() (string, string, string, string, string, error) {
 	return pane, token, wl, socket, cli, nil
 }
 func runWaitCLI(args []string) {
+	if helpFlagRequested(args) {
+		fmt.Print(waitCLIHelpText)
+		return
+	}
 	if len(args) < 1 {
 		interactionError(fmt.Errorf("usage: wait <paneId> [--for states] [--timeout duration] [--tail lines]"))
 	}
@@ -96,6 +152,10 @@ func runWaitCLI(args []string) {
 	}
 }
 func runAnswerCLI(args []string) {
+	if helpFlagRequested(args) {
+		fmt.Print(answerCLIHelpText)
+		return
+	}
 	if len(args) < 1 {
 		interactionError(fmt.Errorf("usage: answer <paneId> [--prompt id <n> [text] | -- <text>]"))
 	}

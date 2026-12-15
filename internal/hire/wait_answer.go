@@ -12,9 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/transcript"
@@ -33,6 +36,7 @@ type WaitResult struct {
 	TS        string       `json:"ts"`
 	PromptID  string       `json:"promptId,omitempty"`
 	Question  string       `json:"question,omitempty"`
+	Command   string       `json:"command,omitempty"`
 	Options   []WaitOption `json:"options,omitempty"`
 	LastReply string       `json:"lastReply"`
 	Screen    string       `json:"screen"`
@@ -73,9 +77,13 @@ type eventRow struct {
 }
 type screenPrompt struct {
 	Question string
+	Command  string
 	Options  []WaitOption
 	Selected int
+	IDSource string
 }
+
+var geminiOptionPattern = regexp.MustCompile(`^\s*(●\s*)?([0-9]+)\.\s+(.+)$`)
 
 func validateTargetPane(p targetPane, worklaneID string) error {
 	if p.Worklane != worklaneID {
@@ -158,6 +166,10 @@ func filterPaneEvents(raw string, paneID string) []eventRow {
 }
 func promptID(p screenPrompt) string {
 	h := sha256.New()
+	if p.IDSource != "" {
+		_, _ = io.WriteString(h, p.IDSource)
+		return hex.EncodeToString(h.Sum(nil)[:6])
+	}
 	_, _ = io.WriteString(h, p.Question)
 	for _, o := range p.Options {
 		_, _ = io.WriteString(h, "\x00"+o.Label+fmt.Sprint(o.Text))
@@ -169,6 +181,11 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	agent = normalizeAgent(agent)
 	trim := strings.TrimSpace(screen)
 	lines := strings.Split(trim, "\n")
+	if agent == "gemini" {
+		if p, ok := parseGeminiMenu(screen); ok {
+			return p, true
+		}
+	}
 	if agent == "agy" || agent == "antigravity" {
 		if m := control.ParseAgyMenu(trim); m != nil {
 			p := screenPrompt{Question: m.Question, Selected: -1}
@@ -255,7 +272,193 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 			return screenPrompt{}, false
 		}
 	}
-	return screenPrompt{Question: question, Options: opts, Selected: selected}, true
+	command := codexCommand(lines[start:])
+	return screenPrompt{Question: question, Command: command, Options: opts, Selected: selected}, true
+}
+
+func stripGeminiGutters(line string) string {
+	line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+	for strings.HasPrefix(line, "│") {
+		line = strings.TrimSpace(strings.TrimPrefix(line, "│"))
+	}
+	for strings.HasSuffix(line, "│") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "│"))
+	}
+	return line
+}
+
+func parseGeminiOption(line string) (WaitOption, bool, bool) {
+	m := geminiOptionPattern.FindStringSubmatch(line)
+	if len(m) != 4 {
+		return WaitOption{}, false, false
+	}
+	n, err := strconv.Atoi(m[2])
+	if err != nil {
+		return WaitOption{}, false, false
+	}
+	return WaitOption{N: n, Label: strings.TrimSpace(m[3])}, m[1] != "", true
+}
+
+func parseGeminiMenu(screen string) (screenPrompt, bool) {
+	rawLines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	rows := make([]string, len(rawLines))
+	for i, line := range rawLines {
+		rows[i] = stripGeminiGutters(line)
+	}
+	anchor := -1
+	for i := range rows {
+		if strings.HasPrefix(rows[i], "Allow execution of [") {
+			anchor = i
+		}
+	}
+	if anchor < 0 {
+		return screenPrompt{}, false
+	}
+	header := -1
+	for i := 0; i < anchor; i++ {
+		if strings.HasPrefix(rows[i], "? ") {
+			header = i
+		}
+	}
+	if header < 0 {
+		return screenPrompt{}, false
+	}
+	outerClose := -1
+	for i := anchor + 1; i < len(rows); i++ {
+		if strings.HasPrefix(rows[i], "╰") {
+			outerClose = i
+			break
+		}
+	}
+	if outerClose < 0 {
+		return screenPrompt{}, false
+	}
+	innerOpen, innerClose := -1, -1
+	for i := header + 1; i < anchor; i++ {
+		if innerOpen < 0 && strings.HasPrefix(rows[i], "╭") {
+			innerOpen = i
+			continue
+		}
+		if innerOpen >= 0 && strings.HasPrefix(rows[i], "╰") {
+			innerClose = i
+		}
+	}
+	if innerOpen < 0 || innerClose < innerOpen {
+		return screenPrompt{}, false
+	}
+	commands := geminiCommandBlock(rows, innerOpen, innerClose)
+	var questionParts []string
+	questionParts = append(questionParts, rows[header])
+	var warning []string
+	warningActive := false
+	for i := innerClose + 1; i < anchor; i++ {
+		line := strings.TrimSpace(rows[i])
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "⚠") || strings.HasPrefix(line, "Redirection detected.") {
+			warningActive = true
+		}
+		if warningActive {
+			warning = append(warning, line)
+		}
+	}
+	if len(warning) > 0 {
+		questionParts = append(questionParts, strings.Join(warning, " "))
+	}
+	questionParts = append(questionParts, rows[anchor])
+	var opts []WaitOption
+	selected := -1
+	for i := anchor + 1; i < outerClose; i++ {
+		option, isSelected, ok := parseGeminiOption(rows[i])
+		if !ok {
+			continue
+		}
+		opts = append(opts, option)
+		if isSelected {
+			selected = len(opts) - 1
+		}
+	}
+	if len(opts) == 0 {
+		return screenPrompt{}, false
+	}
+	idRows := make([]string, 0, outerClose-header+1)
+	for i := header; i <= outerClose; i++ {
+		line := strings.TrimRight(rawLines[i], " \t\r")
+		if _, selected, ok := parseGeminiOption(rows[i]); ok && selected {
+			line = strings.Replace(line, "●", " ", 1)
+		}
+		idRows = append(idRows, line)
+	}
+	return screenPrompt{
+		Question: strings.Join(questionParts, " "),
+		Command:  commands,
+		Options:  opts,
+		Selected: selected,
+		IDSource: strings.Join(idRows, "\n"),
+	}, true
+}
+
+func geminiCommandBlock(rows []string, open, close int) string {
+	width := utf8.RuneCountInString(rows[open]) - 2
+	var commands []string
+	previousWidth := 0
+	for i := open + 1; i < close; i++ {
+		line := strings.TrimSpace(rows[i])
+		if line == "" {
+			continue
+		}
+		if len(commands) > 0 && width > 0 && previousWidth >= width-4 {
+			commands[len(commands)-1] += " " + line
+		} else {
+			commands = append(commands, line)
+		}
+		previousWidth = utf8.RuneCountInString(line)
+	}
+	return strings.Join(commands, "\n")
+}
+
+func codexCommand(lines []string) string {
+	var parts []string
+	collect := false
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		optionLine := strings.TrimLeft(line, "›>●❯ ")
+		if geminiOptionPattern.MatchString(optionLine) {
+			break
+		}
+		if strings.HasPrefix(line, "$ ") {
+			parts = append(parts, strings.TrimPrefix(line, "$ "))
+			collect = true
+		} else if collect && line != "" && !strings.HasPrefix(strings.ToLower(line), "press enter") {
+			parts = append(parts, line)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func stablePromptWindow(screen string) string {
+	var nonempty []string
+	for _, line := range strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n") {
+		line = strings.TrimRight(line, " \t\r")
+		if strings.TrimSpace(line) != "" {
+			nonempty = append(nonempty, line)
+		}
+	}
+	if len(nonempty) > 15 {
+		nonempty = nonempty[len(nonempty)-15:]
+	}
+	return strings.Join(nonempty, "\n")
+}
+
+func promptForScreen(agent, screen string, isWaiting bool) (screenPrompt, bool) {
+	if p, ok := parseScreen(agent, screen); ok {
+		return p, true
+	}
+	if !isWaiting {
+		return screenPrompt{}, false
+	}
+	return screenPrompt{Question: trimBlankEdges(screen), Options: []WaitOption{}, Selected: -1, IDSource: stablePromptWindow(screen)}, true
 }
 
 func normalizeAgent(agent string) string {
@@ -524,8 +727,8 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 				return e
 			}
 		}
-		screen, _ := readScreen(deadline, cli, socket, wl, pane, p.Token, tail)
-		prompt, hasPrompt := parseScreen(p.Agent, screen)
+		screen, _ := readScreen(deadline, cli, socket, wl, pane, p.Token, maxInt(tail, 80))
+		prompt, hasPrompt := promptForScreen(p.Agent, screen, p.Status == "needs-input")
 		if hasPrompt || p.Status == "needs-input" {
 			if e := emitWait(emit, deadline, pane, p, "waiting", tail, cli, socket, wl); e == ErrWaitContinue {
 				waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
@@ -610,16 +813,15 @@ func emitTimeout(emit func(WaitResult) error, pane string) error {
 }
 func emitWait(emit func(WaitResult) error, ctx context.Context, pane string, p targetPane, event string, tail int, cli, socket, wl string) error {
 	screen, _ := readScreen(ctx, cli, socket, wl, pane, p.Token, tail)
-	replyScreen := screen
-	if normalizeAgent(p.Agent) == "codex" {
-		if full, err := readScreen(ctx, cli, socket, wl, pane, p.Token, maxInt(tail, 80)); err == nil {
-			replyScreen = full
-		}
+	fullScreen := screen
+	if full, err := readScreen(ctx, cli, socket, wl, pane, p.Token, maxInt(tail, 80)); err == nil {
+		fullScreen = full
 	}
-	res := WaitResult{Event: event, PaneID: pane, Agent: normalizeAgent(p.Agent), TS: time.Now().UTC().Format(time.RFC3339Nano), LastReply: lastReply(p, replyScreen), Screen: screen}
+	res := WaitResult{Event: event, PaneID: pane, Agent: normalizeAgent(p.Agent), TS: time.Now().UTC().Format(time.RFC3339Nano), LastReply: lastReply(p, fullScreen), Screen: screen}
 	if event == "waiting" {
-		if prompt, ok := parseScreen(p.Agent, screen); ok {
+		if prompt, ok := promptForScreen(p.Agent, fullScreen, true); ok {
 			res.Question = prompt.Question
+			res.Command = prompt.Command
 			res.Options = prompt.Options
 			res.PromptID = promptID(prompt)
 		} else {
@@ -798,6 +1000,32 @@ func waitForTurnStartOrExit(parent context.Context, cli, socket, wl, pane, basel
 	}
 	return false, false
 }
+
+func waitGeminiMenuChange(parent context.Context, cli, socket, wl, pane, expectedPromptID string, timeout time.Duration) (bool, bool) {
+	deadline, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	for deadline.Err() == nil {
+		p, err := readTarget(deadline, cli, socket, wl, pane)
+		if err != nil && err.Error() == "pane-exited" {
+			return false, true
+		}
+		if err == nil {
+			if p.Status == "exited" {
+				return false, true
+			}
+			screen, screenErr := readScreen(deadline, cli, socket, wl, pane, p.Token, 80)
+			if screenErr == nil {
+				prompt, isMenu := parseGeminiMenu(screen)
+				if !isMenu || promptID(prompt) != expectedPromptID {
+					return true, false
+				}
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false, false
+}
+
 func transcriptRead(path, home, agent string) string { // bounded and root-confined; parse helper owns JSONL semantics.
 	client := normalizeAgent(agent)
 	if client == "claude" {
@@ -832,11 +1060,11 @@ func RunAnswer(ctx context.Context, cli, socket, wl, pane, agent string, promptE
 	if os.Getenv("AGENT_OFFICE_HIRED") == "1" {
 		return answerResult{}, errors.New("hired-cannot-answer")
 	}
-	screen, err := readScreen(ctx, cli, socket, wl, pane, p.Token, 40)
+	screen, err := readScreen(ctx, cli, socket, wl, pane, p.Token, 80)
 	if err != nil {
 		return answerResult{}, err
 	}
-	prompt, menu := parseScreen(agent, screen)
+	prompt, menu := promptForScreen(agent, screen, p.Status == "needs-input")
 	if strings.EqualFold(agent, "codex") && !menu && codexComposerNotEmpty(screen) {
 		return answerResult{}, errors.New("composer-not-empty")
 	}
@@ -889,11 +1117,11 @@ func RunAnswer(ctx context.Context, cli, socket, wl, pane, agent string, promptE
 		return answerResult{}, errors.New("bad-option")
 	}
 	for steps := 0; steps <= len(prompt.Options); steps++ {
-		fresh, readErr := readScreen(ctx, cli, socket, wl, pane, p.Token, 40)
+		fresh, readErr := readScreen(ctx, cli, socket, wl, pane, p.Token, 80)
 		if readErr != nil {
 			return answerResult{}, readErr
 		}
-		current, ok := parseScreen(agent, fresh)
+		current, ok := promptForScreen(agent, fresh, true)
 		if !ok || promptID(current) != pid {
 			return answerResult{}, errors.New("prompt-changed")
 		}
@@ -915,16 +1143,25 @@ func RunAnswer(ctx context.Context, cli, socket, wl, pane, agent string, promptE
 			return answerResult{}, errors.New("screen-unknown")
 		}
 	}
-	fresh, readErr := readScreen(ctx, cli, socket, wl, pane, p.Token, 40)
+	fresh, readErr := readScreen(ctx, cli, socket, wl, pane, p.Token, 80)
 	if readErr != nil {
 		return answerResult{}, readErr
 	}
-	current, ok := parseScreen(agent, fresh)
+	current, ok := promptForScreen(agent, fresh, true)
 	if !ok || promptID(current) != pid || current.Selected != idx {
 		return answerResult{}, errors.New("prompt-changed")
 	}
 	if err = sendKey(ctx, cli, socket, wl, pane, p.Token, "Enter", true); err != nil {
 		return answerResult{}, err
+	}
+	if normalizeAgent(agent) == "gemini" {
+		changed, exited := waitGeminiMenuChange(ctx, cli, socket, wl, pane, pid, 5*time.Second)
+		if exited {
+			return answerResult{Status: "answered", PaneID: pane, PromptID: pid, Exited: true}, nil
+		}
+		if !changed {
+			return answerResult{}, errors.New("agent-not-started")
+		}
 	}
 	if text != "" {
 		if strings.EqualFold(agent, "claude") {

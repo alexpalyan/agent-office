@@ -2,6 +2,7 @@ package hire
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,247 @@ import (
 	"testing"
 	"time"
 )
+
+const geminiPermissionThreeOptions = `╭──────────────────────────────────────────────────────────────╮
+│ ? Shell  git checkout main                                   │
+│ ╭──────────────────────────────────────────────────────────╮ │
+│ │ export GIT_SSH_COMMAND=ssh                               │ │
+│ │ git checkout main                                        │ │
+│ │ git pull --ff-only                                       │ │
+│ ╰──────────────────────────────────────────────────────────╯ │
+│ Allow execution of [Shell]?                                  │
+│                                                              │
+│ ● 1. Allow once                                              │
+│   2. Allow for this session                                  │
+│   3. No, suggest changes (esc)                               │
+╰──────────────────────────────────────────────────────────────╯`
+
+const geminiPermissionWarningTwoOptions = `╭────────────────────────────────────────────────────────────────────────────────────╮
+│ ? Shell  cp examples/release.yml .github/workflows/release.yml                     │
+│ ╭────────────────────────────────────────────────────────────────────────────────╮ │
+│ │ cp /home/user/project/examples/release.yml .github/workflows/release.yml       │ │
+│ ╰────────────────────────────────────────────────────────────────────────────────╯ │
+│                                                                                    │
+│ ⚠  ⚠️ CRITICAL SECURITY WARNING: Untrusted Command Flags Detected                   │
+│    The following flags/arguments were sourced from external untrusted input:       │
+│      • /home/user/project/examples/release.yml                                     │
+│    Carefully verify these flags before approving.                                  │
+│                                                                                    │
+│ Allow execution of [Shell]?                                                        │
+│                                                                                    │
+│ ● 1. Allow once                                                                    │
+│   2. No, suggest changes (esc)                                                     │
+╰────────────────────────────────────────────────────────────────────────────────────╯`
+
+func TestParseGeminiPermissionMenusAndStableIDs(t *testing.T) {
+	first, ok := parseScreen("gemini", "old history A\n"+geminiPermissionThreeOptions)
+	if !ok {
+		t.Fatal("three-option Gemini permission menu was not parsed")
+	}
+	wantCommand := "export GIT_SSH_COMMAND=ssh\ngit checkout main\ngit pull --ff-only"
+	if first.Command != wantCommand || len(first.Options) != 3 || first.Selected != 0 {
+		t.Fatalf("first Gemini prompt = %#v", first)
+	}
+	if first.Options[0].N != 1 || first.Options[0].Label != "Allow once" || first.Options[1].N != 2 || first.Options[1].Label != "Allow for this session" || first.Options[2].N != 3 || first.Options[2].Label != "No, suggest changes (esc)" {
+		t.Fatalf("first Gemini options = %#v", first.Options)
+	}
+	second, ok := parseScreen("gemini", "different old history\n"+geminiPermissionWarningTwoOptions)
+	if !ok {
+		t.Fatal("warning two-option Gemini menu was not parsed")
+	}
+	if len(second.Options) != 2 || second.Command != "cp /home/user/project/examples/release.yml .github/workflows/release.yml" || !strings.Contains(second.Question, "CRITICAL SECURITY WARNING") || !strings.Contains(second.Question, "Allow execution of [Shell]?") {
+		t.Fatalf("second Gemini prompt = %#v", second)
+	}
+	if promptID(first) == promptID(second) {
+		t.Fatal("different Gemini commands received the same prompt id")
+	}
+	changedSelection := strings.Replace(geminiPermissionThreeOptions, "● 1. Allow once", "  1. Allow once", 1)
+	changedSelection = strings.Replace(changedSelection, "  2. Allow for this session", "● 2. Allow for this session", 1)
+	third, ok := parseScreen("gemini", changedSelection)
+	if !ok || promptID(first) != promptID(third) || third.Selected != 1 {
+		t.Fatalf("selection changed stable prompt id: id1=%s id2=%s prompt=%#v", promptID(first), promptID(third), third)
+	}
+}
+
+func TestParseGeminiMenuIgnoresShortcutQuestionBelowFrame(t *testing.T) {
+	withShortcutHint := geminiPermissionThreeOptions + "\n? for shortcuts"
+	got, ok := parseScreen("gemini", withShortcutHint)
+	want, wantOK := parseScreen("gemini", geminiPermissionThreeOptions)
+	if !ok || !wantOK {
+		t.Fatalf("Gemini menu parse with shortcut hint: got ok=%v, base ok=%v", ok, wantOK)
+	}
+	if got.Question != want.Question || got.Command != want.Command || promptID(got) != promptID(want) {
+		t.Fatalf("shortcut hint changed menu parse: got %#v, want %#v", got, want)
+	}
+}
+
+func TestGeminiPromptIDIgnoresHistoryAndUsesStableFallbackWindow(t *testing.T) {
+	first, _ := parseScreen("gemini", "old history one\n"+geminiPermissionThreeOptions)
+	second, _ := parseScreen("gemini", "unrelated different history\nmore old rows\n"+geminiPermissionThreeOptions)
+	if promptID(first) != promptID(second) {
+		t.Fatalf("Gemini prompt ID depended on preceding history: %s != %s", promptID(first), promptID(second))
+	}
+	unknownA := "history A\n" + strings.Join([]string{"line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "line 10", "line 11", "line 12", "line 13", "line 14", "unparsed menu"}, "\n")
+	unknownB := "different history\n" + strings.Join([]string{"line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "line 10", "line 11", "line 12", "line 13", "line 14", "unparsed menu"}, "\n")
+	fallbackA, okA := promptForScreen("codex", unknownA, true)
+	fallbackB, okB := promptForScreen("codex", unknownB, true)
+	if !okA || !okB || promptID(fallbackA) != promptID(fallbackB) {
+		t.Fatalf("unparsed menu fallback IDs unstable: %#v %#v", fallbackA, fallbackB)
+	}
+}
+
+func TestRunAnswerUsesStableFallbackPromptID(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	screen := "history that differs\n" + strings.Join([]string{"line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "line 10", "line 11", "line 12", "line 13", "line 14", "unparsed menu"}, "\n")
+	cli := fakeTargetScreenCLI(t, screen, "Codex", "needs-input")
+	prompt, ok := promptForScreen("codex", screen, true)
+	if !ok {
+		t.Fatal("fallback waiting prompt was not created")
+	}
+	_, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "codex", promptID(prompt), 1, "", true, true)
+	if err == nil || err.Error() != "bad-option" {
+		t.Fatalf("RunAnswer error=%v, want stable ID accepted before unknown option", err)
+	}
+}
+
+func TestGeminiCommandBlockJoinsWrappedRows(t *testing.T) {
+	rows := []string{"╭──────────────────╮", "averylongcommandX", "continuation", "git pull", "╰──────────────────╯"}
+	if got, want := geminiCommandBlock(rows, 0, 4), "averylongcommandX continuation\ngit pull"; got != want {
+		t.Fatalf("wrapped command block=%q, want %q", got, want)
+	}
+}
+
+func TestEmitWaitGeminiCarriesCommandInJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name, screen, command string
+	}{
+		{name: "multiple commands", screen: "history A\n" + geminiPermissionThreeOptions, command: "export GIT_SSH_COMMAND=ssh\ngit checkout main\ngit pull --ff-only"},
+		{name: "warning and one command", screen: "history B\n" + geminiPermissionWarningTwoOptions, command: "cp /home/user/project/examples/release.yml .github/workflows/release.yml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := fakeScreenCLI(t, tc.screen)
+			var got WaitResult
+			err := emitWait(func(r WaitResult) error { got = r; return nil }, context.Background(), "pn_11111111-1111-1111-1111-111111111111", targetPane{Agent: "Gemini", Token: "token"}, "waiting", 5, cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Command != tc.command || got.PromptID == "" || len(got.Options) == 0 {
+				t.Fatalf("Gemini wait result = %#v", got)
+			}
+			encoded, err := json.Marshal(got)
+			if err != nil || !strings.Contains(string(encoded), `"command":`) {
+				t.Fatalf("waiting JSON omitted command: %s (err=%v)", encoded, err)
+			}
+		})
+	}
+}
+
+func TestEmitWaitGeminiPromptIDDoesNotDependOnTailOrHistory(t *testing.T) {
+	var ids []string
+	for _, tc := range []struct {
+		history string
+		tail    int
+	}{{"old history A", 5}, {"different history B\nmore old rows", 40}} {
+		cli := fakeScreenCLI(t, tc.history+"\n"+geminiPermissionThreeOptions)
+		err := emitWait(func(r WaitResult) error {
+			ids = append(ids, r.PromptID)
+			return nil
+		}, context.Background(), "pn_11111111-1111-1111-1111-111111111111", targetPane{Agent: "Gemini", Token: "token"}, "waiting", tc.tail, cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] {
+		t.Fatalf("prompt IDs changed with tail/history: %v", ids)
+	}
+}
+
+func TestRunAnswerNavigatesGeminiMenuWithKeysAndVerifiesChange(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	tmp := t.TempDir()
+	state := filepath.Join(tmp, "state")
+	log := filepath.Join(tmp, "keys")
+	if err := os.WriteFile(state, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firstScreen := filepath.Join(tmp, "first-screen")
+	secondScreen := filepath.Join(tmp, "second-screen")
+	doneScreen := filepath.Join(tmp, "done-screen")
+	second := strings.Replace(geminiPermissionThreeOptions, "● 1. Allow once", "  1. Allow once", 1)
+	second = strings.Replace(second, "  2. Allow for this session", "● 2. Allow for this session", 1)
+	for path, data := range map[string]string{
+		firstScreen:  geminiPermissionThreeOptions,
+		secondScreen: second,
+		doneScreen:   "✓ Shell permission accepted",
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cli := filepath.Join(tmp, "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Gemini","agentStatus":"needs-input"}]\n' ;;
+  "pane read") case "$(cat %q)" in first) cat %q ;; second) cat %q ;; done) cat %q ;; esac ;;
+  "pane send-key") case "$*" in *" Down") echo Down >> %q; printf second > %q ;; *" Enter") echo Enter >> %q; printf done > %q ;; esac ;;
+  *) exit 0 ;;
+esac
+`, state, firstScreen, secondScreen, doneScreen, log, state, log, state)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initial, _ := parseScreen("gemini", geminiPermissionThreeOptions)
+	got, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "gemini", promptID(initial), 2, "", true, true)
+	if err != nil || got.Status != "answered" {
+		t.Fatalf("RunAnswer=%#v err=%v", got, err)
+	}
+	keys, err := os.ReadFile(log)
+	if err != nil || string(keys) != "Down\nEnter\n" {
+		t.Fatalf("Gemini keys=%q err=%v, want Down then Enter and no digits", keys, err)
+	}
+}
+
+func fakeScreenCLI(t *testing.T, screen string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "zentty")
+	screenPath := filepath.Join(filepath.Dir(path), "screen")
+	if err := os.WriteFile(screenPath, []byte(screen), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "pane read") cat %q ;;
+  *) exit 0 ;;
+esac
+`, screenPath)
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func fakeTargetScreenCLI(t *testing.T, screen, agent, status string) string {
+	t.Helper()
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "zentty")
+	screenPath := filepath.Join(tmp, "screen")
+	if err := os.WriteFile(screenPath, []byte(screen), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"%%s","agentStatus":"%%s"}]\n' %q %q ;;
+  "pane read") cat %q ;;
+  *) exit 0 ;;
+esac
+`, agent, status, screenPath)
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func TestFilterPaneEventsDropsOtherPanes(t *testing.T) {
 	raw := `{"type":"agent.phase","ts":"a","paneId":"pn_11111111-1111-1111-1111-111111111111","phase":"running"}` + "\n" +
@@ -41,6 +283,9 @@ Press enter to confirm or esc to cancel`
 	p, ok := parseScreen("codex", codex)
 	if !ok || len(p.Options) != 3 || !p.Options[2].Text || p.Selected != 0 || !strings.Contains(p.Question, "Reason: check the shell") || !strings.Contains(p.Question, "echo hi") {
 		t.Fatalf("Codex prompt = %#v, %v", p, ok)
+	}
+	if p.Command != "echo hi" {
+		t.Fatalf("Codex command = %q, want echo hi", p.Command)
 	}
 	claude := "Use AskUserQuestion to ask this\nAsk · Color\n\nWhat color?\n❯ 1. Red\n     Choose red\n  2. Blue\n     Choose blue\n  3. Green\n     Choose green\n  4. Other\n     Type a different color\n  5. Type something else"
 	p, ok = parseScreen("claude", claude)

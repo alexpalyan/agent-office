@@ -30,6 +30,43 @@ func TestInteractionErrorPayloadIncludesScreen(t *testing.T) {
 	}
 }
 
+func TestWaitAndAnswerHelp(t *testing.T) {
+	waitOutput := captureStdout(t, func() { runWaitCLI([]string{"--help"}) })
+	answerOutput := captureStdout(t, func() { runAnswerCLI([]string{"--help"}) })
+	for _, want := range []string{"Usage: agent-office wait", "--for STATES", "--timeout DURATION", "--tail LINES", `"event":"waiting"`, `"options":[]`, `"event":"timeout"`, "Exit codes: 0", "1 error", "2 timeout", "invalid-pane", "no-agent"} {
+		if !strings.Contains(waitOutput, want) {
+			t.Errorf("wait --help missing %q:\n%s", want, waitOutput)
+		}
+	}
+	for _, want := range []string{"Usage: agent-office answer", "--prompt <promptId>", "-- <text>", `"status":"answered"`, `"status":"error"`, "Exit codes: 0", "1 error", "2 timeout", "hired-cannot-answer", "composer-not-empty", "agent-not-started"} {
+		if !strings.Contains(answerOutput, want) {
+			t.Errorf("answer --help missing %q:\n%s", want, answerOutput)
+		}
+	}
+	if !helpFlagRequested([]string{"pn_example", "--help"}) || helpFlagRequested([]string{"pn_example", "--", "--help"}) {
+		t.Fatal("help flag parsing did not stop at the text delimiter")
+	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	fn()
+	_ = w.Close()
+	os.Stdout = old
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
 func TestProcessAgyLogEntryChecksSurfacedScreenAndClearsResolvedMenu(t *testing.T) {
 	const sessionID = "antigravity:log-session"
 	office := state.NewOffice(120, nil, nil, nil)
