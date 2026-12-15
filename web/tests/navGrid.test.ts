@@ -90,6 +90,33 @@ describe('figures in front of a desk are drawn over it', () => {
     expect(walkable({ x: 66, y: 60 })).toBe(true)
     expect(depthAt('main-office', { x: 66, y: 60 })).toBe(60)
   })
+
+  it('draws a walker in front of an occupied rear-facing seat above its agent', () => {
+    const seat = spots.find(s => s.id === 'spot-1')!
+    const occupied = { x: seat.x, y: seat.y, zIndex: seat.zIndex!, spriteFacing: seat.spriteFacing }
+    const inFront = { x: seat.x, y: seat.y + 4 }
+    expect(depthAt('main-office', inFront)).toBeLessThan(seat.zIndex!)
+    expect(depthAt('main-office', inFront, [occupied])).toBeGreaterThan(seat.zIndex!)
+  })
+
+  it('keeps a walker behind an occupied seat behind its agent and leaves an empty seat unchanged', () => {
+    const seat = spots.find(s => s.id === 'spot-1')!
+    const occupied = { x: seat.x, y: seat.y, zIndex: seat.zIndex!, spriteFacing: seat.spriteFacing }
+    const behind = { x: seat.x, y: seat.y - 2 }
+    expect(depthAt('main-office', behind, [occupied])).toBeLessThan(seat.zIndex!)
+    expect(depthAt('main-office', behind, [occupied])).toBe(depthAt('main-office', behind))
+
+    const inFront = { x: seat.x, y: seat.y + 4 }
+    expect(depthAt('main-office', inFront, [])).toBe(depthAt('main-office', inFront))
+    expect(depthAt('main-office', inFront)).toBeLessThan(seat.zIndex!)
+  })
+
+  it('does not apply the occupied-seat depth to agents facing front', () => {
+    const seat = spots.find(s => s.id === 'spot-3')!
+    const occupied = { x: seat.x, y: seat.y, zIndex: seat.zIndex!, spriteFacing: seat.spriteFacing }
+    const inFront = { x: seat.x, y: seat.y + 4 }
+    expect(depthAt('main-office', inFront, [occupied])).toBe(depthAt('main-office', inFront))
+  })
 })
 
 describe('walks go round people working at their desks', () => {

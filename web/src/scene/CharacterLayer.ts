@@ -26,7 +26,7 @@ import { artFor } from '../spriteArt'
 import { mainSpriteBase } from '../mainCast'
 import { isMainAgent, isHardNeedsYou, needsYouBadge, needsYouShort } from '../mainState'
 import { getEffect } from '../agentManager'
-import { depthAt } from '../navGrid'
+import { depthAt, type OccupiedDepthSeat } from '../navGrid'
 import { findSpot, type RoomId } from '../rooms'
 import { roomOf } from '../roomTransfer'
 import { t as tr } from '../i18n'
@@ -199,6 +199,15 @@ export class CharacterLayer {
     const move = !prefersReducedMotion()
     const season = currentSeason()
     const visibleAgents = ctx.agents.filter(a => roomOf(a) === ctx.viewRoom)
+    const occupiedSeats: OccupiedDepthSeat[] = []
+    for (const seated of visibleAgents) {
+      const spotInfo = findSpot(seated.visitSpotId ?? seated.assignedSpotId)
+      const spot = spotInfo?.spot
+      if (!spot || spotInfo?.room !== ctx.viewRoom || !spot.spriteFacing?.startsWith('rear')) continue
+      const seatAt = seated.visitSpotId ? spot : seated.deskPosition
+      if (Math.abs(seated.position.x - seatAt.x) >= 1 || Math.abs(seated.position.y - seatAt.y) >= 1) continue
+      occupiedSeats.push({ x: seatAt.x, y: seatAt.y, zIndex: spot.zIndex ?? Math.round(spot.y), spriteFacing: spot.spriteFacing })
+    }
     const seen = new Set<string>()
 
     for (const agent of visibleAgents) {
@@ -209,7 +218,7 @@ export class CharacterLayer {
         this.managed.set(agent.id, m)
         this.world.addChild(m.wrapper)
       }
-      this.updateManagedAgent(m, agent, ctx, now, elapsedSec, move, season)
+      this.updateManagedAgent(m, agent, ctx, now, elapsedSec, move, season, occupiedSeats)
     }
 
     for (const [id, m] of this.managed) {
@@ -478,6 +487,7 @@ export class CharacterLayer {
     elapsedSec: number,
     move: boolean,
     season: string | null,
+    occupiedSeats: readonly OccupiedDepthSeat[],
   ): void {
     const wx = pctToWorldX(agent.position.x)
     const wy = pctToWorldY(agent.position.y)
@@ -530,7 +540,7 @@ export class CharacterLayer {
     const spot = findSpot(agent.visitSpotId ?? agent.assignedSpotId)?.spot
     const seatAt = agent.visitSpotId && spot ? spot : agent.deskPosition
     const atDesk = Math.abs(agent.position.x - seatAt.x) < 1 && Math.abs(agent.position.y - seatAt.y) < 1
-    const zOverride = atDesk && spot?.zIndex ? spot.zIndex : depthAt(ctx.viewRoom, agent.position)
+    const zOverride = atDesk && spot?.zIndex ? spot.zIndex : depthAt(ctx.viewRoom, agent.position, occupiedSeats)
     m.wrapper.zIndex = speaking ? SPEAKING_Z : zOverride
 
     // Sprite resolution
