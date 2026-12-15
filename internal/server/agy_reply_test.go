@@ -18,7 +18,7 @@ import (
 func TestAgyStopRepliesImmediatelyAndAppliesDelayedTranscriptText(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	path := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "agy-delay", ".system_generated", "logs", "transcript.jsonl")
+	path := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "agy-delay", ".system_generated", "logs", "transcript_full.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}

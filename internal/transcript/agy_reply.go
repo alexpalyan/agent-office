@@ -23,7 +23,8 @@ func AgyCLITranscriptRoot(home string) string {
 // be the ordinary transcript.jsonl file below the user's AGY brain directory.
 func LastAgyReply(path, home string) string {
 	root := AgyCLITranscriptRoot(home)
-	if root == "" || filepath.Base(path) != "transcript.jsonl" {
+	name := filepath.Base(path)
+	if root == "" || (name != "transcript.jsonl" && name != "transcript_full.jsonl") {
 		return ""
 	}
 	if !hasOnlyRegularAgyPath(path, root) {

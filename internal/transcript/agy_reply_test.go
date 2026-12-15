@@ -21,6 +21,24 @@ func TestLastAgyReplyUsesLatestUserTurn(t *testing.T) {
 	}
 }
 
+func TestLastAgyReplyAcceptsTranscriptFull(t *testing.T) {
+	home := t.TempDir()
+	path := writeAgyReplyFixtureNamed(t, home, "transcript_full.jsonl", `{"type":"USER_INPUT","content":"prompt"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","content":"reply"}`+"\n")
+	if got := LastAgyReply(path, home); got != "reply" {
+		t.Fatalf("transcript_full.jsonl reply = %q, want reply", got)
+	}
+}
+
+func TestLastAgyReplyRejectsOtherJSONLName(t *testing.T) {
+	home := t.TempDir()
+	path := writeAgyReplyFixtureNamed(t, home, "other.jsonl", `{"type":"USER_INPUT","content":"prompt"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","content":"reply"}`+"\n")
+	if got := LastAgyReply(path, home); got != "" {
+		t.Fatalf("other JSONL transcript reply = %q, want empty", got)
+	}
+}
+
 func TestLastAgyReplyIgnoresPreviousTurn(t *testing.T) {
 	home := t.TempDir()
 	path := writeAgyReplyFixture(t, home, `{"type":"USER_INPUT","content":"old prompt"}`+"\n"+
@@ -116,8 +134,12 @@ func TestLastAgyReplyRejectsMissingOutsideAndSymlinkPaths(t *testing.T) {
 }
 
 func writeAgyReplyFixture(t *testing.T, home, contents string) string {
+	return writeAgyReplyFixtureNamed(t, home, "transcript.jsonl", contents)
+}
+
+func writeAgyReplyFixtureNamed(t *testing.T, home, name, contents string) string {
 	t.Helper()
-	path := filepath.Join(AgyCLITranscriptRoot(home), "conversation", ".system_generated", "logs", "transcript.jsonl")
+	path := filepath.Join(AgyCLITranscriptRoot(home), "conversation", ".system_generated", "logs", name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
