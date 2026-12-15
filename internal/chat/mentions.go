@@ -62,14 +62,9 @@ func MentionName(s MentionTarget) string {
 	}
 	slug := ""
 	if s.Client == "" || s.Client == "claude" {
-		registryName := MentionSlug(s.RegistryName)
-		if registryName != "" {
-			slug = registryName
-			if claudeAutoNameRe.MatchString(strings.ToLower(strings.TrimSpace(s.RegistryName))) {
-				slug = "claude-" + registryName
-			}
-		} else if title := MentionSlug(s.Title); title != "" {
-			slug = title
+		registryName := strings.ToLower(strings.TrimSpace(s.RegistryName))
+		if claudeAutoNameRe.MatchString(registryName) {
+			slug = "claude-" + MentionSlug(registryName)
 		}
 	}
 	if slug == "" {
@@ -130,7 +125,7 @@ func ParseMention(text string) *ParsedMention {
 }
 
 // ResolveMention resolves a mention slug against live sessions in order:
-// 1. MentionName, RegistryName, or Title
+// 1. MentionName
 // 2. Session ID prefix (>= 6 chars)
 // Client sessions (Origin != "") match ONLY "@<origin>/<name>"; plain "@<name>" matches only Origin == "".
 func ResolveMention(sessions []MentionTarget, name string) *MentionResolution {
@@ -161,7 +156,7 @@ func ResolveMention(sessions []MentionTarget, name string) *MentionResolution {
 			if s.Origin != "" {
 				mentionName = strings.TrimPrefix(mentionName, MentionSlug(s.Origin)+"/")
 			}
-			return mentionName == target || mentionAliasMatches(*s, target)
+			return mentionName == target
 		},
 		func(s *MentionTarget) bool {
 			if len(target) < minIDPrefix {
@@ -186,13 +181,4 @@ func ResolveMention(sessions []MentionTarget, name string) *MentionResolution {
 		}
 	}
 	return nil
-}
-
-func mentionAliasMatches(s MentionTarget, target string) bool {
-	registryName := strings.TrimSpace(s.RegistryName)
-	autoClaudeName := (s.Client == "" || s.Client == "claude") && claudeAutoNameRe.MatchString(strings.ToLower(registryName))
-	if registryName != "" && !autoClaudeName && MentionSlug(registryName) == target {
-		return true
-	}
-	return strings.TrimSpace(s.Title) != "" && MentionSlug(s.Title) == target
 }
