@@ -43,6 +43,8 @@ describe('HireDialog focus and submitted choices', () => {
     expect(dialog.classList.contains('office-popover')).toBe(true)
     expect(dialog.getAttribute('aria-modal')).toBe('false')
     expect(dialog.querySelectorAll('.hire-location .sp-row')).toHaveLength(2)
+    expect(dialog.querySelector('.hire-actions > .sp-segmented')).toBeNull()
+    expect(dialog.querySelectorAll('.hire-actions > button')).toHaveLength(2)
     expect(document.activeElement).toBe(selects[0])
 
     fireEvent.change(selects[1], { target: { value: 'model-b' } })

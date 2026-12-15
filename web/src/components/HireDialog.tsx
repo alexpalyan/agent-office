@@ -152,12 +152,10 @@ export default function HireDialog({ options, onClose, onHired }: {
         </section>
         {error && <p className="hire-error" role="alert">{error}</p>}
         <footer className="hire-actions">
-          <div className="sp-segmented">
-            <button type="button" onClick={onClose} disabled={busy}>{tr('ui.hire.cancel')}</button>
-            <button type="submit" className="on" disabled={busy || !selectedAgent || !roleID}>
-              {busy ? tr('ui.hire.starting') : <>{tr('ui.hire.submit')}<kbd className="hire-shortcut" aria-hidden="true">{shortcutHint}</kbd></>}
-            </button>
-          </div>
+          <button type="button" onClick={onClose} disabled={busy}>{tr('ui.hire.cancel')}</button>
+          <button type="submit" className="on" disabled={busy || !selectedAgent || !roleID}>
+            {busy ? tr('ui.hire.starting') : <>{tr('ui.hire.submit')}<kbd className="hire-shortcut" aria-hidden="true">{shortcutHint}</kbd></>}
+          </button>
         </footer>
       </form>
     </div>
