@@ -163,12 +163,12 @@ func TestStage4AuthMatrixPermissionsChatAndSettings(t *testing.T) {
 	}
 
 	// 6. POST /chat @mention -> requires UI/Office token; claim delivers once with office-prompt proof.
-	resp = doReq(http.MethodPost, "/chat", "", `{"sender":"Boss","text":"@demo run build"}`)
+	resp = doReq(http.MethodPost, "/chat", "", `{"sender":"Boss","text":"@claude-demo-se run build"}`)
 	_ = resp.Body.Close()
 	if resp.StatusCode != 401 {
 		t.Fatalf("POST /chat @mention without token = %d, want 401", resp.StatusCode)
 	}
-	resp = doReq(http.MethodPost, "/chat", tokens.UIToken, `{"sender":"Boss","text":"@demo run build"}`)
+	resp = doReq(http.MethodPost, "/chat", tokens.UIToken, `{"sender":"Boss","text":"@claude-demo-se run build"}`)
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("POST /chat @mention with UI token = %d, want 200", resp.StatusCode)

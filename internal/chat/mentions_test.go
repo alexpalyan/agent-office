@@ -2,7 +2,7 @@ package chat
 
 import "testing"
 
-func TestParseAndResolveMention(t *testing.T) {
+func TestParseMention(t *testing.T) {
 	p := ParseMention("@My-App: fix the test")
 	if p == nil || p.Name != "my-app" || p.Body != "fix the test" {
 		t.Fatalf("unexpected ParseMention: %+v", p)
@@ -10,72 +10,89 @@ func TestParseAndResolveMention(t *testing.T) {
 	if ParseMention("@onlyname") != nil || ParseMention("plain message") != nil {
 		t.Fatalf("expected nil for non-mention")
 	}
+}
 
+func TestMentionNameByClient(t *testing.T) {
+	tests := []struct {
+		name string
+		in   MentionTarget
+		want string
+	}{
+		{name: "Claude automatic registry name", in: MentionTarget{ID: "claude:session-1", RegistryName: "office-67"}, want: "claude-office-67"},
+		{name: "Claude explicit client", in: MentionTarget{ID: "claude:session-1", Client: "claude", RegistryName: "team-ops-0a"}, want: "claude-team-ops-0a"},
+		{name: "Claude custom registry name", in: MentionTarget{ID: "claude:session-1", RegistryName: "My Team"}, want: "my-team"},
+		{name: "Claude spaced suffix is still custom", in: MentionTarget{ID: "claude:session-1", RegistryName: "office 67"}, want: "office-67"},
+		{name: "Claude title stays custom", in: MentionTarget{ID: "claude:session-1", Title: "Office 67"}, want: "office-67"},
+		{name: "Claude generated name", in: MentionTarget{ID: "claude:ABCDEF", Project: "Agent Office"}, want: "claude-agent-office-ab"},
+		{name: "Codex native id prefix removed", in: MentionTarget{ID: "codex:AbCDef-1", Client: "codex", Project: "Agent Office"}, want: "codex-agent-office-ab"},
+		{name: "agy native id prefix removed", in: MentionTarget{ID: "antigravity:A1B2C3", Client: "antigravity", Project: "Office"}, want: "agy-office-a1"},
+		{name: "unsupported client", in: MentionTarget{ID: "gemini:abcdef", Client: "gemini", Project: "Office"}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MentionName(tt.in); got != tt.want {
+				t.Fatalf("MentionName(%+v) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMentionNameKeepsOriginPrefix(t *testing.T) {
+	target := MentionTarget{ID: "work/codex:AbCDef-1", Client: "codex", Origin: "work", Project: "Agent Office"}
+	if got := MentionName(target); got != "work/codex-agent-office-ab" {
+		t.Fatalf("remote mention name = %q, want work/codex-agent-office-ab", got)
+	}
+}
+
+func TestResolveMentionUsesNewNameAndAliasesButNotProject(t *testing.T) {
 	sessions := []MentionTarget{
-		{ID: "111111aa-0000", State: "active", Hooked: true, RegistryName: "alpha-1", Project: "shared-proj"},
-		{ID: "222222bb-0000", State: "active", Hooked: true, Title: "beta-title", Project: "shared-proj"},
-		{ID: "333333cc-0000", State: "active", Hooked: true, Project: "unique-proj"},
-		{ID: "444444dd-0000", State: "active", Hooked: true, Client: "codex", Project: "codex-proj"},
-		{ID: "555555ee-0000", State: "ended", Hooked: true, Project: "ended-proj"},
-		{ID: "666666ff-0000", State: "active", Hooked: true, Client: "gemini", Project: "gemini-proj"},
+		{ID: "codex:ABCDEF-1", State: "active", Client: "codex", Project: "agent-office"},
+		{ID: "claude:123456", State: "active", RegistryName: "My Office"},
+		{ID: "claude:654321", State: "active", RegistryName: "office-67"},
+		{ID: "antigravity:abcdef", State: "active", Client: "antigravity", Project: "office"},
+		{ID: "work/codex:987654", State: "active", Client: "codex", Origin: "work", Project: "agent-office"},
+		{ID: "ended:abcdef", State: "ended", Client: "codex", Project: "old-office"},
 	}
 
-	// Tier 1: registryName / title
-	if r := ResolveMention(sessions, "alpha-1"); r == nil || r.Session == nil || r.Session.ID != "111111aa-0000" {
-		t.Fatalf("expected alpha-1 match, got %+v", r)
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "codex-agent-office-ab", want: "codex:ABCDEF-1"},
+		{name: "my-office", want: "claude:123456"},
+		{name: "agy-office-ab", want: "antigravity:abcdef"},
+		{name: "work/codex-agent-office-98", want: "work/codex:987654"},
+		{name: "claude-office-67", want: "claude:654321"},
+	} {
+		res := ResolveMention(sessions, tc.name)
+		if res == nil || res.Session == nil || res.Session.ID != tc.want {
+			t.Errorf("ResolveMention(%q) = %+v, want %s", tc.name, res, tc.want)
+		}
 	}
-	if r := ResolveMention(sessions, "beta-title"); r == nil || r.Session == nil || r.Session.ID != "222222bb-0000" {
-		t.Fatalf("expected beta-title match, got %+v", r)
+	if res := ResolveMention(sessions, "agent-office"); res != nil {
+		t.Fatalf("old folder mention resolved: %+v", res)
 	}
+	if res := ResolveMention(sessions, "office-67"); res != nil {
+		t.Fatalf("old short auto Claude name resolved: %+v", res)
+	}
+	if res := ResolveMention(sessions, "abcdef-"); res == nil || res.Session == nil || res.Session.ID != "codex:ABCDEF-1" {
+		t.Fatalf("native ID prefix did not resolve: %+v", res)
+	}
+	if res := ResolveMention(sessions, "old-office"); res != nil {
+		t.Fatalf("ended session resolved: %+v", res)
+	}
+}
 
-	// Tier 2: project (unique vs ambiguous)
-	if r := ResolveMention(sessions, "unique-proj"); r == nil || r.Session == nil || r.Session.ID != "333333cc-0000" {
-		t.Fatalf("expected unique-proj match, got %+v", r)
+func TestResolveMentionKeepsAmbiguityForDuplicateNames(t *testing.T) {
+	sessions := []MentionTarget{
+		{ID: "codex:abcdef-1", State: "active", Client: "codex", Project: "same", RegistryName: "custom"},
+		{ID: "codex:abcdef-2", State: "active", Client: "codex", Project: "same"},
 	}
-	if r := ResolveMention(sessions, "shared-proj"); r == nil || len(r.Ambiguous) != 2 {
-		t.Fatalf("expected ambiguous match for shared-proj, got %+v", r)
+	res := ResolveMention(sessions, "custom")
+	if res == nil || res.Session == nil || res.Session.ID != "codex:abcdef-1" {
+		t.Fatalf("custom alias did not resolve: %+v", res)
 	}
-
-	// Tier 3: ID prefix >= 6 chars
-	if r := ResolveMention(sessions, "333333"); r == nil || r.Session == nil || r.Session.ID != "333333cc-0000" {
-		t.Fatalf("expected 6-char id prefix match, got %+v", r)
-	}
-	if r := ResolveMention(sessions, "33333"); r != nil {
-		t.Fatalf("expected 5-char id prefix to not match, got %+v", r)
-	}
-
-	// Codex sessions are supported; other AI tools (e.g. gemini) and ended sessions are excluded.
-	if r := ResolveMention(sessions, "codex-proj"); r == nil || r.Session == nil || r.Session.ID != "444444dd-0000" {
-		t.Fatalf("expected codex session match, got %+v", r)
-	}
-	if MentionName(sessions[3]) != "codex-proj" {
-		t.Fatalf("expected MentionName for codex session, got %q", MentionName(sessions[3]))
-	}
-	if r := ResolveMention(sessions, "gemini-proj"); r != nil {
-		t.Fatalf("expected gemini session to be excluded, got %+v", r)
-	}
-	if r := ResolveMention(sessions, "ended-proj"); r != nil {
-		t.Fatalf("expected ended session to be excluded, got %+v", r)
-	}
-	if MentionName(sessions[5]) != "" {
-		t.Fatalf("expected empty MentionName for unsupported client")
-	}
-
-	// Same project name on main user vs "work" client: @proj -> main only, @work/proj -> client only.
-	sameProj := []MentionTarget{
-		{ID: "main-111", State: "active", Hooked: true, Project: "shared-app"},
-		{ID: "work/cli-222", State: "active", Origin: "work", Hooked: true, Project: "shared-app"},
-	}
-	if got := MentionName(sameProj[0]); got != "shared-app" {
-		t.Fatalf("main MentionName = %q, want shared-app", got)
-	}
-	if got := MentionName(sameProj[1]); got != "work/shared-app" {
-		t.Fatalf("client MentionName = %q, want work/shared-app", got)
-	}
-	if r := ResolveMention(sameProj, "shared-app"); r == nil || r.Session == nil || r.Session.ID != "main-111" {
-		t.Fatalf("ResolveMention(shared-app) = %+v, want main-111", r)
-	}
-	if r := ResolveMention(sameProj, "work/shared-app"); r == nil || r.Session == nil || r.Session.ID != "work/cli-222" {
-		t.Fatalf("ResolveMention(work/shared-app) = %+v, want work/cli-222", r)
+	if res := ResolveMention(sessions, "codex-same-ab"); res == nil || len(res.Ambiguous) != 2 {
+		t.Fatalf("duplicate generated mention should remain ambiguous: %+v", res)
 	}
 }

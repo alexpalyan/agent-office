@@ -854,8 +854,8 @@ func TestStage8bAgentIsolationAndClientHookStopE2E(t *testing.T) {
 	var startOut bytes.Buffer
 	hook.RunClaude(hc, strings.NewReader(`{"session_id":"cli-s1","hook_event_name":"SessionStart","cwd":"/tmp/app"}`), &startOut)
 
-	// Plain @app queues for main-s; @work/app queues for work/cli-s1.
-	r := doReq(http.MethodPost, "/chat", tokens.OfficeToken, `{"sender":"Boss","text":"@work/app run client tests"}`)
+	// The server-provided names distinguish the main and remote Claude sessions.
+	r := doReq(http.MethodPost, "/chat", tokens.OfficeToken, `{"sender":"Boss","text":"@work/claude-app-cl run client tests"}`)
 	_ = r.Body.Close()
 	if r.StatusCode != 200 {
 		t.Fatalf("POST /chat @work/app = %d", r.StatusCode)

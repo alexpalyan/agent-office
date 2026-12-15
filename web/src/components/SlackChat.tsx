@@ -84,7 +84,7 @@ interface SlackChatProps {
   /** The page has no office token: the "Answer here" toggle is hidden (the server would refuse it) */
   readOnly?: boolean
   /**
-   * Session names `@<name> <prompt>` queues a prompt for (server/prompt-queue.js),
+   * Server-provided session names `@<name> <prompt>` queue a prompt for,
    * offered as the input starts with `@`; absent where the server would refuse one
    */
   mentions?: string[]

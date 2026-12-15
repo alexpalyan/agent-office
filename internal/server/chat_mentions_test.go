@@ -134,9 +134,9 @@ func TestUnknownMentionLineUsesOriginQualifiedNamesAndEmptyState(t *testing.T) {
 	office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
 	srv := New(config.Runtime{}, nil, Options{Office: office})
 	line := srv.unknownMentionLine("missing", []chat.MentionTarget{{
-		ID: "work/codex:thread", State: "active", Client: "codex", Origin: "work", Title: "Remote Agent",
+		ID: "work/codex:thread", State: "active", Client: "codex", Origin: "work", Project: "remote-project",
 	}})
-	if !strings.Contains(line, "@work/remote-agent") {
+	if !strings.Contains(line, "@work/codex-remote-project-th") {
 		t.Fatalf("origin-qualified mention missing from line: %q", line)
 	}
 	empty := srv.unknownMentionLine("missing", nil)
