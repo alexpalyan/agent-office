@@ -215,6 +215,9 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
+	t.Setenv("ZENTTY_ALL_WRAPPER_BIN_DIRS", "")
+	t.Setenv("ZENTTY_WRAPPER_BIN_DIRS", "")
+	t.Setenv("ZENTTY_WRAPPER_BIN_DIR", "")
 	t.Setenv("AGENT_TEST_LOG", logPath)
 	t.Setenv("ZENTTY_TEST_LOG", cliLog)
 	t.Setenv("ZENTTY_CLI_BIN", cli)

@@ -80,6 +80,10 @@ func main() {
 		runHireRunner(os.Args[2:])
 	case "hire":
 		runHireCLI(os.Args[2:])
+	case "wait":
+		runWaitCLI(os.Args[2:])
+	case "answer":
+		runAnswerCLI(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -104,6 +108,8 @@ func printUsage() {
 	fmt.Println("  agent-office prompt-claim")
 	fmt.Println("  agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
 	fmt.Println("  agent-office hire [options] <task> | --list")
+	fmt.Println("  agent-office wait <paneId> [--for states] [--timeout duration] [--tail lines]")
+	fmt.Println("  agent-office answer <paneId> --prompt <id> <n> [text] | -- <text>")
 	fmt.Println("  agent-office mod-ping")
 	fmt.Println("  agent-office --version")
 }

@@ -17,10 +17,18 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/control"
+	"github.com/alexpalyan/agent-office/internal/hire"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/install"
 	"github.com/alexpalyan/agent-office/internal/state"
 )
+
+func TestInteractionErrorPayloadIncludesScreen(t *testing.T) {
+	payload := interactionErrorPayload(&hire.ScreenError{Reason: "agent-not-started", Screen: "Codex editor state"})
+	if payload["status"] != "error" || payload["reason"] != "agent-not-started" || payload["screen"] != "Codex editor state" {
+		t.Fatalf("interaction error payload = %#v", payload)
+	}
+}
 
 func TestProcessAgyLogEntryChecksSurfacedScreenAndClearsResolvedMenu(t *testing.T) {
 	const sessionID = "antigravity:log-session"

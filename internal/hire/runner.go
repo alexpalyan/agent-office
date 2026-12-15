@@ -136,14 +136,14 @@ func prepareAgentLaunch(homeDir, launchID string, launch launchFile) (string, []
 		return "", nil, nil, errors.New("unknown agent")
 	}
 	rolePath := ""
-	if launch.Agent == "claude" || launch.Agent == "gemini" {
+	if launch.Agent == "claude" {
 		var err error
 		rolePath, err = WriteRoleFile(homeDir, launchID, launch.Role)
 		if err != nil {
 			return "", nil, nil, errors.New("could not prepare role file")
 		}
 	}
-	program, err := exec.LookPath(spec.binary)
+	program, err := findAgentExecutable(spec.binary, os.Environ(), exec.LookPath)
 	if err != nil {
 		if rolePath != "" {
 			_ = os.Remove(rolePath)
@@ -158,6 +158,39 @@ func prepareAgentLaunch(homeDir, launchID string, launch launchFile) (string, []
 		return "", nil, nil, err
 	}
 	return program, args, extraEnv, nil
+}
+
+// findAgentExecutable prefers Zentty's wrapped binaries so the terminal can
+// identify the active agent. The environment comes from the newly split pane;
+// normal PATH lookup remains the fallback for non-Zentty environments.
+func findAgentExecutable(binary string, env []string, lookPath func(string) (string, error)) (string, error) {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	values := make(map[string]string, len(env))
+	for _, item := range env {
+		key, value, ok := strings.Cut(item, "=")
+		if ok {
+			values[key] = value
+		}
+	}
+	seen := map[string]bool{}
+	for _, key := range []string{"ZENTTY_ALL_WRAPPER_BIN_DIRS", "ZENTTY_WRAPPER_BIN_DIRS", "ZENTTY_WRAPPER_BIN_DIR"} {
+		for _, dir := range filepath.SplitList(values[key]) {
+			dir = strings.TrimSpace(dir)
+			if dir == "" || !filepath.IsAbs(dir) || seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			for _, candidate := range []string{filepath.Join(dir, binary), filepath.Join(dir, binary, binary)} {
+				info, err := os.Stat(candidate)
+				if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+					return candidate, nil
+				}
+			}
+		}
+	}
+	return lookPath(binary)
 }
 
 func runAgent(program string, args, env []string) error {
@@ -250,12 +283,8 @@ func buildCommand(launch launchFile, rolePath, program string) ([]string, map[st
 			args = append(args, "--", launch.Task)
 		}
 	case "gemini":
-		if rolePath == "" {
-			return nil, nil, errors.New("missing Gemini role file")
-		}
-		env["GEMINI_SYSTEM_MD"] = rolePath
 		if launch.Task != "" {
-			args = append(args, "--prompt-interactive", launch.Task)
+			args = append(args, "--prompt-interactive", "Role:\n"+launch.Role+"\n\nTask:\n"+launch.Task)
 		}
 	case "agy":
 		// AGY has no supported system-prompt file/config flag here. Keep the role

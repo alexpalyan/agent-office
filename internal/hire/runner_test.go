@@ -59,6 +59,40 @@ func TestAgentExitCommands(t *testing.T) {
 	}
 }
 
+func TestFindAgentExecutablePrefersZenttyWrapperDirectories(t *testing.T) {
+	root := t.TempDir()
+	wrapperRoot := filepath.Join(root, "wrappers")
+	agentDir := filepath.Join(wrapperRoot, "codex")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(agentDir, "codex")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fallback := filepath.Join(root, "path-codex")
+	lookups := 0
+	got, err := findAgentExecutable("codex", []string{"ZENTTY_ALL_WRAPPER_BIN_DIRS=" + wrapperRoot}, func(name string) (string, error) { lookups++; return fallback, nil })
+	if err != nil || got != wrapper || lookups != 0 {
+		t.Fatalf("wrapped executable=%q err=%v PATH lookups=%d", got, err, lookups)
+	}
+}
+
+func TestFindAgentExecutableFallsBackToPath(t *testing.T) {
+	fallback := "/path/codex"
+	lookups := 0
+	got, err := findAgentExecutable("codex", []string{"ZENTTY_WRAPPER_BIN_DIRS=/not/a/wrapper"}, func(name string) (string, error) {
+		lookups++
+		if name != "codex" {
+			t.Fatalf("lookup name=%q", name)
+		}
+		return fallback, nil
+	})
+	if err != nil || got != fallback || lookups != 1 {
+		t.Fatalf("fallback executable=%q err=%v lookups=%d", got, err, lookups)
+	}
+}
+
 // TestRunAgentSignalHelper runs in subprocesses so the test can signal a whole
 // foreground process group without affecting the go test process.
 func TestRunAgentSignalHelper(t *testing.T) {
