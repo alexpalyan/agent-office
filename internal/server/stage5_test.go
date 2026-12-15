@@ -198,14 +198,14 @@ func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 	}
 
 	// 2. Queuing a prompt without UI/Office token is rejected (401).
-	resp = postHook("/chat", "", `{"sender":"Boss","text":"@proj-codex run build"}`)
+	resp = postHook("/chat", "", `{"sender":"Boss","text":"@codex-proj-codex-c- run build"}`)
 	_ = resp.Body.Close()
 	if resp.StatusCode != 401 {
 		t.Fatalf("unauthed /chat @mention = %d, want 401", resp.StatusCode)
 	}
 
 	// 3. Queuing with Office token succeeds and creates safe marker codex.c-stop-1.
-	resp = postHook("/chat", tokens.OfficeToken, `{"sender":"Boss","text":"@proj-codex run build"}`)
+	resp = postHook("/chat", tokens.OfficeToken, `{"sender":"Boss","text":"@codex-proj-codex-c- run build"}`)
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("authed /chat @mention = %d, want 200", resp.StatusCode)

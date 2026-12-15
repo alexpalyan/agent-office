@@ -8,8 +8,9 @@ import (
 const minIDPrefix = 6
 
 var (
-	whitespaceRe = regexp.MustCompile(`\s+`)
-	mentionRe    = regexp.MustCompile(`^@([^\s@]{1,120}?)[:,]?\s+(\S[\s\S]*)$`)
+	whitespaceRe     = regexp.MustCompile(`\s+`)
+	claudeAutoNameRe = regexp.MustCompile(`^[a-z0-9._-]+-[0-9a-f]{2}$`)
+	mentionRe        = regexp.MustCompile(`^@([^\s@]{1,120}?)[:,]?\s+(\S[\s\S]*)$`)
 )
 
 // MentionTarget is the minimal session view needed for @mention resolution.
@@ -50,7 +51,7 @@ func MentionSlug(value string) string {
 
 // SupportsPromptQueue reports whether chat @mentions and prompt queuing are supported for client.
 func SupportsPromptQueue(client string) bool {
-	return client == "" || client == "codex" || client == "antigravity"
+	return client == "" || client == "claude" || client == "codex" || client == "antigravity"
 }
 
 // MentionName returns the chat @-autocomplete name for a session that supports prompt queuing,
@@ -59,25 +60,27 @@ func MentionName(s MentionTarget) string {
 	if !SupportsPromptQueue(s.Client) {
 		return ""
 	}
-	candidate := s.RegistryName
-	if candidate == "" {
-		candidate = s.Title
-	}
-	if candidate == "" {
-		candidate = s.Project
-	}
-	if candidate == "" {
-		rawID := s.ID
-		if s.Origin != "" {
-			rawID = strings.TrimPrefix(rawID, s.Origin+"/")
-		}
-		if len(rawID) > 8 {
-			candidate = rawID[:8]
-		} else {
-			candidate = rawID
+	slug := ""
+	if s.Client == "" || s.Client == "claude" {
+		registryName := MentionSlug(s.RegistryName)
+		if registryName != "" {
+			slug = registryName
+			if claudeAutoNameRe.MatchString(strings.ToLower(strings.TrimSpace(s.RegistryName))) {
+				slug = "claude-" + registryName
+			}
+		} else if title := MentionSlug(s.Title); title != "" {
+			slug = title
 		}
 	}
-	slug := MentionSlug(candidate)
+	if slug == "" {
+		agent := mentionAgentSlug(s.Client)
+		folder := MentionSlug(s.Project)
+		id := nativeMentionID(s)
+		if agent == "" || folder == "" || len(id) < 2 {
+			return ""
+		}
+		slug = agent + "-" + folder + "-" + strings.ToLower(id[:2])
+	}
 	if slug == "" {
 		return ""
 	}
@@ -87,6 +90,27 @@ func MentionName(s MentionTarget) string {
 		}
 	}
 	return slug
+}
+
+func mentionAgentSlug(client string) string {
+	switch client {
+	case "", "claude":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "antigravity":
+		return "agy"
+	default:
+		return ""
+	}
+}
+
+func nativeMentionID(s MentionTarget) string {
+	id := strings.TrimPrefix(s.ID, s.Origin+"/")
+	for _, prefix := range []string{"antigravity:", "codex:", "claude:"} {
+		id = strings.TrimPrefix(id, prefix)
+	}
+	return id
 }
 
 // ParseMention parses a chat line starting with `@<session> <prompt>`.
@@ -106,9 +130,8 @@ func ParseMention(text string) *ParsedMention {
 }
 
 // ResolveMention resolves a mention slug against live sessions in order:
-// 1. RegistryName or Title
-// 2. Project
-// 3. Session ID prefix (>= 6 chars)
+// 1. MentionName, RegistryName, or Title
+// 2. Session ID prefix (>= 6 chars)
 // Client sessions (Origin != "") match ONLY "@<origin>/<name>"; plain "@<name>" matches only Origin == "".
 func ResolveMention(sessions []MentionTarget, name string) *MentionResolution {
 	if name == "" {
@@ -134,20 +157,17 @@ func ResolveMention(sessions []MentionTarget, name string) *MentionResolution {
 
 	tiers := []func(*MentionTarget) bool{
 		func(s *MentionTarget) bool {
-			return MentionSlug(s.RegistryName) == target || MentionSlug(s.Title) == target
-		},
-		func(s *MentionTarget) bool {
-			return MentionSlug(s.Project) == target
+			mentionName := MentionName(*s)
+			if s.Origin != "" {
+				mentionName = strings.TrimPrefix(mentionName, MentionSlug(s.Origin)+"/")
+			}
+			return mentionName == target || mentionAliasMatches(*s, target)
 		},
 		func(s *MentionTarget) bool {
 			if len(target) < minIDPrefix {
 				return false
 			}
-			rawID := s.ID
-			if s.Origin != "" {
-				rawID = strings.TrimPrefix(rawID, s.Origin+"/")
-			}
-			return strings.HasPrefix(strings.ToLower(rawID), target)
+			return strings.HasPrefix(strings.ToLower(nativeMentionID(*s)), target)
 		},
 	}
 
@@ -166,4 +186,13 @@ func ResolveMention(sessions []MentionTarget, name string) *MentionResolution {
 		}
 	}
 	return nil
+}
+
+func mentionAliasMatches(s MentionTarget, target string) bool {
+	registryName := strings.TrimSpace(s.RegistryName)
+	autoClaudeName := (s.Client == "" || s.Client == "claude") && claudeAutoNameRe.MatchString(strings.ToLower(registryName))
+	if registryName != "" && !autoClaudeName && MentionSlug(registryName) == target {
+		return true
+	}
+	return strings.TrimSpace(s.Title) != "" && MentionSlug(s.Title) == target
 }

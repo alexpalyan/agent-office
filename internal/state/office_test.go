@@ -245,8 +245,8 @@ func TestSessionMentionNamesAreDerivedForListsSnapshotsAndEvents(t *testing.T) {
 	})
 	for _, session := range []map[string]any{
 		{"sessionId": "claude-mention", "title": "Claude One"},
-		{"sessionId": "codex-mention", "client": "codex", "title": "Codex One"},
-		{"sessionId": "agy-mention", "client": "antigravity", "title": "Agy One"},
+		{"sessionId": "codex-mention", "client": "codex", "title": "Codex One", "cwd": "/tmp/office"},
+		{"sessionId": "antigravity:mention", "client": "antigravity", "title": "Agy One", "cwd": "/tmp/office"},
 		{"sessionId": "gemini-mention", "client": "gemini", "title": "Gemini One"},
 	} {
 		session["type"] = "session_started"
@@ -255,10 +255,10 @@ func TestSessionMentionNamesAreDerivedForListsSnapshotsAndEvents(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"claude-mention": "claude-one",
-		"codex-mention":  "codex-one",
-		"agy-mention":    "agy-one",
-		"gemini-mention": "",
+		"claude-mention":      "claude-one",
+		"codex-mention":       "codex-office-co",
+		"antigravity:mention": "agy-office-me",
+		"gemini-mention":      "",
 	}
 	assertMentions := func(sessions []Session) {
 		t.Helper()

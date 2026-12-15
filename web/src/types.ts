@@ -255,7 +255,7 @@ export interface SessionInfo {
   hooked?: boolean
   /** Its entry in Claude Code's session registry, while its process runs */
   registry?: SessionRegistry
-  /** The name `@<name> <prompt>` in the chat queues a prompt for (server/prompt-queue.js mentionName) */
+  /** The server-computed name `@<name> <prompt>` uses to queue a chat prompt. */
   mention?: string
 }
 
