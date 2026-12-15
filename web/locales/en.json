@@ -20,7 +20,7 @@
       "task": "First task (optional)",
       "taskHint": "Describe what the agent should do…",
       "cancel": "Cancel",
-      "submit": "Start agent",
+      "submit": "Start",
       "shortcutMac": "⌘↵",
       "shortcutOther": "Ctrl+↵",
       "starting": "Opening a panel…",

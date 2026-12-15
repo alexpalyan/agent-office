@@ -123,4 +123,18 @@ describe('HireDialog focus and submitted choices', () => {
     fireEvent.keyDown(task, { key: 'Enter', ctrlKey: true })
     expect(hireAgentMock).toHaveBeenCalledOnce()
   })
+
+  it('places the shortcut hint inside the shortened submit button and hides it while busy', async () => {
+    hireAgentMock.mockReturnValue(new Promise(() => {}))
+    render(element(() => {}, () => {}))
+    const submit = screen.getByRole('button', { name: /Start/ })
+    const hint = submit.querySelector('kbd.hire-shortcut')
+    expect(hint).not.toBeNull()
+    expect(hint?.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Cancel' }).querySelector('.hire-shortcut')).toBeNull()
+
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form')!)
+    await waitFor(() => expect(hireAgentMock).toHaveBeenCalledOnce())
+    expect(screen.getByRole('button', { name: /Opening a panel/ }).querySelector('.hire-shortcut')).toBeNull()
+  })
 })
