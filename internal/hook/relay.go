@@ -16,6 +16,7 @@ import (
 
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/chat"
+	"github.com/alexpalyan/agent-office/internal/hire"
 	"github.com/alexpalyan/agent-office/internal/tools"
 )
 
@@ -53,6 +54,11 @@ func runRelayWithProcessLookup(c *Client, tool, event string, stdin io.Reader, s
 	name := safeEv
 	if name == "" {
 		name = safeEventName(tools.Short(payload["hook_event_name"], 60))
+	}
+	if tool == "gemini" && os.Getenv("AGENT_OFFICE_HIRED") == "1" {
+		if transcriptPath, ok := payload["transcript_path"].(string); ok {
+			hire.UpdateHiredTranscriptPath(c.HomeDir, os.Getenv("ZENTTY_PANE_ID"), transcriptPath)
+		}
 	}
 	if os.Getenv("AGENT_OFFICE_RUN") != "1" {
 		updateZenttyPane(c, relaySessionID(tool, payload), tool, name == "SessionEnd")

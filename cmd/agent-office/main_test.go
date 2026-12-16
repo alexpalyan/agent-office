@@ -17,10 +17,62 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/control"
+	"github.com/alexpalyan/agent-office/internal/hire"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/install"
 	"github.com/alexpalyan/agent-office/internal/state"
 )
+
+func TestInteractionErrorPayloadIncludesScreen(t *testing.T) {
+	payload := interactionErrorPayload(&hire.ScreenError{Reason: "agent-not-started", Screen: "Codex editor state"})
+	if payload["status"] != "error" || payload["reason"] != "agent-not-started" || payload["screen"] != "Codex editor state" {
+		t.Fatalf("interaction error payload = %#v", payload)
+	}
+}
+
+func TestWaitAndAnswerHelp(t *testing.T) {
+	waitOutput := captureStdout(t, func() { runWaitCLI([]string{"--help"}) })
+	answerOutput := captureStdout(t, func() { runAnswerCLI([]string{"--help"}) })
+	dismissOutput := captureStdout(t, func() { runDismissCLI([]string{"--help"}) })
+	for _, want := range []string{"Usage: agent-office wait", "--for STATES", "--timeout DURATION", "--tail LINES", `"event":"waiting"`, `"options":[]`, `"event":"timeout"`, "Exit codes: 0", "1 error", "2 timeout", "invalid-pane", "no-agent"} {
+		if !strings.Contains(waitOutput, want) {
+			t.Errorf("wait --help missing %q:\n%s", want, waitOutput)
+		}
+	}
+	for _, want := range []string{"Usage: agent-office answer", "--prompt <promptId>", "-- <text>", `"status":"answered"`, `"status":"error"`, "Exit codes: 0", "1 error", "2 timeout", "hired-cannot-answer", "composer-not-empty", "agent-not-started"} {
+		if !strings.Contains(answerOutput, want) {
+			t.Errorf("answer --help missing %q:\n%s", want, answerOutput)
+		}
+	}
+	if !strings.Contains(dismissOutput, "Usage: agent-office dismiss <paneId>") || !strings.Contains(dismissOutput, "hired-cannot-dismiss") {
+		t.Errorf("dismiss --help missing usage or error reason:\n%s", dismissOutput)
+	}
+	if !strings.Contains(hire.CLIHelp(), "agent-office dismiss <paneId>") {
+		t.Error("hire --help does not mention dismiss")
+	}
+	if !helpFlagRequested([]string{"pn_example", "--help"}) || helpFlagRequested([]string{"pn_example", "--", "--help"}) {
+		t.Fatal("help flag parsing did not stop at the text delimiter")
+	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	fn()
+	_ = w.Close()
+	os.Stdout = old
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
 
 func TestProcessAgyLogEntryChecksSurfacedScreenAndClearsResolvedMenu(t *testing.T) {
 	const sessionID = "antigravity:log-session"

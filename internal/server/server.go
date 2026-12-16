@@ -22,6 +22,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/tools"
 	"github.com/alexpalyan/agent-office/internal/transcript"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 const (
@@ -45,6 +46,7 @@ type Server struct {
 	hub              *Hub
 	companion        *CompanionHub
 	hire             HireService
+	worklanes        *zentty.WorklaneCatalog
 	videoPaused      bool
 	promptLocksMu    sync.Mutex
 	promptLocks      map[string]*sessionPromptLock
@@ -59,11 +61,12 @@ type sessionPromptLock struct {
 
 // Options configures optional runtime subsystems for Server.
 type Options struct {
-	Tokens  *auth.Tokens
-	Clients *auth.ClientStore
-	Office  *state.Office
-	Hub     *Hub
-	Hire    HireService
+	Tokens    *auth.Tokens
+	Clients   *auth.ClientStore
+	Office    *state.Office
+	Hub       *Hub
+	Hire      HireService
+	Worklanes *zentty.WorklaneCatalog
 }
 
 // New creates a new Server instance.
@@ -90,6 +93,7 @@ func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
 			s.hub = opts[0].Hub
 		}
 		s.hire = opts[0].Hire
+		s.worklanes = opts[0].Worklanes
 	}
 	if s.office != nil && s.office.RemoteTranscript == nil {
 		s.office.RemoteTranscript = func(origin, sessionID, client string) []transcript.Entry {
@@ -102,6 +106,16 @@ func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
 		}
 	}
 	s.syncOfficeHiredSessions()
+	if s.worklanes != nil {
+		s.worklanes.OnChange(func(rooms []zentty.Worklane, sessions map[string]string) {
+			if s.office != nil {
+				s.office.SetSessionWorklaneIDs(sessions)
+			}
+			if s.hub != nil {
+				s.hub.BroadcastTrusted(map[string]any{"type": "worklanes", "worklanes": rooms})
+			}
+		})
+	}
 	return s
 }
 
@@ -646,8 +660,14 @@ func (s *Server) handleGetAgentByID(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 	withText := s.tokens != nil && s.tokens.TokenMatches(auth.BearerToken(r))
 	trusted := s.tokens != nil && s.tokens.UIAuthed(r)
+	sessions := s.office.SessionsListFor(withText, trusted)
+	if !trusted {
+		for i := range sessions {
+			sessions[i].WorklaneID = ""
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sessions": s.office.SessionsListFor(withText, trusted),
+		"sessions": sessions,
 	})
 }
 

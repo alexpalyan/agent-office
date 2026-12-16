@@ -34,6 +34,9 @@ export interface Agent {
   room: RoomId              // which room the agent is currently in
   assignedRoom: RoomId      // where their desk is
   assignedSpotId?: string   // which spot they're assigned to
+  /** Zentty Worklane this worker belongs to; absent means Openspace */
+  worklaneId?: string
+  /** The boss is walking out of the office off-screen during a Worklane change. */
   // Why a second spot: a visitor to another room (src/roomTransfer.ts) keeps its
   // own desk reserved, so the way back can never find it taken
   visitSpotId?: string      // the seat it holds in another room while it is away from its own
@@ -223,6 +226,7 @@ export interface BackgroundTask {
  */
 export interface SessionInfo {
   id: string
+  worklaneId?: string
   project?: string
   cwd?: string
   title?: string
@@ -330,7 +334,7 @@ export interface OfficeEvent {
     // Pipeline health (the status strip): the server's record, and the socket's own open/close
     | 'health' | 'connection'
     // A session's task list changed (server/tasks.js), or the snapshot's boards (src/taskBoard.ts)
-    | 'task_board'
+    | 'task_board' | 'session_worklane' | 'worklanes'
   agent?: Partial<Agent>
   agentId?: string
   status?: string
@@ -342,6 +346,8 @@ export interface OfficeEvent {
   // snapshot: every agent the server knows about (sent on each (re)connect), and the sessions
   activeAgents?: SnapshotAgent[]
   sessions?: SessionInfo[]
+  worklanes?: WorklaneInfo[]
+  worklaneId?: string
   // snapshot: the permission dialogs waiting on the office, and the token that answers them
   pendingPermissions?: PendingPermission[]
   uiToken?: string
@@ -448,6 +454,15 @@ export interface OfficeEvent {
   boardId?: string
   // connection: the WebSocket opened or closed — dispatched by useAgentSocket, not sent by the server
   socket?: 'open' | 'closed'
+}
+
+/** Safe label/catalog row published to trusted office pages. */
+export interface WorklaneInfo {
+  id: string
+  order: number
+  isFocused: boolean
+  room: string
+  paneCount: number
 }
 
 import { BOSS_CONFIG } from './config'

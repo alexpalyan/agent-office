@@ -1,0 +1,345 @@
+package hire
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/transcript"
+)
+
+const k6Pane = "pn_11111111-1111-1111-1111-111111111111"
+const k6Worklane = "wl_11111111-1111-1111-1111-111111111111"
+const k6Token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestGeminiCancelledIdleAnswerResetsNeedsInputOrUsesForceFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		helperSucceeds bool
+		wantForce      bool
+	}{
+		{name: "synthetic hook clears status", helperSucceeds: true},
+		{name: "force fallback", helperSucceeds: false, wantForce: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ZENTTY_PANE_ID", "")
+			t.Setenv("AGENT_OFFICE_HIRED", "")
+			cli, calls := k6GeminiAnswerCLI(t, "> Type your message or @file\nworkspace /work branch main sandbox default /model", tc.helperSucceeds)
+			_, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "continue", false, false, t.TempDir())
+			if err != nil {
+				t.Fatalf("RunAnswer: %v", err)
+			}
+			data, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(data)
+			if !strings.Contains(got, "gemini-hook") || !strings.Contains(got, `"hook_event_name":"AfterAgent"`) {
+				t.Fatalf("synthetic hook call missing: %q", got)
+			}
+			if !strings.Contains(got, "pane send") {
+				t.Fatalf("message was not sent: %q", got)
+			}
+			if strings.Contains(got, "pane send --force") != tc.wantForce {
+				t.Fatalf("force send mismatch, wantForce=%t calls=%q", tc.wantForce, got)
+			}
+			if !strings.Contains(got, "ZENTTY_WORKLANE_ID="+k6Worklane) || !strings.Contains(got, "ZENTTY_PANE_ID="+k6Pane) || !strings.Contains(got, "ZENTTY_PANE_TOKEN="+k6Token) {
+				t.Fatalf("hook helper missing target identity: %q", got)
+			}
+		})
+	}
+}
+
+func TestGeminiPermissionMenuDoesNotResetOrForceIdleAnswer(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	cli, calls := k6GeminiAnswerCLI(t, geminiPermissionThreeOptions, true)
+	_, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "text", false, false, t.TempDir())
+	if err == nil || err.Error() != "prompt-needs-option" {
+		t.Fatalf("RunAnswer error=%v, want prompt-needs-option", err)
+	}
+	data, _ := os.ReadFile(calls)
+	if strings.Contains(string(data), "gemini-hook") || strings.Contains(string(data), "pane send --force") {
+		t.Fatalf("permission menu was bypassed: %q", data)
+	}
+}
+
+func TestGeminiWaitIdleResetsStaleNeedsInput(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	cli, calls := k6GeminiAnswerCLI(t, "> Type your message\nworkspace /work branch main sandbox default /model", true)
+	var result WaitResult
+	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, 40, time.Second, func(got WaitResult) error {
+		result = got
+		return nil
+	}, t.TempDir())
+	if err != nil || result.Event != "idle" {
+		t.Fatalf("RunWait result=%#v err=%v", result, err)
+	}
+	data, _ := os.ReadFile(calls)
+	if !strings.Contains(string(data), "gemini-hook") || !strings.Contains(string(data), `"hook_event_name":"AfterAgent"`) {
+		t.Fatalf("wait did not submit synthetic AfterAgent: %q", data)
+	}
+}
+
+func k6GeminiAnswerCLI(t *testing.T, screen string, hookSucceeds bool) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "zentty")
+	calls := filepath.Join(dir, "calls")
+	status := filepath.Join(dir, "status")
+	screenPath := filepath.Join(dir, "screen")
+	if err := os.WriteFile(status, []byte("needs-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(screenPath, []byte(screen), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hookAction := "exit 1"
+	if hookSucceeds {
+		hookAction = fmt.Sprintf("printf idle > %q", status)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  gemini-hook) printf 'gemini-hook %%s ZENTTY_WORKLANE_ID=%%s ZENTTY_PANE_ID=%%s ZENTTY_PANE_TOKEN=%%s ZENTTY_INSTANCE_SOCKET=%%s\n' "$2" "$ZENTTY_WORKLANE_ID" "$ZENTTY_PANE_ID" "$ZENTTY_PANE_TOKEN" "$ZENTTY_INSTANCE_SOCKET" >> %q; %s ;;
+  list) printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Gemini","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  pane)
+    case "$2" in
+      read) cat %q ;;
+      send) printf '%%s\n' "$*" >> %q; printf running > %q ;;
+      *) exit 0 ;;
+    esac ;;
+  *) exit 0 ;;
+esac
+`, calls, hookAction, k6Pane, k6Worklane, k6Token, status, screenPath, calls, status)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZENTTY_PANE_TOKEN", "ambient-secret-must-not-be-used")
+	t.Setenv("ZENTTY_PANE_ID", "ambient-pane-must-not-be-used")
+	return cli, calls
+}
+
+func TestDismissHelpersAndOptionsAreScoped(t *testing.T) {
+	for _, label := range []string{"node", "notes", "don't", "Yes, and don't ask again for commands that start with no", "annotate", "unknown"} {
+		if got := dismissalOption([]WaitOption{{N: 2, Label: label}}); got != 0 {
+			t.Errorf("unsafe label %q selected option %d", label, got)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		agent  string
+		screen string
+		want   int
+	}{
+		{name: "Gemini permission menu", agent: "gemini", screen: geminiPermissionThreeOptions, want: 3},
+		{name: "Codex command permission", agent: "codex", screen: k6CodexPermission, want: 3},
+		{name: "Claude command permission", agent: "claude", screen: k6ClaudePermission, want: 3},
+	} {
+		prompt, ok := parseScreen(tc.agent, tc.screen)
+		if !ok || dismissalOption(prompt.Options) != tc.want {
+			t.Errorf("%s parsed=%#v ok=%t dismissal option=%d", tc.name, prompt.Options, ok, dismissalOption(prompt.Options))
+		}
+	}
+	if got := dismissalOption([]WaitOption{{N: 2, Label: "No, cancel it"}, {N: 3, Label: "Reject"}}); got != 0 {
+		t.Fatalf("multiple refusal options must be ambiguous, got %d", got)
+	}
+	var calls int
+	service := NewService(t.TempDir(), "/bin/agent-office", 3434, Dependencies{
+		LookPath:    func(name string) (string, error) { return "/bin/" + name, nil },
+		CodexModels: func() ([]Model, error) { calls++; return nil, os.ErrInvalid },
+		AgyModels:   func(context.Context) ([]Model, error) { return fallbackModels("agy"), nil },
+	})
+	_ = service.ListOptionsForAgent(context.Background(), "gemini")
+	_ = service.ListOptionsForAgent(context.Background(), "claude")
+	if calls != 0 {
+		t.Fatalf("Codex model cache read for non-Codex hires: %d calls", calls)
+	}
+}
+
+const k6CodexPermission = `Would you like to run the following command?
+Environment: local
+Reason: synthetic fixture
+$ echo fixture
+› 1. Yes, proceed (y)
+2. Yes, and don't ask again for commands that start with node (p)
+3. No, and tell Codex what to do differently (esc)
+Press enter to confirm or esc to cancel`
+
+const k6ClaudePermission = `Would you like to run the following command?
+Environment: local
+Reason: synthetic fixture
+$ echo fixture
+› 1. Yes, proceed
+2. Yes, and don't ask again for commands that start with notes
+3. No, and tell Claude what to do differently
+Press enter to confirm or esc to cancel`
+
+func TestGeminiSessionMetadataUsesOnlyHeaderFields(t *testing.T) {
+	home := t.TempDir()
+	path := writeGeminiHireTranscript(t, home, `{"sessionId":"fixture-session","kind":"main","cwd":"/tmp/synthetic"}`+"\n")
+	id, cwd := transcript.GeminiSessionMetadata(path, home)
+	if id != "fixture-session" || cwd != "/tmp/synthetic" {
+		t.Fatalf("header metadata=(%q,%q)", id, cwd)
+	}
+}
+
+func TestGeminiSessionMetadataCanUseSessionFilename(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".gemini", "tmp", "synthetic-project", "chats")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "session-20261216-fixtureid.jsonl")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, cwd := transcript.GeminiSessionMetadata(path, home)
+	if id != "fixtureid" || cwd != "" {
+		t.Fatalf("filename metadata=(%q,%q)", id, cwd)
+	}
+}
+
+func TestDismissRejectsOwnHiredPaneAndNonHiredPane(t *testing.T) {
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	t.Setenv("ZENTTY_PANE_ID", k6Pane)
+	if err := RunDismiss(context.Background(), "unused", "/tmp/zentty.sock", k6Worklane, k6Pane, t.TempDir()); err == nil || err.Error() != "own-pane" {
+		t.Fatalf("own pane dismiss error=%v", err)
+	}
+	t.Setenv("ZENTTY_PANE_ID", "")
+	if err := RunDismiss(context.Background(), "unused", "/tmp/zentty.sock", k6Worklane, k6Pane, t.TempDir()); err == nil || err.Error() != "not-hired" {
+		t.Fatalf("non-hired dismiss error=%v", err)
+	}
+	t.Setenv("AGENT_OFFICE_HIRED", "1")
+	if err := RunDismiss(context.Background(), "unused", "/tmp/zentty.sock", k6Worklane, "pn_22222222-2222-2222-2222-222222222222", t.TempDir()); err == nil || err.Error() != "hired-cannot-dismiss" {
+		t.Fatalf("hired agent dismiss error=%v", err)
+	}
+}
+
+func TestRunDismissExitsAgentAndRunnerClosesPane(t *testing.T) {
+	runDismissRunnerScenario(t, false)
+}
+
+func TestRunDismissEscalatesToSIGTERMAndRunnerClosesPane(t *testing.T) {
+	oldAgentGrace, oldTermGrace := dismissAgentGracePeriod, dismissTermGracePeriod
+	dismissAgentGracePeriod, dismissTermGracePeriod = 100*time.Millisecond, 2*time.Second
+	t.Cleanup(func() { dismissAgentGracePeriod, dismissTermGracePeriod = oldAgentGrace, oldTermGrace })
+	runDismissRunnerScenario(t, true)
+}
+
+func TestDismissRunnerChildHelper(t *testing.T) {
+	if os.Getenv("AGENT_OFFICE_DISMISS_HELPER") != "1" {
+		return
+	}
+	boot := time.Unix(1_700_000_000, 0).UTC()
+	mode := os.Getenv("AGENT_OFFICE_DISMISS_CHILD_MODE")
+	program, args := "/bin/sh", []string{"-c", `while [ ! -f "$DISMISS_MARKER" ]; do sleep 0.02; done; exit 7`}
+	if mode == "ignore" {
+		program, args = "/bin/sleep", []string{"30"}
+	}
+	if err := runTrackedAgentWithBootTime(os.Getenv("AGENT_OFFICE_TEST_HOME"), "gemini", k6Worklane, k6Pane, program, args, os.Environ(), func() (time.Time, error) {
+		return boot, nil
+	}); err != nil {
+		t.Fatalf("tracked child: %v", err)
+	}
+}
+
+func runDismissRunnerScenario(t *testing.T, ignoreExit bool) {
+	t.Helper()
+	boot := time.Unix(1_700_000_000, 0).UTC()
+	oldBoot := systemBootTime
+	systemBootTime = func() (time.Time, error) { return boot, nil }
+	t.Cleanup(func() { systemBootTime = oldBoot })
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	t.Setenv("ZENTTY_PANE_ID", "")
+	home := t.TempDir()
+	if err := os.MkdirAll(hiredRecordsDir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "exit-requested")
+	status := filepath.Join(dir, "status")
+	logPath := filepath.Join(dir, "calls")
+	cli := filepath.Join(dir, "zentty")
+	if err := os.WriteFile(status, []byte("idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mode := "exit"
+	if ignoreExit {
+		mode = "ignore"
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Gemini","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") printf '> Type your message\nworkspace /work branch main sandbox default /model\n' ;;
+  "pane send") echo "$*" >> %q; printf running > %q; %s ;;
+  "pane close") echo "$*" >> %q ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, status, k6Pane, k6Worklane, logPath, status, func() string {
+		if mode == "exit" {
+			return fmt.Sprintf("/usr/bin/touch %q", marker)
+		}
+		return ":"
+	}(), logPath)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZENTTY_CLI_BIN", cli)
+	t.Setenv("ZENTTY_PANE_ID", "pn_22222222-2222-2222-2222-222222222222")
+	t.Setenv("ZENTTY_PANE_TOKEN", strings.Repeat("a", 64))
+	t.Setenv("ZENTTY_WORKLANE_ID", k6Worklane)
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", "/tmp/zentty.sock")
+	t.Setenv("DISMISS_MARKER", marker)
+	if ignoreExit {
+		t.Setenv("AGENT_OFFICE_DISMISS_CHILD_MODE", "ignore")
+	} else {
+		t.Setenv("AGENT_OFFICE_DISMISS_CHILD_MODE", "exit")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDismissRunnerChildHelper$")
+	cmd.Env = append(os.Environ(), "AGENT_OFFICE_DISMISS_HELPER=1", "AGENT_OFFICE_TEST_HOME="+home)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	recordPath := filepath.Join(hiredRecordsDir(home), k6Pane+".json")
+	var record hiredPaneRecord
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(recordPath)
+		if err == nil && jsonUnmarshalRecord(data, &record) == nil && record.AgentPID > 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if record.AgentPID <= 1 {
+		t.Fatal("runner did not publish hired-pane record")
+	}
+	if err := RunDismiss(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, home); err != nil {
+		t.Fatalf("RunDismiss: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("dismiss runner exit: %v", err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(data), "pane close") || !strings.Contains(string(data), "pane send") {
+		t.Fatalf("dismiss calls=%q err=%v", data, err)
+	}
+	if _, err := os.Lstat(recordPath); !os.IsNotExist(err) {
+		t.Fatalf("hired record remains after dismissal: %v", err)
+	}
+	if ignoreExit && !strings.Contains(string(data), "/quit") {
+		t.Fatalf("native Gemini exit command missing: %q", data)
+	}
+}
+
+func jsonUnmarshalRecord(data []byte, target *hiredPaneRecord) error {
+	return json.Unmarshal(data, target)
+}

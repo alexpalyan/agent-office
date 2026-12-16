@@ -1,0 +1,111 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/hire"
+)
+
+func runHireCLI(args []string) {
+	parsed, err := hire.ParseCLIArgs(args, os.Stdin)
+	if err != nil {
+		hireCLIError(err.Error())
+		return
+	}
+	if parsed.Help {
+		fmt.Print(hire.CLIHelp())
+		return
+	}
+	rt := config.LoadRuntime()
+	bin, err := os.Executable()
+	if err != nil {
+		hireCLIError("binary-unavailable")
+		return
+	}
+	svc := hire.NewService(rt.HomeDir, bin, rt.Port, hire.Dependencies{})
+	if parsed.List {
+		_ = json.NewEncoder(os.Stdout).Encode(svc.ListOptions(context.Background()))
+		return
+	}
+	if os.Getenv("AGENT_OFFICE_HIRED") == "1" {
+		hireCLIError("hired-cannot-hire")
+		return
+	}
+	if len([]rune(parsed.Task)) > hire.MaxTaskRunes || strings.IndexByte(parsed.Task, 0) >= 0 {
+		hireCLIError("bad-request")
+		return
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		hireCLIError("working-directory-unavailable")
+		return
+	}
+	dir, err := hire.ValidateWorkingDirectory(parsed.Directory, cwd)
+	if err != nil {
+		hireCLIError(err.Error())
+		return
+	}
+	title, err := hire.ValidateTitle(parsed.Title)
+	if err != nil {
+		hireCLIError("invalid-title")
+		return
+	}
+	options := svc.ListOptionsForAgent(context.Background(), parsed.Agent)
+	role := parsed.Role
+	if role == "" {
+		for _, item := range options.Roles {
+			if item.ID == "developer" {
+				role = item.ID
+				break
+			}
+		}
+		if role == "" && len(options.Roles) > 0 {
+			role = options.Roles[0].ID
+		}
+	}
+	effort := parsed.Effort
+	for _, agent := range options.Agents {
+		if agent.ID != parsed.Agent {
+			continue
+		}
+		for _, model := range agent.Models {
+			if model.ID == parsed.Model {
+				if len(model.Efforts) == 0 {
+					effort = ""
+				} else if effort == "default" && !hasEffort(model.Efforts, "default") {
+					effort = model.DefaultEffort
+					if effort == "" {
+						effort = model.Efforts[0]
+					}
+				}
+			}
+		}
+	}
+	req := hire.Request{Agent: parsed.Agent, Model: parsed.Model, Effort: effort, Role: role, Task: parsed.Task, WorklaneID: os.Getenv("ZENTTY_WORKLANE_ID")}
+	started, err := svc.StartLocal(context.Background(), req, dir, title, os.Environ())
+	if err != nil {
+		hireCLIError(err.Error())
+		return
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "started", "paneId": started.PaneID, "worklaneId": started.WorklaneID})
+}
+
+func hasEffort(efforts []string, wanted string) bool {
+	for _, effort := range efforts {
+		if effort == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func hireCLIError(reason string) {
+	fmt.Fprintln(os.Stderr, reason)
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "reason": reason})
+	os.Exit(1)
+}

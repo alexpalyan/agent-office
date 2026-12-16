@@ -1,0 +1,233 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/hire"
+)
+
+func writeJSON(v any) { _ = json.NewEncoder(os.Stdout).Encode(v) }
+
+const waitCLIHelpText = `Usage: agent-office wait <paneId> [options]
+
+Wait for an agent pane to become idle, request input, or exit.
+
+Options:
+  --for STATES       Comma-separated idle,waiting,exited (default: all)
+  --timeout DURATION Maximum wait (default: 30m)
+  --tail LINES       Screen lines to include (default: 40)
+  -h, --help         Show this help
+
+Output JSON examples:
+  {"event":"waiting","paneId":"pn_…","promptId":"…","question":"…","command":"…","options":[]}
+  {"event":"timeout","paneId":"pn_…"}
+Exit codes: 0 event received; 1 error; 2 timeout.
+Error reasons include invalid-pane, pane-not-in-worklane, own-pane,
+no-agent, pane-exited, and zentty-failed.
+`
+
+const dismissCLIHelpText = `Usage: agent-office dismiss <paneId>
+
+Dismiss an agent hired by Agent Office in this Worklane. Permission menus are
+cancelled first; the agent receives its normal exit command, then SIGTERM if needed.
+
+Output JSON: {"status":"dismissed","paneId":"pn_…"}
+Exit codes: 0 dismissed; 1 error.
+Error reasons include invalid-pane, own-pane, hired-cannot-dismiss, not-hired,
+prompt-needs-option, agent-busy, and dismiss-failed.
+`
+
+const answerCLIHelpText = `Usage: agent-office answer <paneId> --prompt <promptId> <n> [text]
+       agent-office answer <paneId> -- <text>
+
+Choose a displayed option, optionally with text when that option accepts it,
+or send a message to an idle agent.
+
+Options:
+  --prompt ID N [TEXT]  Answer option N for the current prompt ID
+  -- TEXT               Send a message to an idle agent
+  -h, --help            Show this help
+
+Output JSON examples:
+  {"status":"answered","paneId":"pn_…"}
+  {"status":"error","reason":"prompt-changed"}
+Exit codes: 0 success; 1 error; 2 timeout (wait command).
+Error reasons include invalid-pane, pane-not-in-worklane, own-pane, no-agent,
+hired-cannot-answer, pane-exited, prompt-changed, prompt-needs-option,
+option-takes-no-text, bad-option, screen-unknown, empty-text, agent-busy,
+composer-not-empty, agent-not-started, and zentty-failed.
+`
+
+func helpFlagRequested(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+func interactionErrorPayload(err error) map[string]any {
+	payload := map[string]any{"status": "error", "reason": err.Error()}
+	var withScreen interface{ ScreenText() string }
+	if errors.As(err, &withScreen) {
+		payload["screen"] = withScreen.ScreenText()
+	}
+	return payload
+}
+func interactionError(err error) {
+	writeJSON(interactionErrorPayload(err))
+	os.Exit(1)
+}
+func localCommandContext() (string, string, string, string, string, error) {
+	pane, token, wl, socket := os.Getenv("ZENTTY_PANE_ID"), os.Getenv("ZENTTY_PANE_TOKEN"), os.Getenv("ZENTTY_WORKLANE_ID"), os.Getenv("ZENTTY_INSTANCE_SOCKET")
+	if err := hire.ValidateLocalIdentity(pane, token, wl, socket); err != nil {
+		return "", "", "", "", "", err
+	}
+	cli, err := exec.LookPath("zentty")
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("zentty-unavailable")
+	}
+	return pane, token, wl, socket, cli, nil
+}
+func runWaitCLI(args []string) {
+	if helpFlagRequested(args) {
+		fmt.Print(waitCLIHelpText)
+		return
+	}
+	if len(args) < 1 {
+		interactionError(fmt.Errorf("usage: wait <paneId> [--for states] [--timeout duration] [--tail lines]"))
+	}
+	pane := args[0]
+	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	states := fs.String("for", "idle,waiting,exited", "")
+	timeout := fs.Duration("timeout", 30*time.Minute, "")
+	tail := fs.Int("tail", 40, "")
+	if fs.Parse(args[1:]) != nil {
+		interactionError(fmt.Errorf("invalid-arguments"))
+	}
+	allowed := map[string]bool{}
+	for _, s := range strings.Split(*states, ",") {
+		s = strings.TrimSpace(s)
+		if s == "idle" || s == "waiting" || s == "exited" {
+			allowed[s] = true
+		} else {
+			interactionError(fmt.Errorf("invalid-state"))
+		}
+	}
+	if len(allowed) == 0 {
+		interactionError(fmt.Errorf("invalid-state"))
+	}
+	caller, _, wl, socket, cli, err := localCommandContext()
+	if err != nil {
+		interactionError(err)
+	}
+	if pane == caller {
+		interactionError(fmt.Errorf("own-pane"))
+	}
+	ctx := context.Background()
+	emitted := false
+	err = hire.RunWait(ctx, cli, socket, wl, pane, *tail, *timeout, func(r hire.WaitResult) error {
+		if r.Event != "timeout" && !allowed[r.Event] {
+			return hire.ErrWaitContinue
+		}
+		writeJSON(r)
+		emitted = true
+		return nil
+	}, config.LoadRuntime().HomeDir)
+	if emitted && (err == context.DeadlineExceeded || err == nil) {
+		if err == context.DeadlineExceeded {
+			os.Exit(2)
+		}
+		return
+	}
+	if err != nil {
+		if err == context.DeadlineExceeded {
+			writeJSON(map[string]any{"event": "timeout", "paneId": pane, "ts": time.Now().UTC().Format(time.RFC3339Nano)})
+			os.Exit(2)
+		}
+		interactionError(err)
+	}
+}
+func runAnswerCLI(args []string) {
+	if helpFlagRequested(args) {
+		fmt.Print(answerCLIHelpText)
+		return
+	}
+	if len(args) < 1 {
+		interactionError(fmt.Errorf("usage: answer <paneId> [--prompt id <n> [text] | -- <text>]"))
+	}
+	pane := args[0]
+	rest := args[1:]
+	promptID := ""
+	hasPrompt := false
+	number := 0
+	hasNumber := false
+	text := ""
+	if len(rest) > 0 && rest[0] == "--prompt" {
+		if len(rest) < 3 {
+			interactionError(fmt.Errorf("prompt-needs-option"))
+		}
+		promptID = rest[1]
+		hasPrompt = true
+		n, e := strconv.Atoi(rest[2])
+		if e != nil {
+			interactionError(fmt.Errorf("invalid-option"))
+		}
+		number = n
+		hasNumber = true
+		if len(rest) > 3 {
+			text = strings.Join(rest[3:], " ")
+		}
+	} else {
+		if len(rest) == 0 || rest[0] != "--" || len(rest) < 2 {
+			interactionError(fmt.Errorf("empty-text"))
+		}
+		text = strings.Join(rest[1:], " ")
+	}
+	_, _, wl, socket, cli, err := localCommandContext()
+	if err != nil {
+		interactionError(err)
+	}
+	result, err := hire.RunAnswer(context.Background(), cli, socket, wl, pane, "", promptID, number, text, hasNumber, hasPrompt, config.LoadRuntime().HomeDir)
+	if err != nil {
+		interactionError(err)
+	}
+	writeJSON(result)
+}
+
+func runDismissCLI(args []string) {
+	if helpFlagRequested(args) {
+		fmt.Print(dismissCLIHelpText)
+		return
+	}
+	if len(args) != 1 {
+		interactionError(fmt.Errorf("usage: dismiss <paneId>"))
+	}
+	pane := args[0]
+	caller, _, wl, socket, cli, err := localCommandContext()
+	if err != nil {
+		interactionError(err)
+	}
+	if pane == caller {
+		interactionError(fmt.Errorf("own-pane"))
+	}
+	if err := hire.RunDismiss(context.Background(), cli, socket, wl, pane, config.LoadRuntime().HomeDir); err != nil {
+		interactionError(err)
+	}
+	writeJSON(map[string]string{"status": "dismissed", "paneId": pane})
+}

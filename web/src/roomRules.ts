@@ -19,12 +19,12 @@
  * the answer is always the agent's home and nobody moves.
  */
 
-import type { RoomId } from './rooms'
+import type { RoomId, StaticRoomId } from './rooms'
 
-export const OFFICE: RoomId = 'main-office'
-export const MEETING_ROOM: RoomId = 'meeting-room'
-export const SERVER_ROOM: RoomId = 'server-room'
-export const LUNCH_ROOM: RoomId = 'lunch-room'
+export const OFFICE: StaticRoomId = 'main-office'
+export const MEETING_ROOM: StaticRoomId = 'meeting-room'
+export const SERVER_ROOM: StaticRoomId = 'server-room'
+export const LUNCH_ROOM: StaticRoomId = 'lunch-room'
 
 /**
  * A session goes to the meeting room once it runs this many workers at once.

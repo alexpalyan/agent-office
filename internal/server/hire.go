@@ -17,6 +17,10 @@ type HireService interface {
 	Acknowledge(hire.Ready) bool
 }
 
+type WorklaneHireOptions interface {
+	OptionsFor(context.Context, string) hire.Options
+}
+
 type HireDismisser interface {
 	HiredSessions() map[string]bool
 	IsOfficeHiredSession(string) bool
@@ -28,17 +32,25 @@ func (s *Server) handleGetHireOptions(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusOK, hire.Options{Reason: "hire-unavailable"})
 		return
 	}
+	if targeted, ok := s.hire.(WorklaneHireOptions); ok {
+		writeJSON(w, http.StatusOK, targeted.OptionsFor(r.Context(), r.URL.Query().Get("worklaneId")))
+		return
+	}
 	writeJSON(w, http.StatusOK, s.hire.Options(r.Context()))
 }
 
 func (s *Server) handlePostHire(w http.ResponseWriter, r *http.Request, body []byte) {
 	var request hire.Request
-	if !decodeStrictJSON(body, &request) || request.Agent == "" || request.Model == "" || request.Role == "" {
+	if !decodeStrictJSON(body, &request) || request.Agent == "" || request.Model == "" || request.Role == "" || request.WorklaneID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"reason": "bad-request"})
 		return
 	}
 	if s.hire == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "hire-unavailable"})
+		return
+	}
+	if request.WorklaneID != "" && s.worklanes != nil && !s.worklanes.Has(request.WorklaneID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"reason": "worklane-closed"})
 		return
 	}
 	started, err := s.hire.Start(r.Context(), request)
@@ -47,6 +59,8 @@ func (s *Server) handlePostHire(w http.ResponseWriter, r *http.Request, body []b
 		switch err.Error() {
 		case "agent-unavailable", "zentty-unavailable", "no-focused-worklane", "ambiguous-focused-worklane":
 			status = http.StatusConflict
+		case "worklane-closed", "ambiguous-worklane":
+			status = http.StatusBadRequest
 		case "split-failed", "launch-failed":
 			status = http.StatusBadGateway
 		case "launch-timeout":

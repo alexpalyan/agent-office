@@ -13,6 +13,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hire"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 type testHireService struct {
@@ -23,7 +24,9 @@ type testHireService struct {
 	dismissErr error
 }
 
-func (h *testHireService) Options(context.Context) hire.Options { return hire.Options{Available: true} }
+func (h *testHireService) Options(context.Context) hire.Options {
+	return hire.Options{Available: true, WorklaneID: "wl_01234567-89ab-cdef-0123-456789abcdef"}
+}
 func (h *testHireService) Start(_ context.Context, request hire.Request) (hire.Started, error) {
 	h.called = true
 	h.request = request
@@ -64,8 +67,15 @@ func TestHireRoutesRequireAuthAndStrictRequest(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest || fake.called {
 		t.Fatalf("unknown field response = %d, called = %v", badRec.Code, fake.called)
 	}
+	missingLane := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"claude","model":"default","role":"developer","task":"hello"}`))
+	missingLane.Header.Set("Authorization", "Bearer "+tokens.UIToken)
+	missingLaneRec := httptest.NewRecorder()
+	handler.ServeHTTP(missingLaneRec, missingLane)
+	if missingLaneRec.Code != http.StatusBadRequest || fake.called {
+		t.Fatalf("hire without worklaneId = %d, called = %v", missingLaneRec.Code, fake.called)
+	}
 
-	good := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"claude","model":"default","role":"developer","task":"hello"}`))
+	good := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"claude","model":"default","role":"developer","task":"hello","worklaneId":"wl_01234567-89ab-cdef-0123-456789abcdef"}`))
 	good.Header.Set("Authorization", "Bearer "+tokens.UIToken)
 	goodRec := httptest.NewRecorder()
 	handler.ServeHTTP(goodRec, good)
@@ -128,7 +138,7 @@ func TestPostHireRejectsModelOutsidePublishedList(t *testing.T) {
 	})
 	office := state.NewOffice(120, nil, nil, nil)
 	srv := New(config.Runtime{Host: "127.0.0.1", Port: 3334}, fstest.MapFS{"index.html": {Data: []byte("ok")}}, Options{Tokens: tokens, Office: office, Hire: hireService})
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"codex","model":"not-listed","role":"developer","task":""}`))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"codex","model":"not-listed","role":"developer","task":"","worklaneId":"wl_01234567-89ab-cdef-0123-456789abcdef"}`))
 	req.Header.Set("Authorization", "Bearer "+tokens.UIToken)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -154,11 +164,53 @@ func TestPostHireRejectsEffortOutsidePublishedList(t *testing.T) {
 		},
 	})
 	srv := New(config.Runtime{Host: "127.0.0.1", Port: 3334}, fstest.MapFS{"index.html": {Data: []byte("ok")}}, Options{Tokens: tokens, Office: state.NewOffice(120, nil, nil, nil), Hire: hireService})
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"claude","model":"opus","effort":"unlisted","role":"developer","task":""}`))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"claude","model":"opus","effort":"unlisted","role":"developer","task":"","worklaneId":"wl_01234567-89ab-cdef-0123-456789abcdef"}`))
 	req.Header.Set("Authorization", "Bearer "+tokens.UIToken)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"reason":"unknown-effort"`) {
 		t.Fatalf("unlisted effort response = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPostHireRejectsUnlistedWorklane(t *testing.T) {
+	tokens, err := auth.NewTokens()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &testHireService{}
+	catalog := zentty.NewWorklaneCatalog(t.TempDir(), func(string) (string, error) { return "", errors.New("no cli") })
+	srv := New(config.Runtime{Host: "127.0.0.1", Port: 3334}, fstest.MapFS{"index.html": {Data: []byte("ok")}}, Options{Tokens: tokens, Office: state.NewOffice(120, nil, nil, nil), Hire: fake, Worklanes: catalog})
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"claude","model":"default","role":"developer","task":"hello","worklaneId":"wl_01234567-89ab-cdef-0123-456789abcdef"}`))
+	req.Header.Set("Authorization", "Bearer "+tokens.UIToken)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || fake.called || !strings.Contains(rec.Body.String(), `"reason":"worklane-closed"`) {
+		t.Fatalf("unlisted Worklane response = %d %s; called=%v", rec.Code, rec.Body.String(), fake.called)
+	}
+}
+
+func TestGetSessionsHidesWorklaneFromReadOnlyClient(t *testing.T) {
+	tokens, err := auth.NewTokens()
+	if err != nil {
+		t.Fatal(err)
+	}
+	office := state.NewOffice(120, nil, nil, nil)
+	if _, msg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "local-session"}); msg != "" {
+		t.Fatal(msg)
+	}
+	office.SetSessionWorklaneIDs(map[string]string{"local-session": "wl_01234567-89ab-cdef-0123-456789abcdef"})
+	srv := New(config.Runtime{Host: "127.0.0.1", Port: 3334}, fstest.MapFS{"index.html": {Data: []byte("ok")}}, Options{Tokens: tokens, Office: office})
+	readOnly := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(readOnly, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3334/sessions", nil))
+	if strings.Contains(readOnly.Body.String(), "worklaneId") {
+		t.Fatalf("read-only sessions leaked Worklane: %s", readOnly.Body.String())
+	}
+	trustedReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3334/sessions", nil)
+	trustedReq.Header.Set("Authorization", "Bearer "+tokens.UIToken)
+	trusted := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(trusted, trustedReq)
+	if trusted.Code != http.StatusOK || !strings.Contains(trusted.Body.String(), "wl_01234567-89ab-cdef-0123-456789abcdef") {
+		t.Fatalf("trusted sessions missed Worklane: %d %s", trusted.Code, trusted.Body.String())
 	}
 }

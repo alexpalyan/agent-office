@@ -22,6 +22,7 @@ import { openRoomSet } from '../src/roomAccess'
 import { mainId } from '../src/mainState'
 import { createAgent, WALK_SPEED, BREAK_MIN_DESK_TIME, BREAK_DURATION } from '../src/agentManager'
 import { ROOMS_DEMO_SCRIPT, DEMO_LOOP_MS } from '../src/roomsDemo'
+import { buildRoomCatalog, doorToRoom, worklaneRoomId } from '../src/roomCatalog'
 import type { Agent } from '../src/types'
 
 // ---------------------------------------------------------------------------
@@ -201,6 +202,35 @@ describe('with no room open nothing changes', () => {
 // ---------------------------------------------------------------------------
 
 describe('a room change goes door, corridor, door', () => {
+  it('transfers between physical Worklane rooms through the shared office door', () => {
+    const lanes = [
+      { id: 'lane-a', order: 1, isFocused: false, room: 'A', paneCount: 1 },
+      { id: 'lane-b', order: 2, isFocused: false, room: 'B', paneCount: 1 },
+    ]
+    const catalog = buildRoomCatalog(lanes)
+    const from = worklaneRoomId('lane-a')
+    const to = worklaneRoomId('lane-b')
+    const e = env({ roomCatalog: catalog, openRooms: new Set([...ALL, from, to]) })
+    const worker = seated('lane-worker', 'developer', 'spot-3', { room: from, assignedRoom: from, worklaneId: 'lane-a' })
+    const target = catalog.get(to)!.agentSpots.find(item => item.id === 'spot-4')!
+    expect(doorToRoom(from, HUB_ROOM, catalog)).toEqual(doorToRoom(OFFICE_ROOM, HUB_ROOM))
+    expect(doorToRoom(HUB_ROOM, to, catalog)).toEqual(doorToRoom(HUB_ROOM, OFFICE_ROOM))
+
+    let { agent, transfer } = beginTransfer(worker, to, { x: target.x, y: target.y }, 'return', e)
+    expect(agent.targetPosition).toEqual(doorToRoom(from, HUB_ROOM, catalog))
+    let sawCorridor = false
+    for (let frame = 0; frame < 8000 && transfer; frame++) {
+      const next = stepTransfer(agent, transfer, DT, e)
+      agent = next.agent
+      transfer = next.transfer
+      if (agent.room === HUB_ROOM) sawCorridor = true
+    }
+    expect(sawCorridor).toBe(true)
+    expect(transfer).toBeNull()
+    expect(agent.room).toBe(to)
+    expect(agent.position).toEqual({ x: target.x, y: target.y })
+  })
+
   it('office to server room, leg by leg (the transfer on its own)', () => {
     const e = env()
     const rack = findSpot('srv-2')!.spot

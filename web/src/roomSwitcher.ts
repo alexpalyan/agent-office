@@ -11,8 +11,9 @@
  * plan at all, so an office without the extra rooms shows nothing new.
  */
 
-import type { Agent } from './types'
-import { ROOMS, HUB_ROOM, OFFICE_ROOM, type RoomId } from './rooms'
+import type { Agent, WorklaneInfo } from './types'
+import { ROOMS, HUB_ROOM, OFFICE_ROOM, type RoomId, type StaticRoomId } from './rooms'
+import { getRoom, isWorklaneRoomId, worklaneRoomId, type RoomCatalog } from './roomCatalog'
 import { roomOf } from './roomTransfer'
 import { t } from './i18n'
 import { roomName, roomShort } from './roomText'
@@ -34,7 +35,10 @@ export interface PlanDot {
 
 /** One room of the plan */
 export interface PlanRoom {
-  id: RoomId
+  id: string
+  worklaneId?: string
+  /** Full server caption, shown only to assistive technology and on hover. */
+  description?: string
   name: string
   /** The name on the plan's box, where there is room for one word */
   short: string
@@ -65,10 +69,18 @@ export interface SwitcherFacts {
   open: ReadonlySet<RoomId>
   /** The room the stage shows */
   view: RoomId
+  worklanes?: readonly WorklaneInfo[]
   /** Sessions with a permission card waiting in the chat column (src/permissions.ts) */
   pendingSessionIds?: readonly string[]
+  /** Worklane association for those sessions, including not-yet-seated sessions. */
+  pendingWorklaneBySession?: Readonly<Record<string, string>>
   /** The office is in incident mode (src/incident.ts): its room is in trouble whoever is in it */
   officeIncident?: boolean
+  roomCatalog?: RoomCatalog
+}
+
+export function worklaneSelectionAfterCatalogChange(wanted: string | null, worklaneIds: readonly string[]): string | null {
+  return wanted && worklaneIds.includes(wanted) ? wanted : null
 }
 
 /**
@@ -76,10 +88,10 @@ export interface SwitcherFacts {
  * corridor, so the plan and the corridor's picture agree.
  * @returns the ids of every room that has a door onto the corridor
  */
-export function planOrder(): RoomId[] {
+export function planOrder(): StaticRoomId[] {
   return [...ROOMS[HUB_ROOM].connections]
     .sort((a, b) => a.position.x - b.position.x)
-    .map(c => c.toRoom)
+    .map(c => c.toRoom as StaticRoomId)
 }
 
 /** Whether this agent, where it stands, needs a person */
@@ -107,31 +119,52 @@ function inTrouble(agent: Agent): boolean {
 export function switcherModel(agents: readonly Agent[], facts: SwitcherFacts): PlanRoom[] {
   const { open, view } = facts
   if (!open.has(HUB_ROOM)) return []
+  const lanes = facts.worklanes ?? []
   const pending = new Set(facts.pendingSessionIds ?? [])
   // Why: a card for a session with no Claude in the building (it has not been
   // seated yet) still waits on you; the office is where it will turn up
   const seated = new Set(agents.filter(a => a.sessionId && a.id === mainId(a.sessionId)).map(a => a.sessionId!))
-  const strayCard = [...pending].some(id => !seated.has(id))
+  const pendingWorklaneBySession = facts.pendingWorklaneBySession ?? {}
+  const hasVisibleLane = (id: string) => lanes.some(lane => lane.id === pendingWorklaneBySession[id])
+  const strayCard = [...pending].some(id => !seated.has(id) && !hasVisibleLane(id))
 
-  const ids = [...planOrder().filter(id => open.has(id)), HUB_ROOM]
+  const officeSide = planOrder().filter(id => id !== OFFICE_ROOM && id !== HUB_ROOM && open.has(id))
+  const ids: RoomId[] = [...officeSide, OFFICE_ROOM, ...lanes.map(lane => worklaneRoomId(lane.id)).filter(id => open.has(id)), HUB_ROOM]
   return ids.map(id => {
+    if (!isWorklaneRoomId(id)) return physicalRoom(agents, id, facts, pending, id === OFFICE_ROOM && strayCard)
+    const lane = lanes.find(item => worklaneRoomId(item.id) === id)
+    const associated = agents.filter(agent => agent.worklaneId === lane?.id)
+    const here = agents.filter(agent => roomOf(agent) === id)
+    const pendingHere = [...pending].some(sessionId => pendingWorklaneBySession[sessionId] === lane?.id && !seated.has(sessionId))
+    const def = getRoom(id, facts.roomCatalog)
+    return makeRoom(id, t('ui.rooms.worklaneRoom', { number: lane?.order ?? 0 }), here, {
+      worklaneId: lane?.id, description: def.description, current: view === id,
+    }, pending, pendingHere ? 'needs-you' : undefined, false, here, associated)
+  })
+}
+
+function physicalRoom(agents: readonly Agent[], id: RoomId, facts: SwitcherFacts, pending: ReadonlySet<string>, strayCard: boolean): PlanRoom {
     const here = agents.filter(a => roomOf(a) === id)
-    const dots = here.slice(0, MAX_DOTS).map(a => ({ id: a.id, color: a.color }))
+    return makeRoom(id, roomName(id), here, { current: id === facts.view }, pending, id === OFFICE_ROOM && facts.officeIncident ? 'trouble' : undefined, id === OFFICE_ROOM && strayCard)
+}
+
+function makeRoom(id: string, name: string, here: readonly Agent[], over: { worklaneId?: string; description?: string; current?: boolean }, pending: ReadonlySet<string>, extraMark?: RoomMark, strayCard = false, dotAgents: readonly Agent[] = here, markAgents: readonly Agent[] = here): PlanRoom {
+    const dots = dotAgents.slice(0, MAX_DOTS).map(a => ({ id: a.id, color: a.color }))
     let mark: RoomMark | null = null
-    if (here.some(inTrouble) || (id === OFFICE_ROOM && facts.officeIncident)) mark = 'trouble'
-    if (here.some(a => needsYou(a, pending)) || (id === OFFICE_ROOM && strayCard)) mark = 'needs-you'
+    if (markAgents.some(inTrouble) || extraMark === 'trouble') mark = 'trouble'
+    if (markAgents.some(a => needsYou(a, pending)) || extraMark === 'needs-you' || strayCard) mark = 'needs-you'
     return {
       id,
-      name: roomName(id),
-      short: roomShort(id),
+      ...over,
+      name,
+      short: over.worklaneId ? name : roomShort(id as RoomId),
       dots,
-      more: here.length - dots.length,
-      count: here.length,
+      more: dotAgents.length - dots.length,
+      count: dotAgents.length,
       mark,
-      current: id === view,
+      current: Boolean(over.current),
       place: id === HUB_ROOM ? 'hub' as const : 'room' as const,
     }
-  })
 }
 
 /**
@@ -154,5 +187,6 @@ export function viewableRoom(wanted: RoomId, open: ReadonlySet<RoomId>): RoomId 
 export function planRoomLabel(room: PlanRoom): string {
   const people = room.count === 0 ? t('ui.rooms.switcher.empty') : t('ui.rooms.switcher.people', { count: room.count })
   const mark = room.mark === 'needs-you' ? t('ui.rooms.switcher.needsYou') : room.mark === 'trouble' ? t('ui.rooms.switcher.trouble') : ''
-  return t('ui.rooms.switcher.label', { room: room.name, people }) + mark + (room.current ? t('ui.rooms.switcher.inView') : '')
+  const label = t('ui.rooms.switcher.label', { room: room.description ? `${room.name}, ${room.description}` : room.name, people })
+  return label + mark + (room.current ? t('ui.rooms.switcher.inView') : '')
 }

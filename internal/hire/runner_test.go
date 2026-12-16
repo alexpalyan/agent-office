@@ -2,6 +2,7 @@ package hire
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,6 +60,40 @@ func TestAgentExitCommands(t *testing.T) {
 	}
 }
 
+func TestFindAgentExecutablePrefersZenttyWrapperDirectories(t *testing.T) {
+	root := t.TempDir()
+	wrapperRoot := filepath.Join(root, "wrappers")
+	agentDir := filepath.Join(wrapperRoot, "codex")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(agentDir, "codex")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fallback := filepath.Join(root, "path-codex")
+	lookups := 0
+	got, err := findAgentExecutable("codex", []string{"ZENTTY_ALL_WRAPPER_BIN_DIRS=" + wrapperRoot}, func(name string) (string, error) { lookups++; return fallback, nil })
+	if err != nil || got != wrapper || lookups != 0 {
+		t.Fatalf("wrapped executable=%q err=%v PATH lookups=%d", got, err, lookups)
+	}
+}
+
+func TestFindAgentExecutableFallsBackToPath(t *testing.T) {
+	fallback := "/path/codex"
+	lookups := 0
+	got, err := findAgentExecutable("codex", []string{"ZENTTY_WRAPPER_BIN_DIRS=/not/a/wrapper"}, func(name string) (string, error) {
+		lookups++
+		if name != "codex" {
+			t.Fatalf("lookup name=%q", name)
+		}
+		return fallback, nil
+	})
+	if err != nil || got != fallback || lookups != 1 {
+		t.Fatalf("fallback executable=%q err=%v lookups=%d", got, err, lookups)
+	}
+}
+
 // TestRunAgentSignalHelper runs in subprocesses so the test can signal a whole
 // foreground process group without affecting the go test process.
 func TestRunAgentSignalHelper(t *testing.T) {
@@ -67,7 +102,15 @@ func TestRunAgentSignalHelper(t *testing.T) {
 		if err := os.Setenv("AGENT_OFFICE_SIGNAL_HELPER", "child"); err != nil {
 			t.Fatal(err)
 		}
-		if err := runAgent(os.Args[0], []string{"-test.run=^TestRunAgentSignalHelper$"}, os.Environ()); err != nil {
+		var err error
+		if home := os.Getenv("AGENT_OFFICE_SIGNAL_HOME"); home != "" {
+			err = runTrackedAgentWithBootTime(home, "claude", os.Getenv("ZENTTY_WORKLANE_ID"), os.Getenv("ZENTTY_PANE_ID"), os.Args[0], []string{"-test.run=^TestRunAgentSignalHelper$"}, os.Environ(), func() (time.Time, error) {
+				return time.Unix(1, 0).UTC(), nil
+			})
+		} else {
+			err = runAgent(os.Args[0], []string{"-test.run=^TestRunAgentSignalHelper$"}, os.Environ())
+		}
+		if err != nil {
 			t.Errorf("runAgent: %v", err)
 		}
 	case "child":
@@ -86,6 +129,84 @@ func TestRunAgentSignalHelper(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("child did not receive SIGINT")
 		}
+	}
+}
+
+func TestRunTrackedAgentKeepsRecordAfterWrapperSIGINT(t *testing.T) {
+	if testing.Short() || os.PathSeparator != '/' {
+		t.Skip("Unix subprocess signal test")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "office")
+	ready := filepath.Join(dir, "agent-ready")
+	disposition := filepath.Join(dir, "agent-sigint-disposition")
+	cli := filepath.Join(dir, "zentty")
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunAgentSignalHelper$")
+	cmd.Env = append(os.Environ(),
+		"AGENT_OFFICE_SIGNAL_HELPER=wrapper",
+		"AGENT_OFFICE_SIGNAL_HOME="+home,
+		"AGENT_OFFICE_SIGNAL_READY="+ready,
+		"AGENT_OFFICE_SIGNAL_DISPOSITION="+disposition,
+		"ZENTTY_CLI_BIN="+cli,
+		"ZENTTY_PANE_ID=pn_01234567-89ab-cdef-0123-456789abcdef",
+		"ZENTTY_PANE_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"ZENTTY_WORKLANE_ID=wl_01234567-89ab-cdef-0123-456789abcdef",
+		"ZENTTY_INSTANCE_SOCKET="+filepath.Join(dir, "zentty.sock"),
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(ready); err != nil {
+		t.Fatalf("agent did not become ready: %v; output: %s", err, output.String())
+	}
+	recordPath := filepath.Join(hiredRecordsDir(home), "pn_01234567-89ab-cdef-0123-456789abcdef.json")
+	var record hiredPaneRecord
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(recordPath); err == nil && json.Unmarshal(data, &record) == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if record.PID != cmd.Process.Pid || record.AgentPID <= 1 {
+		t.Fatalf("wrapper record = %#v; output: %s", record, output.String())
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(recordPath); err != nil {
+		t.Fatalf("SIGINT removed live agent record: %v", err)
+	}
+	if err := syscall.Kill(record.AgentPID, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("wrapper exit: %v; output: %s", err, output.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("tracked wrapper did not exit after its child")
+	}
+	if _, err := os.Lstat(recordPath); !os.IsNotExist(err) {
+		t.Fatalf("record not removed after agent exit: %v", err)
 	}
 }
 

@@ -13,7 +13,7 @@ describe('hire API authorization', () => {
     setUiToken(null)
     fetchMock.mockReset().mockImplementation(async (input: RequestInfo | URL) => ({
       ok: true,
-      json: async () => String(input).endsWith('/hire/options') ? options : started,
+      json: async () => String(input).includes('/hire/options') ? options : started,
     }))
     vi.stubGlobal('fetch', fetchMock)
   })
@@ -37,20 +37,27 @@ describe('hire API authorization', () => {
   it('sends the UI bearer token to POST /hire', async () => {
     setUiToken(UI_TOKEN)
 
-    await expect(hireAgent({ agent: 'claude', model: 'default', role: 'developer', task: 'hello' })).resolves.toEqual(started)
+    await expect(hireAgent({ agent: 'claude', model: 'default', role: 'developer', task: 'hello', worklaneId: started.worklaneId })).resolves.toEqual(started)
 
     expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:3334/hire',
       expect.objectContaining({
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${UI_TOKEN}` },
+        body: JSON.stringify({ agent: 'claude', model: 'default', role: 'developer', task: 'hello', worklaneId: started.worklaneId }),
       }),
     )
   })
 
   it('does not send either request until the UI token exists', async () => {
     await expect(loadHireOptions()).rejects.toThrow('unauthorized')
-    await expect(hireAgent({ agent: 'claude', model: 'default', role: 'developer', task: 'hello' })).rejects.toThrow('unauthorized')
+    await expect(hireAgent({ agent: 'claude', model: 'default', role: 'developer', task: 'hello', worklaneId: started.worklaneId })).rejects.toThrow('unauthorized')
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('requests options for the selected Worklane', async () => {
+    setUiToken(UI_TOKEN)
+    await loadHireOptions(started.worklaneId)
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(`http://127.0.0.1:3334/hire/options?worklaneId=${started.worklaneId}`)
   })
 })

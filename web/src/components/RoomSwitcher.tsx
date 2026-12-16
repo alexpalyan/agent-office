@@ -14,7 +14,7 @@
  */
 
 import React, { useRef } from 'react'
-import type { RoomId } from '../rooms'
+import { HUB_ROOM, OFFICE_ROOM, type RoomId } from '../rooms'
 import { planRoomLabel, type PlanRoom } from '../roomSwitcher'
 import { useT } from '../i18n'
 import '../styles/room-switcher.css'
@@ -24,19 +24,21 @@ interface RoomSwitcherProps {
   rooms: PlanRoom[]
   /** The user picked a room */
   onSelect: (room: RoomId) => void
+  onSelectWorklane: (id: string | null) => void
 }
 
 const MARK_TEXT: Record<NonNullable<PlanRoom['mark']>, string> = { 'needs-you': '!', trouble: '×' }
 
-const RoomButton: React.FC<{ room: PlanRoom; onSelect: (room: RoomId) => void }> = ({ room, onSelect }) => (
+const RoomButton: React.FC<{ room: PlanRoom; onChoose: (room: PlanRoom) => void }> = ({ room, onChoose }) => (
   <button
     type="button"
     className={`plan-room plan-${room.place}${room.current ? ' current' : ''}${room.mark ? ` mark-${room.mark}` : ''}`}
     aria-pressed={room.current}
     aria-label={planRoomLabel(room)}
     title={planRoomLabel(room)}
-    data-room={room.id}
-    onClick={() => onSelect(room.id)}
+    data-room={room.worklaneId ? undefined : room.id}
+    data-worklane={room.worklaneId}
+    onClick={() => onChoose(room)}
   >
     <span className="plan-name" aria-hidden="true">{room.short}</span>
     <span className="plan-dots" aria-hidden="true">
@@ -51,12 +53,12 @@ const RoomButton: React.FC<{ room: PlanRoom; onSelect: (room: RoomId) => void }>
  * The floor plan.
  * @returns the plan, or null when there is no room to switch to
  */
-export default function RoomSwitcher({ rooms, onSelect }: RoomSwitcherProps) {
+export default function RoomSwitcher({ rooms, onSelect, onSelectWorklane }: RoomSwitcherProps) {
   const ref = useRef<HTMLDivElement>(null)
   const tr = useT()
   if (rooms.length === 0) return null
-  const boxes = rooms.filter(r => r.place === 'room')
-  const hub = rooms.find(r => r.place === 'hub')
+  const boxes = rooms.filter(room => room.place === 'room')
+  const hub = rooms.find(room => room.place === 'hub')
 
   // Arrow keys walk the buttons in DOM order (boxes left to right, then the
   // corridor); Up / Down hop between the row of boxes and the corridor
@@ -87,9 +89,13 @@ export default function RoomSwitcher({ rooms, onSelect }: RoomSwitcherProps) {
       onKeyDown={onKeyDown}
     >
       <div className="plan-row">
-        {boxes.map(room => <RoomButton key={room.id} room={room} onSelect={onSelect} />)}
+        {boxes.map(room => <RoomButton key={room.id} room={room} onChoose={selected => {
+          if (selected.worklaneId) onSelectWorklane(selected.worklaneId)
+          else if (selected.id === OFFICE_ROOM) onSelectWorklane(null)
+          else onSelect(selected.id as RoomId)
+        }} />)}
       </div>
-      {hub && <RoomButton room={hub} onSelect={onSelect} />}
+      {hub && <RoomButton room={hub} onChoose={() => onSelect(HUB_ROOM)} />}
     </div>
   )
 }

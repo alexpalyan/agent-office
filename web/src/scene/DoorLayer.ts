@@ -6,7 +6,9 @@
 
 import { Container, Graphics } from 'pixi.js'
 import { GlowFilter } from 'pixi-filters'
-import { ROOMS, type RoomId } from '../rooms'
+import { type RoomId } from '../rooms'
+import type { RoomCatalog } from '../roomCatalog'
+import { getRoom } from '../roomCatalog'
 import { t as tr } from '../i18n'
 import { doorLabel, roomName } from '../roomText'
 import { PX_SCALE, pctToWorldX, pctToWorldY } from './coords'
@@ -40,8 +42,8 @@ export class DoorLayer extends Container {
     this.onOpen = onOpen
   }
 
-  update(room: RoomId, open: ReadonlySet<RoomId>, language: string): void {
-    const doors = ROOMS[room].connections.filter(c => c.door && open.has(c.toRoom))
+  update(room: RoomId, open: ReadonlySet<RoomId>, language: string, catalog?: RoomCatalog): void {
+    const doors = getRoom(room, catalog).connections.filter(c => c.door && open.has(c.toRoom))
     const key = `${room}:${language}:${doors.map(d => d.toRoom).join(',')}`
     if (key === this.lastKey) return
     this.lastKey = key
