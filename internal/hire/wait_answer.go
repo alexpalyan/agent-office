@@ -59,18 +59,21 @@ func (e *ScreenError) Error() string      { return e.Reason }
 func (e *ScreenError) ScreenText() string { return e.Screen }
 
 type targetPane struct {
-	ID             string `json:"id"`
-	Worklane       string `json:"worklaneID"`
-	Token          string `json:"controlToken"`
-	Status         string `json:"agentStatus"`
-	Agent          string `json:"agentTool"`
-	SessionID      string `json:"sessionId"`
-	RawAgentTool   string `json:"-"`
-	RawAgentStatus string `json:"-"`
-	HasRawTarget   bool   `json:"-"`
-	AgentPID       int    `json:"-"`
-	TranscriptPath string `json:"-"`
-	HiredRecord    bool   `json:"-"`
+	ID             string    `json:"id"`
+	Worklane       string    `json:"worklaneID"`
+	Token          string    `json:"controlToken"`
+	Status         string    `json:"agentStatus"`
+	Agent          string    `json:"agentTool"`
+	SessionID      string    `json:"sessionId"`
+	RawAgentTool   string    `json:"-"`
+	RawAgentStatus string    `json:"-"`
+	HasRawTarget   bool      `json:"-"`
+	AgentPID       int       `json:"-"`
+	TranscriptPath string    `json:"-"`
+	TranscriptRoot string    `json:"-"`
+	HiredRecord    bool      `json:"-"`
+	StateSource    string    `json:"-"`
+	LastAnswerAt   time.Time `json:"-"`
 }
 type eventRow struct {
 	Type     string         `json:"type"`
@@ -590,6 +593,8 @@ func readTargetWithHired(ctx context.Context, cli, socket, wl, pane, homeDir str
 	}
 	target.AgentPID = record.AgentPID
 	target.TranscriptPath = record.TranscriptPath
+	target.LastAnswerAt = record.LastAnswerAt
+	target.TranscriptRoot = homeDir
 	target.HiredRecord = true
 	if target.Agent == "" {
 		target.Agent = record.Agent
@@ -653,13 +658,14 @@ func runTarget(ctx context.Context, cli, socket string, args ...string) error {
 		}
 		if meta := controlLogMetaFromContext(ctx); meta != nil {
 			entry := controlLogEntry{
-				Proc:     meta.proc,
-				Op:       meta.op,
-				Pane:     meta.pane,
-				Worklane: meta.worklane,
-				Agent:    meta.agent,
-				Result:   result,
-				Reason:   reason,
+				Proc:        meta.proc,
+				Op:          meta.op,
+				Pane:        meta.pane,
+				Worklane:    meta.worklane,
+				Agent:       meta.agent,
+				StateSource: meta.stateSource,
+				Result:      result,
+				Reason:      reason,
 			}
 			if meta.hasTarget {
 				applyTargetFields(&entry, meta.target, meta.homeDir != "")
@@ -857,12 +863,13 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 	}
 	defer func() {
 		entry := controlLogEntry{
-			Proc:     "cli",
-			Op:       "wait",
-			Pane:     pane,
-			Worklane: wl,
-			Agent:    normalizeAgent(lastTarget.Agent),
-			Reason:   waitReason,
+			Proc:        "cli",
+			Op:          "wait",
+			Pane:        pane,
+			Worklane:    wl,
+			Agent:       normalizeAgent(lastTarget.Agent),
+			StateSource: lastTarget.StateSource,
+			Reason:      waitReason,
 		}
 		if retErr == nil {
 			entry.Result = "ok"
@@ -904,7 +911,7 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 		}
 		if err != nil {
 			if deadline.Err() != nil {
-				return emitTimeout(wrappedEmit, pane)
+				return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 			}
 			if err.Error() == "no-agent" && p.ID == pane && p.Agent == "" && p.Token != "" {
 				if noAgentSince.IsZero() {
@@ -965,7 +972,7 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 				if e == ErrWaitContinue {
 					waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
 					if deadline.Err() != nil {
-						return emitTimeout(wrappedEmit, pane)
+						return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 					}
 					continue
 				}
@@ -978,7 +985,7 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 				if e == ErrWaitContinue {
 					waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
 					if deadline.Err() != nil {
-						return emitTimeout(wrappedEmit, pane)
+						return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 					}
 					continue
 				}
@@ -986,17 +993,28 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 			default:
 				waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
 				if deadline.Err() != nil {
-					return emitTimeout(wrappedEmit, pane)
+					return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 				}
 				continue
 			}
 		}
+		if normalizeAgent(p.Agent) == "claude" {
+			resolveClaudeState(&p, screen)
+		}
+		if p.StateSource == "" {
+			p.StateSource = "zentty"
+		}
+		lastTarget = p
 		prompt, hasPrompt := promptForScreen(p.Agent, screen, p.Status == "needs-input")
 		if hasPrompt || p.Status == "needs-input" {
+			if p.RawAgentStatus == "" && p.StateSource != "transcript" {
+				p.StateSource = "screen"
+			}
+			lastTarget = p
 			if e := emitWait(wrappedEmit, deadline, pane, p, "waiting", tail, cli, socket, wl); e == ErrWaitContinue {
 				waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
 				if deadline.Err() != nil {
-					return emitTimeout(wrappedEmit, pane)
+					return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 				}
 				continue
 			} else {
@@ -1007,7 +1025,7 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 			if e := emitWait(wrappedEmit, deadline, pane, p, "idle", tail, cli, socket, wl); e == ErrWaitContinue {
 				waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
 				if deadline.Err() != nil {
-					return emitTimeout(wrappedEmit, pane)
+					return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 				}
 				continue
 			} else {
@@ -1015,11 +1033,11 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 			}
 		}
 		if deadline.Err() != nil {
-			return emitTimeout(wrappedEmit, pane)
+			return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 		}
 		waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
 		if deadline.Err() != nil {
-			return emitTimeout(wrappedEmit, pane)
+			return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 		}
 		_ = prompt
 	}
@@ -1070,8 +1088,14 @@ func sleepWaitBackoff(ctx context.Context, duration time.Duration) {
 	}
 }
 
-func emitTimeout(emit func(WaitResult) error, pane string) error {
-	_ = emit(WaitResult{Event: "timeout", PaneID: pane, TS: time.Now().UTC().Format(time.RFC3339Nano)})
+func emitTimeoutForTarget(emit func(WaitResult) error, pane string, p targetPane, tail int, cli, socket, wl string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	screen := ""
+	if p.Token != "" {
+		screen, _ = readScreen(ctx, cli, socket, wl, pane, p.Token, tail)
+	}
+	_ = emit(WaitResult{Event: "timeout", PaneID: pane, Agent: normalizeAgent(p.Agent), TS: time.Now().UTC().Format(time.RFC3339Nano), Screen: screen, LastReply: lastReply(p, screen)})
 	return context.DeadlineExceeded
 }
 func emitWait(emit func(WaitResult) error, ctx context.Context, pane string, p targetPane, event string, tail int, cli, socket, wl string) error {
@@ -1081,8 +1105,18 @@ func emitWait(emit func(WaitResult) error, ctx context.Context, pane string, p t
 		fullScreen = full
 	}
 	res := WaitResult{Event: event, PaneID: pane, Agent: normalizeAgent(p.Agent), TS: time.Now().UTC().Format(time.RFC3339Nano), LastReply: lastReply(p, fullScreen), Screen: screen}
+	if p.StateSource == "" {
+		p.StateSource = "zentty"
+	}
 	if event == "waiting" {
-		if prompt, ok := promptForScreen(p.Agent, fullScreen, true); ok {
+		prompt, ok := screenPrompt{}, false
+		if normalizeAgent(p.Agent) == "gemini" {
+			prompt, ok = resolveGeminiAskUserPrompt(p.TranscriptPath, fullScreen)
+		}
+		if !ok {
+			prompt, ok = promptForScreen(p.Agent, fullScreen, true)
+		}
+		if ok {
 			res.Question = prompt.Question
 			res.Command = prompt.Command
 			res.Options = prompt.Options
@@ -1149,6 +1183,13 @@ func lastCodexReply(screen string) string {
 }
 
 func lastReply(p targetPane, screen string) string {
+	if normalizeAgent(p.Agent) == "claude" {
+		if path, roots := claudeTranscriptPath(p); path != "" {
+			if reply := transcript.ReadClaudeLastReply(path, roots); reply != "" {
+				return reply
+			}
+		}
+	}
 	if normalizeAgent(p.Agent) == "gemini" {
 		_, reply, _ := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC())
 		return reply
@@ -1323,24 +1364,26 @@ func logAnswerOutcome(meta *controlLogMeta, reason string, err error) {
 	}
 	if err == nil {
 		writeControlLog(meta.homeDir, controlLogEntry{
-			Proc:     meta.proc,
-			Op:       meta.op,
-			Pane:     meta.pane,
-			Worklane: meta.worklane,
-			Agent:    meta.agent,
-			Result:   "ok",
-			Reason:   reason,
+			Proc:        meta.proc,
+			Op:          meta.op,
+			Pane:        meta.pane,
+			Worklane:    meta.worklane,
+			Agent:       meta.agent,
+			StateSource: meta.stateSource,
+			Result:      "ok",
+			Reason:      reason,
 		})
 		return
 	}
 	entry := controlLogEntry{
-		Proc:     meta.proc,
-		Op:       meta.op,
-		Pane:     meta.pane,
-		Worklane: meta.worklane,
-		Agent:    meta.agent,
-		Result:   err.Error(),
-		Reason:   reason,
+		Proc:        meta.proc,
+		Op:          meta.op,
+		Pane:        meta.pane,
+		Worklane:    meta.worklane,
+		Agent:       meta.agent,
+		StateSource: meta.stateSource,
+		Result:      err.Error(),
+		Reason:      reason,
 	}
 	if meta.hasTarget {
 		applyTargetFields(&entry, meta.target, meta.homeDir != "")
@@ -1352,9 +1395,16 @@ func logAnswerOutcome(meta *controlLogMeta, reason string, err error) {
 }
 
 func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string, promptExpected string, number int, text string, hasNumber, hasPrompt bool, op, homeDir string) (answerResult, *controlLogMeta, string, error) {
+	proc := "cli"
+	if parent := controlLogMetaFromContext(ctx); parent != nil {
+		proc = parent.proc
+		if parent.proc == "server" {
+			op = parent.op
+		}
+	}
 	meta := &controlLogMeta{
 		homeDir:  homeDir,
-		proc:     "cli",
+		proc:     proc,
 		op:       op,
 		pane:     pane,
 		worklane: wl,
@@ -1385,7 +1435,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	if os.Getenv("ZENTTY_PANE_ID") == pane {
 		return answerResult{}, meta, "own-pane", errors.New("own-pane")
 	}
-	if os.Getenv("AGENT_OFFICE_HIRED") == "1" {
+	if os.Getenv("AGENT_OFFICE_HIRED") == "1" && proc != "server" {
 		return answerResult{}, meta, "hired-cannot-answer", errors.New("hired-cannot-answer")
 	}
 	screen, err := readScreen(ctx, cli, socket, wl, pane, p.Token, 80)
@@ -1416,7 +1466,10 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			}
 			return answerResult{}, meta, "gemini-composer", errors.New("agent-busy")
 		case geminiWaiting:
-			prompt, menu = promptForScreen(agent, screen, true)
+			prompt, menu = resolveGeminiAskUserPrompt(p.TranscriptPath, screen)
+			if !menu {
+				prompt, menu = promptForScreen(agent, screen, true)
+			}
 			meta.menu = menu
 			if !menu {
 				return answerResult{}, meta, "gemini-waiting-no-menu", errors.New("agent-busy")
@@ -1430,6 +1483,11 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			return answerResult{}, meta, "gemini-state-unknown", errors.New("agent-busy")
 		}
 	} else {
+		if strings.EqualFold(agent, "claude") {
+			resolveClaudeState(&p, screen)
+			meta.stateSource = p.StateSource
+			meta.target = p
+		}
 		prompt, menu = promptForScreen(agent, screen, p.Status == "needs-input")
 		meta.menu = menu
 	}
@@ -1442,6 +1500,13 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	}
 	if hasPrompt && (!menu || pid != promptExpected) {
 		return answerResult{}, meta, "prompt-changed", errors.New("prompt-changed")
+	}
+	if menu && normalizeAgent(agent) == "gemini" && len(prompt.Options) == 0 && hasNumber {
+		return answerResult{}, meta, "prompt-changed", errors.New("prompt-changed")
+	}
+	if menu && !hasNumber && strings.EqualFold(agent, "gemini") && strings.TrimSpace(text) != "" && len(prompt.Options) > 0 && prompt.Options[len(prompt.Options)-1].Text {
+		hasNumber = true
+		number = prompt.Options[len(prompt.Options)-1].N
 	}
 	if menu && !hasNumber {
 		return answerResult{}, meta, "prompt-needs-option", errors.New("prompt-needs-option")
@@ -1457,7 +1522,14 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			return answerResult{}, meta, "empty-text", errors.New("empty-text")
 		}
 		codex := strings.EqualFold(agent, "codex")
-		force := false
+		force := strings.EqualFold(agent, "claude") && p.StateSource == "transcript" && p.Status == "idle"
+		if strings.EqualFold(agent, "claude") && force && p.HiredRecord {
+			at := time.Now().UTC()
+			if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, at) {
+				return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")
+			}
+			p.LastAnswerAt = at
+		}
 		if geminiNeedsInput {
 			force = !resetGeminiNeedsInput(ctx, cli, socket, wl, pane, p, screen, homeDir)
 		}
@@ -1496,7 +1568,13 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		if readErr != nil {
 			return answerResult{}, meta, "menu-read-screen-failed", readErr
 		}
-		current, ok := promptForScreen(agent, fresh, true)
+		current, ok := screenPrompt{}, false
+		if normalizeAgent(agent) == "gemini" {
+			current, ok = resolveGeminiAskUserPrompt(p.TranscriptPath, fresh)
+		}
+		if !ok {
+			current, ok = promptForScreen(agent, fresh, true)
+		}
 		meta.screen = fresh
 		meta.menu = ok
 		if !ok || promptID(current) != pid {
@@ -1527,7 +1605,13 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	if readErr != nil {
 		return answerResult{}, meta, "menu-read-screen-failed", readErr
 	}
-	current, ok := promptForScreen(agent, fresh, true)
+	current, ok := screenPrompt{}, false
+	if normalizeAgent(agent) == "gemini" {
+		current, ok = resolveGeminiAskUserPrompt(p.TranscriptPath, fresh)
+	}
+	if !ok {
+		current, ok = promptForScreen(agent, fresh, true)
+	}
 	meta.screen = fresh
 	meta.menu = ok
 	if !ok || promptID(current) != pid || current.Selected != idx {
@@ -1538,6 +1622,15 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			return answerResult{}, meta, "menu-send-key-busy", err
 		}
 		return answerResult{}, meta, "menu-send-key-failed", err
+	}
+	if normalizeAgent(agent) == "gemini" && prompt.Options[idx].Text && text != "" {
+		if err = sendText(ctx, cli, socket, wl, pane, p.Token, text, false, true, "", false, homeDir); err != nil {
+			return answerResult{}, meta, "gemini-custom-text-failed", err
+		}
+		if err = sendKey(ctx, cli, socket, wl, pane, p.Token, "Enter", true); err != nil {
+			return answerResult{}, meta, "gemini-custom-enter-failed", err
+		}
+		return answerResult{Status: "answered", PaneID: pane, PromptID: pid}, meta, "answered", nil
 	}
 	if normalizeAgent(agent) == "gemini" {
 		changed, exited := waitGeminiMenuChange(ctx, cli, socket, wl, pane, pid, 5*time.Second, homeDir)

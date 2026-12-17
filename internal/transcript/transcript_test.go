@@ -179,3 +179,55 @@ func TestReadTailForFiltersToolsBeforeEntryLimit(t *testing.T) {
 }
 
 func int64Ptr(value int64) *int64 { return &value }
+
+func TestReadClaudeLastReplyKeepsFullMainTurn(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "session.jsonl")
+	rows := []string{
+		`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"go"}]}}`,
+		`{"type":"assistant","message":{"id":"a","content":[{"type":"text","text":"First\n  paragraph"},{"type":"tool_use","name":"Read"}]}}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ignored"}]}}`,
+		`{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"side"}]}}`,
+		`{"type":"assistant","message":{"id":"b","content":[{"type":"text","text":"Second"}]}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(rows, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadClaudeLastReply(path, []string{root}); got != "First\n  paragraph\n\nSecond" {
+		t.Fatalf("reply = %q", got)
+	}
+	if got := ReadClaudeLastReply(filepath.Join(root, "missing.jsonl"), []string{root}); got != "" {
+		t.Fatalf("missing reply = %q", got)
+	}
+}
+
+func TestReadClaudeLastReplyClampsAt64KiB(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "session.jsonl")
+	large := strings.Repeat("x", ClaudeReplyMaxBytes+100)
+	line := `{"type":"assistant","message":{"content":[{"type":"text","text":"` + large + `"}]}}`
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadClaudeLastReply(path, []string{root})
+	if !strings.HasSuffix(got, "…") || len(got) > ClaudeReplyMaxBytes {
+		t.Fatalf("reply size=%d suffix=%q", len(got), got[len(got)-3:])
+	}
+}
+
+func TestClaudeLastTurnEndedUsesLatestMainChainRow(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "session.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"assistant","message":{"stop_reason":"end_turn"}}`+"\n"+`{"type":"assistant","isSidechain":true,"message":{"stop_reason":"tool_use"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !ClaudeLastTurnEnded(path, []string{root}) {
+		t.Fatal("sidechain changed main-chain end_turn")
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"assistant","message":{"stop_reason":"end_turn"}}`+"\n"+`{"type":"assistant","message":{"stop_reason":"tool_use"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ClaudeLastTurnEnded(path, []string{root}) {
+		t.Fatal("unfinished latest turn reported ended")
+	}
+}

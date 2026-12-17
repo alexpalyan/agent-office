@@ -247,6 +247,8 @@ func TestReadTargetUsesValidHiredRecordWhenZenttyOmitsAgentTool(t *testing.T) {
 }
 
 func TestWaitAndAnswerCanUseValidHiredRecordWhenAgentToolIsMissing(t *testing.T) {
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	t.Setenv("ZENTTY_PANE_ID", "")
 	home := t.TempDir()
 	boot, err := systemBootTime()
 	if err != nil {

@@ -16,24 +16,29 @@ var dismissalPrefix = regexp.MustCompile(`(?i)^\s*(?:●\s*)?(no|cancel|deny|rej
 // RunDismiss sends the agent's native exit command, then escalates to SIGTERM
 // only while the same valid hired record and child PID are still present.
 func RunDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir string) error {
+	return runDismiss(ctx, cli, socket, worklaneID, paneID, homeDir, true, "cli", "dismiss")
+}
+
+func runDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir string, enforceCaller bool, proc, op string) error {
 	meta := &controlLogMeta{
 		homeDir:  homeDir,
-		proc:     "cli",
-		op:       "dismiss",
+		proc:     proc,
+		op:       op,
 		pane:     paneID,
 		worklane: worklaneID,
 	}
+	ctx = withControlLogMeta(ctx, meta)
 	if !validPaneID(paneID) {
 		err := errors.New("invalid-pane")
 		logAnswerOutcome(meta, "invalid-pane", err)
 		return err
 	}
-	if os.Getenv("AGENT_OFFICE_HIRED") == "1" {
+	if enforceCaller && os.Getenv("AGENT_OFFICE_HIRED") == "1" {
 		err := errors.New("hired-cannot-dismiss")
 		logAnswerOutcome(meta, "hired-cannot-dismiss", err)
 		return err
 	}
-	if paneID == os.Getenv("ZENTTY_PANE_ID") {
+	if enforceCaller && paneID == os.Getenv("ZENTTY_PANE_ID") {
 		err := errors.New("own-pane")
 		logAnswerOutcome(meta, "own-pane", err)
 		return err
@@ -75,6 +80,18 @@ func RunDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 	}
 	meta.hasScreen = true
 	meta.screen = screen
+	if agent == "claude" {
+		resolveClaudeState(&target, screen)
+		meta.stateSource = target.StateSource
+		meta.target = target
+	}
+	if agent == "gemini" {
+		state, _, known := geminiTranscriptSnapshot(target.TranscriptPath, screen, time.Now().UTC())
+		if known && state == geminiIdle && target.Status == "needs-input" {
+			_ = resetGeminiNeedsInput(ctx, cli, socket, worklaneID, paneID, target, screen, homeDir)
+			target.Status = "idle"
+		}
+	}
 	if prompt, hasMenu := promptForScreen(agent, screen, target.Status == "needs-input"); hasMenu {
 		meta.menu = true
 		cancelNumber := dismissalOption(prompt.Options)
@@ -85,49 +102,63 @@ func RunDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 			return outErr
 		}
 		if _, innerMeta, innerReason, err := runAnswerWithMeta(ctx, cli, socket, worklaneID, paneID, agent, promptID(prompt), cancelNumber, "", true, true, "dismiss", homeDir); err != nil {
+			meta.stateSource = innerMeta.stateSource
 			undoMark()
 			logAnswerOutcome(innerMeta, innerReason, err)
 			return err
 		}
 	}
 	if _, innerMeta, innerReason, err := runAnswerWithMeta(ctx, cli, socket, worklaneID, paneID, agent, "", 0, exitCommand, false, false, "dismiss", homeDir); err != nil {
+		meta.stateSource = innerMeta.stateSource
+		if err.Error() == "agent-busy" || err.Error() == "zentty-failed" {
+			if killErr := signalDismissedAgent(ctx, cli, socket, worklaneID, paneID, homeDir, marked.AgentPID); killErr == nil {
+				logAnswerOutcome(meta, dismissSuccessReason(meta, "dismissed-sigterm-after-busy"), nil)
+				return nil
+			}
+		}
 		if !dismissed(ctx, cli, socket, worklaneID, paneID, marked.AgentPID) {
 			undoMark()
 			logAnswerOutcome(innerMeta, innerReason, err)
 			return err
 		}
-		logAnswerOutcome(meta, "dismissed-after-send-error", nil)
+		logAnswerOutcome(meta, dismissSuccessReason(meta, "dismissed-after-send-error"), nil)
 		return nil
 	}
 	if waitDismissed(ctx, cli, socket, worklaneID, paneID, marked.AgentPID, dismissAgentGracePeriod) {
-		logAnswerOutcome(meta, "dismissed", nil)
+		logAnswerOutcome(meta, dismissSuccessReason(meta, "dismissed"), nil)
 		return nil
 	}
 
-	// Revalidate the private record, pane and exact child PID immediately before
-	// signalling, so a stale or replaced PID is never used.
+	if err := signalDismissedAgent(ctx, cli, socket, worklaneID, paneID, homeDir, marked.AgentPID); err != nil {
+		logAnswerOutcome(meta, err.Error(), err)
+		return err
+	}
+	logAnswerOutcome(meta, dismissSuccessReason(meta, "dismissed-sigterm"), nil)
+	return nil
+}
+
+func dismissSuccessReason(meta *controlLogMeta, cliReason string) string {
+	if meta != nil && meta.proc == "server" {
+		return "server-dismissed"
+	}
+	return cliReason
+}
+
+func signalDismissedAgent(ctx context.Context, cli, socket, worklaneID, paneID, homeDir string, expectedPID int) error {
 	current, valid := readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID)
-	if !valid || current.AgentPID != marked.AgentPID || !processIsAlive(current.AgentPID) {
-		if waitDismissed(ctx, cli, socket, worklaneID, paneID, marked.AgentPID, dismissTermGracePeriod) {
-			logAnswerOutcome(meta, "dismissed", nil)
+	if !valid || current.AgentPID != expectedPID || !processIsAlive(current.AgentPID) {
+		if waitDismissed(ctx, cli, socket, worklaneID, paneID, expectedPID, dismissTermGracePeriod) {
 			return nil
 		}
-		outErr := errors.New("dismiss-failed")
-		logAnswerOutcome(meta, "dismiss-stale-or-dead", outErr)
-		return outErr
+		return errors.New("dismiss-stale-or-dead")
 	}
 	if err := syscall.Kill(current.AgentPID, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		outErr := errors.New("dismiss-failed")
-		logAnswerOutcome(meta, "dismiss-sigterm-failed", outErr)
-		return outErr
+		return errors.New("dismiss-sigterm-failed")
 	}
-	if waitDismissed(ctx, cli, socket, worklaneID, paneID, marked.AgentPID, dismissTermGracePeriod) {
-		logAnswerOutcome(meta, "dismissed-sigterm", nil)
+	if waitDismissed(ctx, cli, socket, worklaneID, paneID, expectedPID, dismissTermGracePeriod) {
 		return nil
 	}
-	outErr := errors.New("dismiss-failed")
-	logAnswerOutcome(meta, "dismiss-sigterm-timeout", outErr)
-	return outErr
+	return errors.New("dismiss-sigterm-timeout")
 }
 
 func dismissalOption(options []WaitOption) int {

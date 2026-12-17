@@ -373,6 +373,109 @@ func TestResolvedClaudeMenuIsNotWaiting(t *testing.T) {
 	}
 }
 
+func TestClaudeTranscriptStateAndReplyUseBoundedTrustedPath(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "session.jsonl")
+	content := `{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"A long answer"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := targetPane{Agent: "claude", TranscriptPath: path, TranscriptRoot: home}
+	if !resolveClaudeState(&p, "plain screen") || p.StateSource != "transcript" {
+		t.Fatal("expected completed Claude turn")
+	}
+	if got := lastReply(p, "screen fallback"); got != "A long answer" {
+		t.Fatalf("lastReply = %q", got)
+	}
+	outside := targetPane{Agent: "claude", TranscriptPath: path, TranscriptRoot: t.TempDir()}
+	if resolveClaudeState(&outside, "plain screen") || outside.StateSource == "transcript" {
+		t.Fatal("transcript outside allowed root was trusted")
+	}
+}
+
+func TestClaudeMenuOverridesIdleStatusAndCompletedTranscript(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "session.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"assistant","message":{"stop_reason":"end_turn"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := targetPane{Agent: "claude", Status: "idle", RawAgentStatus: "idle", TranscriptPath: path, TranscriptRoot: home}
+	if resolveClaudeState(&p, "Ask · Color\n\nWhat color?\n❯ 1. Red\n  2. Blue") {
+		t.Fatal("menu was resolved as idle")
+	}
+	if p.StateSource != "screen" {
+		t.Fatalf("state source = %q, want screen", p.StateSource)
+	}
+}
+
+func TestRunAnswerUsesClaudeTranscriptWhenZenttyStatusIsMissing(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	for _, tc := range []struct{ name, stopReason, wantErr string }{
+		{name: "completed transcript permits forced send", stopReason: "end_turn"},
+		{name: "unfinished transcript stays busy", stopReason: "tool_use", wantErr: "agent-busy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			transcriptPath := filepath.Join(home, "session.jsonl")
+			transcriptLine := `{"type":"assistant","message":{"stop_reason":"` + tc.stopReason + `","content":[{"type":"text","text":"reply"}]}}` + "\n"
+			if err := os.WriteFile(transcriptPath, []byte(transcriptLine), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			boot, err := systemBootTime()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeHiredPaneRecord(home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: transcriptPath}); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			cli := filepath.Join(dir, "zentty")
+			state := filepath.Join(dir, "state")
+			sent := filepath.Join(dir, "sent")
+			if err := os.WriteFile(state, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") printf 'Claude ready\n' ;;
+  "pane send") echo "$*" > %q; printf running > %q ;;
+  *) exit 0 ;;
+esac
+`, testHiredPane, testHiredWL, strings.Repeat("a", 64), state, testHiredPane, testHiredWL, sent, state)
+			if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, err = RunAnswer(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, "", "", 0, "hello", false, false, home)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("RunAnswer err=%v, want %s", err, tc.wantErr)
+				}
+				if _, statErr := os.Stat(sent); !os.IsNotExist(statErr) {
+					t.Fatalf("unfinished turn sent text: %v", statErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RunAnswer err=%v", err)
+			}
+			data, err := os.ReadFile(sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), "pane send --force") {
+				t.Fatalf("send did not force through stale Zentty state: %q", data)
+			}
+			entries := readControlLogEntries(t, home)
+			if len(entries) == 0 || entries[len(entries)-1].StateSource != "transcript" {
+				t.Fatalf("state source log = %#v", entries)
+			}
+		})
+	}
+}
+
 func TestWaitAndAnswerRejectPaneWithoutAgentTool(t *testing.T) {
 	p := targetPane{ID: "pn_11111111-1111-1111-1111-111111111111", Worklane: "wl_11111111-1111-1111-1111-111111111111", Token: "token", Status: "idle"}
 	err := validateTargetPane(p, p.Worklane)

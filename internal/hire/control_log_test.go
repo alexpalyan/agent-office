@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -333,27 +334,64 @@ esac
 }
 
 func TestDismissSessionLogsZenttyOutputOnBusyAndSuccess(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	oldBoot := systemBootTime
+	boot := time.Unix(1_700_000_000, 0).UTC()
+	systemBootTime = func() (time.Time, error) { return boot, nil }
+	t.Cleanup(func() { systemBootTime = oldBoot })
+	oldAgentGrace, oldTermGrace := dismissAgentGracePeriod, dismissTermGracePeriod
+	dismissAgentGracePeriod, dismissTermGracePeriod = 50*time.Millisecond, time.Second
+	t.Cleanup(func() { dismissAgentGracePeriod, dismissTermGracePeriod = oldAgentGrace, oldTermGrace })
 	home := t.TempDir()
-	sessionID := "codex-session-secret-id"
+	sessionID := "claude-session-secret-id"
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "zentty")
-	script := fmt.Sprintf(`#!/bin/sh
-echo "cannot send /exit while mid-turn approval pending (token=%s)" >&2
-exit 2
-`, testLogToken)
-	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+	child := exec.Command("/bin/sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	childDone := make(chan error, 1)
+	go func() { childDone <- child.Wait() }()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		select {
+		case <-childDone:
+		case <-time.After(time.Second):
+		}
+	})
+	transcriptPath := filepath.Join(home, "session.jsonl")
+	if err := os.WriteFile(transcriptPath, []byte(`{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	secretSocket := filepath.Join(dir, "secret-dir", "zentty.sock")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"","agentStatus":""}]\n' ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") printf 'Claude ready\n' ;;
+  "pane send") echo 'cannot send while stale agent is busy' >&2; exit 2 ;;
+  *) exit 0 ;;
+esac
+`, testLogPane, testLogWorklane, testLogToken, testLogPane, testLogWorklane)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, targetErr := readTarget(context.Background(), cli, secretSocket, testLogWorklane, testLogPane); targetErr != nil && targetErr.Error() != "no-agent" {
+		t.Fatalf("fake Zentty target preflight failed: %v\n%s", targetErr, script)
+	}
 	if err := zentty.WritePane(home, zentty.PaneRecord{
 		SessionID:  sessionID,
-		Tool:       "codex",
+		Tool:       "claude",
 		PaneID:     testLogPane,
 		Token:      testLogToken,
 		Socket:     secretSocket,
 		WorklaneID: testLogWorklane,
 		CLI:        cli,
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, testLogPane, hiredPaneRecord{Agent: "claude", WorklaneID: testLogWorklane, PID: os.Getpid(), AgentPID: child.Process.Pid, BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: transcriptPath}); err != nil {
 		t.Fatal(err)
 	}
 	svc := NewService(home, "/bin/agent-office", 3434, Dependencies{
@@ -364,15 +402,20 @@ exit 2
 		LaunchID:   strings.Repeat("a", 32),
 		PaneID:     testLogPane,
 		WorklaneID: testLogWorklane,
-		Agent:      "codex",
+		Agent:      "claude",
 		CreatedAt:  time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	err := svc.DismissSession(context.Background(), sessionID)
-	if err == nil || err.Error() != "agent-busy" {
-		t.Fatalf("DismissSession err=%v, want agent-busy", err)
+	if err != nil {
+		t.Fatalf("DismissSession err=%v", err)
+	}
+	select {
+	case <-childDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server dismiss did not signal the hired agent")
 	}
 
 	rawBytes, readErr := os.ReadFile(filepath.Join(home, "logs", "control.log"))
@@ -380,41 +423,22 @@ exit 2
 		t.Fatal(readErr)
 	}
 	raw := string(rawBytes)
-	if strings.Contains(raw, testLogToken) || strings.Contains(raw, sessionID) || strings.Contains(raw, secretSocket) {
+	if strings.Contains(raw, testLogToken) || strings.Contains(raw, sessionID) || strings.Contains(raw, secretSocket) || strings.Contains(raw, `"/exit"`) {
 		t.Fatalf("panes/ secret leaked into control.log: %s", raw)
-	}
-	if strings.Contains(raw, `"/exit"`) {
-		t.Fatalf("exit command text leaked in zenttyArgs: %s", raw)
 	}
 
 	entries := readControlLogEntries(t, home)
-	if len(entries) != 1 {
-		t.Fatalf("entries len = %d, want 1", len(entries))
+	if len(entries) < 2 {
+		t.Fatalf("entries len = %d, want command and dismissal records", len(entries))
 	}
-	e := entries[0]
-	if e.Proc != "server" || e.Op != "server-dismiss" || e.Result != "agent-busy" || e.Reason != "server-dismiss-send-failed" {
-		t.Fatalf("entry = %#v", e)
+	for _, e := range entries {
+		if e.Proc != "server" || e.Op != "server-dismiss" {
+			t.Fatalf("server dismiss log = %#v", e)
+		}
 	}
-	if e.ZenttyExitCode == nil || *e.ZenttyExitCode != 2 {
-		t.Fatalf("zenttyExitCode = %v, want 2", e.ZenttyExitCode)
-	}
-	if e.ZenttyOutput == nil || !strings.Contains(*e.ZenttyOutput, "mid-turn approval pending") {
-		t.Fatalf("zenttyOutput = %v", e.ZenttyOutput)
-	}
-	if e.TextLen == nil || *e.TextLen != len("/exit") {
-		t.Fatalf("textLen = %v, want %d", e.TextLen, len("/exit"))
-	}
-
-	// Now succeed and verify ok log.
-	if err := os.WriteFile(cli, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.DismissSession(context.Background(), sessionID); err != nil {
-		t.Fatalf("DismissSession success err=%v", err)
-	}
-	entries = readControlLogEntries(t, home)
-	if len(entries) != 2 || entries[1].Result != "ok" || entries[1].Reason != "server-dismissed" || len(entries[1].ScreenTail) != 0 {
-		t.Fatalf("entries after success = %#v", entries)
+	last := entries[len(entries)-1]
+	if last.Result != "ok" || last.Reason != "server-dismissed" || last.StateSource != "transcript" {
+		t.Fatalf("final server dismiss entry = %#v", last)
 	}
 }
 
@@ -464,11 +488,24 @@ func TestRunDismissAndRunWaitControlLog(t *testing.T) {
 	t.Cleanup(func() { systemBootTime = oldBoot })
 
 	home := t.TempDir()
+	child := exec.Command("/bin/sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	childDone := make(chan error, 1)
+	go func() { childDone <- child.Wait() }()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		select {
+		case <-childDone:
+		case <-time.After(time.Second):
+		}
+	})
 	if err := writeHiredPaneRecord(home, testLogPane, hiredPaneRecord{
 		Agent:      "codex",
 		WorklaneID: testLogWorklane,
 		PID:        os.Getpid(),
-		AgentPID:   os.Getpid(),
+		AgentPID:   child.Process.Pid,
 		BootTime:   boot,
 		CreatedAt:  time.Now().UTC(),
 	}); err != nil {
@@ -490,15 +527,20 @@ esac
 	}
 
 	err := RunDismiss(context.Background(), cli, "/tmp/zentty.sock", testLogWorklane, testLogPane, home)
-	if err == nil || err.Error() != "agent-busy" {
-		t.Fatalf("RunDismiss err=%v, want agent-busy", err)
+	if err != nil {
+		t.Fatalf("RunDismiss err=%v", err)
+	}
+	select {
+	case <-childDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dismiss did not signal hired child")
 	}
 	entries := readControlLogEntries(t, home)
-	if len(entries) != 1 || entries[0].Op != "dismiss" || entries[0].Result != "agent-busy" || entries[0].Reason != "status-not-idle" {
+	if len(entries) != 1 || entries[len(entries)-1].Op != "dismiss" || entries[len(entries)-1].Result != "ok" {
 		t.Fatalf("RunDismiss busy entries = %#v", entries)
 	}
-	if entries[0].Working == nil || !*entries[0].Working {
-		t.Fatalf("expected working=true in dismiss busy log: %#v", entries[0])
+	if entries[len(entries)-1].Reason != "dismissed-sigterm-after-busy" {
+		t.Fatalf("expected SIGTERM fallback log: %#v", entries[len(entries)-1])
 	}
 
 	waitHome := t.TempDir()

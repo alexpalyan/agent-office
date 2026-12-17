@@ -233,6 +233,54 @@ func TestRunDismissEscalatesToSIGTERMAndRunnerClosesPane(t *testing.T) {
 	runDismissRunnerScenario(t, true)
 }
 
+func TestRunDismissUsesSIGTERMWhenClaudeStatusIsUnknown(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	boot := time.Unix(1_700_000_000, 0).UTC()
+	oldBoot := systemBootTime
+	systemBootTime = func() (time.Time, error) { return boot, nil }
+	t.Cleanup(func() { systemBootTime = oldBoot })
+	child := exec.Command("/bin/sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	childDone := make(chan error, 1)
+	go func() { childDone <- child.Wait() }()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		select {
+		case <-childDone:
+		case <-time.After(time.Second):
+		}
+	})
+	home := t.TempDir()
+	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{Agent: "claude", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: child.Process.Pid, BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"","agentStatus":""}]\n' ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") printf 'Claude ready\n' ;;
+  "pane send") echo 'cannot send while agent state is unknown' >&2; exit 2 ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, k6Pane, k6Worklane)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunDismiss(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, home); err != nil {
+		t.Fatalf("RunDismiss err=%v", err)
+	}
+	select {
+	case <-childDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("agent child survived the SIGTERM fallback")
+	}
+}
+
 func TestDismissRunnerChildHelper(t *testing.T) {
 	if os.Getenv("AGENT_OFFICE_DISMISS_HELPER") != "1" {
 		return

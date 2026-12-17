@@ -525,38 +525,6 @@ func (s *Service) DismissSession(ctx context.Context, sessionID string) error {
 		})
 		return errors.New("not-office-hired")
 	}
-	var agent string
-	for _, run := range s.readHiredRuns() {
-		if run.PaneID == record.PaneID && run.WorklaneID == record.WorklaneID {
-			agent = run.Agent
-			break
-		}
-	}
-	if agent == "" {
-		writeControlLog(s.homeDir, controlLogEntry{
-			Proc:     "server",
-			Op:       "server-dismiss",
-			Pane:     record.PaneID,
-			Worklane: record.WorklaneID,
-			Result:   "not-office-hired",
-			Reason:   "server-dismiss-no-agent",
-		})
-		return errors.New("not-office-hired")
-	}
-	normAgent := normalizeAgent(agent)
-	command := agentExitCommand(agent)
-	if command == "" {
-		writeControlLog(s.homeDir, controlLogEntry{
-			Proc:     "server",
-			Op:       "server-dismiss",
-			Pane:     record.PaneID,
-			Worklane: record.WorklaneID,
-			Agent:    normAgent,
-			Result:   "not-office-hired",
-			Reason:   "server-dismiss-no-exit-command",
-		})
-		return errors.New("not-office-hired")
-	}
 	cli := record.CLI
 	if cli == "" {
 		var err error
@@ -567,46 +535,13 @@ func (s *Service) DismissSession(ctx context.Context, sessionID string) error {
 				Op:       "server-dismiss",
 				Pane:     record.PaneID,
 				Worklane: record.WorklaneID,
-				Agent:    normAgent,
 				Result:   "dismiss-failed",
 				Reason:   "server-dismiss-zentty-unavailable",
 			})
 			return errors.New("dismiss-failed")
 		}
 	}
-	args := []string{"pane", "send", "--pane-id", record.PaneID, "--worklane-id", record.WorklaneID, "--pane-token", record.Token, "--", command}
-	commandProc := exec.CommandContext(ctx, cli, args...)
-	commandProc.Env = zentty.CommandEnv(record.Socket)
-	if output, err := commandProc.CombinedOutput(); err != nil {
-		hired, pid, alive := inspectLocalHiredRecord(s.homeDir, record.PaneID)
-		entry := controlLogEntry{
-			Proc:        "server",
-			Op:          "server-dismiss",
-			Pane:        record.PaneID,
-			Worklane:    record.WorklaneID,
-			Agent:       normAgent,
-			Result:      "agent-busy",
-			Reason:      "server-dismiss-send-failed",
-			HiredRecord: boolPtr(hired),
-		}
-		if pid > 0 {
-			entry.AgentPID = intPtr(pid)
-			entry.AgentAlive = boolPtr(alive)
-		}
-		applyFailedZenttyCommand(&entry, args, output, err, record.Token)
-		writeControlLog(s.homeDir, entry)
-		return errors.New("agent-busy")
-	}
-	writeControlLog(s.homeDir, controlLogEntry{
-		Proc:     "server",
-		Op:       "server-dismiss",
-		Pane:     record.PaneID,
-		Worklane: record.WorklaneID,
-		Agent:    normAgent,
-		Result:   "ok",
-		Reason:   "server-dismissed",
-	})
-	return nil
+	return runDismiss(ctx, cli, record.Socket, record.WorklaneID, record.PaneID, s.homeDir, false, "server", "server-dismiss")
 }
 
 func agentExitCommand(agent string) string {

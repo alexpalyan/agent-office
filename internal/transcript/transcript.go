@@ -8,15 +8,152 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	TailBytes         = 256 * 1024
-	CodexTailBytes    = 512 * 1024
-	DefaultMaxEntries = 8
-	DefaultMaxChars   = 200
-	InputMaxChars     = 120
+	TailBytes           = 256 * 1024
+	CodexTailBytes      = 512 * 1024
+	DefaultMaxEntries   = 8
+	DefaultMaxChars     = 200
+	InputMaxChars       = 120
+	ClaudeReplyMaxBytes = 64 * 1024
 )
+
+// ReadClaudeLastReply returns all text from the last assistant turn in the
+// main Claude transcript. Tool results and sidechains do not end a turn.
+func ReadClaudeLastReply(path string, allowedRoots []string) string {
+	raw, ok := readAllowedTail(path, allowedRoots, max(TailBytes, ClaudeReplyMaxBytes*4))
+	if !ok {
+		return ""
+	}
+	type block struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	type row struct {
+		Type        string `json:"type"`
+		IsSidechain bool   `json:"isSidechain"`
+		IsMeta      bool   `json:"isMeta"`
+		StopReason  string `json:"stop_reason"`
+		Message     struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	// Find the last real user message, then collect following assistant text.
+	var selected []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		var head struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+			Message     struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &head) == nil && isClaudeUserPrompt(head.Type, head.IsSidechain, head.Message.Content) {
+			selected = nil
+		}
+		var rec row
+		if json.Unmarshal([]byte(line), &rec) != nil || rec.Type != "assistant" || rec.IsSidechain || rec.IsMeta {
+			continue
+		}
+		var blocks []block
+		if json.Unmarshal(rec.Message.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type == "text" && b.Text != "" {
+				selected = append(selected, b.Text)
+			}
+		}
+	}
+	out := strings.Join(selected, "\n\n")
+	if len(out) > ClaudeReplyMaxBytes {
+		end := ClaudeReplyMaxBytes - len("…")
+		for end > 0 && !utf8.ValidString(out[:end]) {
+			end--
+		}
+		out = out[:end] + "…"
+	}
+	return out
+}
+
+func isClaudeUserPrompt(kind string, sidechain bool, content json.RawMessage) bool {
+	if kind != "user" || sidechain {
+		return false
+	}
+	var prompt string
+	if json.Unmarshal(content, &prompt) == nil {
+		return true
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(content, &blocks) != nil {
+		return false
+	}
+	for _, block := range blocks {
+		if block.Type != "tool_result" {
+			return true
+		}
+	}
+	return len(blocks) == 0
+}
+
+// ClaudeLastTurnEnded reports whether the latest main-chain transcript row
+// is an assistant end_turn. A later tool/user/assistant row makes it false.
+func ClaudeLastTurnEnded(path string, allowedRoots []string) bool {
+	return ClaudeLastTurnEndedAfter(path, allowedRoots, time.Time{})
+}
+
+// ClaudeLastTurnEndedAfter additionally requires end_turn to be newer than after.
+func ClaudeLastTurnEndedAfter(path string, allowedRoots []string, after time.Time) bool {
+	raw, ok := readAllowedTail(path, allowedRoots, max(TailBytes, ClaudeReplyMaxBytes*4))
+	if !ok {
+		return false
+	}
+	var lastType, lastStop string
+	var lastSidechain bool
+	for _, line := range strings.Split(string(raw), "\n") {
+		var row struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+			IsMeta      bool   `json:"isMeta"`
+			StopReason  string `json:"stop_reason"`
+			Timestamp   string `json:"timestamp"`
+			Message     struct {
+				StopReason string          `json:"stop_reason"`
+				Content    json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if row.IsSidechain || row.IsMeta || (row.Type == "user" && !isClaudeUserPrompt(row.Type, row.IsSidechain, row.Message.Content)) {
+			continue
+		}
+		if row.Type == "assistant" {
+			lastType, lastSidechain = row.Type, false
+			lastStop = row.StopReason
+			if lastStop == "" {
+				lastStop = row.Message.StopReason
+			}
+		} else if row.Type == "user" && isClaudeUserPrompt(row.Type, row.IsSidechain, row.Message.Content) {
+			lastType, lastStop = row.Type, ""
+		} else {
+			continue
+		}
+		if row.Type == "assistant" && after.After(time.Time{}) {
+			parsed, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+			if err != nil || !parsed.After(after) {
+				lastType, lastStop = "", ""
+			}
+		}
+	}
+	return lastType == "assistant" && !lastSidechain && lastStop == "end_turn"
+}
 
 // Source abstracts reading assistant transcript entries (local files or client satellite).
 type Source interface {

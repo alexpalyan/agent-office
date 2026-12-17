@@ -32,6 +32,7 @@ type hiredPaneRecord struct {
 	BootTime       time.Time `json:"bootTime"`
 	CreatedAt      time.Time `json:"createdAt"`
 	TranscriptPath string    `json:"transcriptPath"`
+	LastAnswerAt   time.Time `json:"lastAnswerAt,omitempty"`
 	Dismissing     bool      `json:"dismissing,omitempty"`
 }
 
@@ -72,6 +73,16 @@ func setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID string, exp
 		return hiredPaneRecord{}, false
 	}
 	return record, true
+}
+
+func setHiredPaneLastAnswer(homeDir, cli, socket, paneID, worklaneID string, expectedAgentPID int, at time.Time) bool {
+	record, ok := readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID)
+	if !ok || record.AgentPID != expectedAgentPID {
+		return false
+	}
+	record.LastAnswerAt = at.UTC()
+	data, err := json.Marshal(record)
+	return err == nil && writePrivateAtomic(filepath.Join(hiredRecordsDir(homeDir), paneID+".json"), data) == nil
 }
 
 func hiredPaneMarkedDismissing(homeDir, paneID string) bool {

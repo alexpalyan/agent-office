@@ -62,6 +62,64 @@ func TestGeminiTranscriptFoldsByIDAndIgnoresHeaderPatches(t *testing.T) {
 	}
 }
 
+func TestGeminiAskUserScheduledAndSettled(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	now := time.Now().UTC()
+	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__call_7","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Choose","options":[{"label":"A","description":"first"},{"label":"B"}]}]}}]}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	state, _, ok := geminiTranscriptSnapshot(path, "", now)
+	if !ok || state != geminiWaiting {
+		t.Fatalf("state=(%q,%t)", state, ok)
+	}
+	prompt, ok := geminiAskUserPrompt(path)
+	if !ok || prompt.Question != "Choose" || len(prompt.Options) != 3 || prompt.Options[0].Label != "A — first" || !prompt.Options[2].Text || prompt.IDSource != "ask_user__call_7" {
+		t.Fatalf("prompt=%+v ok=%t", prompt, ok)
+	}
+	rows = strings.Replace(rows, `"scheduled"`, `"success"`, 1)
+	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, _, ok = geminiTranscriptSnapshot(path, "", now)
+	if !ok || state == geminiWaiting {
+		t.Fatalf("settled ask_user state=(%q,%t)", state, ok)
+	}
+}
+
+func TestGeminiAskUserScreenAndSelection(t *testing.T) {
+	screen := "Answer Questions\nChoose one\n● 1. Alpha\n  2. Beta\n  Enter to select"
+	p := parseGeminiAskUserScreen(screen, "call-id")
+	if len(p.Options) != 3 || p.Selected != 0 || !p.Options[2].Text {
+		t.Fatalf("parsed=%+v", p)
+	}
+	resolved, ok := resolveGeminiAskUserPrompt("", screen)
+	if !ok || resolved.Selected != 0 || resolved.IDSource == "" {
+		t.Fatalf("resolved=%+v ok=%t", resolved, ok)
+	}
+}
+
+func TestGeminiAskUserSelectsVisibleQuestionAndRejectsUnknown(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__call_multi","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"First question?","options":[{"label":"Red"}]},{"question":"Second question?","options":[{"label":"Blue"},{"label":"Green"}]}]}}]}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	p, ok := resolveGeminiAskUserPrompt(path, "Answer Questions\nSecond question?\n● 1. Blue\n  2. Green\n  Enter to select")
+	if !ok || p.Question != "Second question?" || len(p.Options) != 3 || p.IDSource != "ask_user__call_multi#1" {
+		t.Fatalf("second prompt=%+v ok=%t", p, ok)
+	}
+	unknown, ok := resolveGeminiAskUserPrompt(path, "Answer Questions\nUnrecognized question\n● 1. Unknown\n  Enter to select")
+	if !ok || len(unknown.Options) != 0 {
+		t.Fatalf("unknown prompt=%+v ok=%t", unknown, ok)
+	}
+}
+
+func TestGeminiAskUserScreenCustomOptionIsNotDuplicated(t *testing.T) {
+	p := parseGeminiAskUserScreen("Answer Questions\nChoose\n● 1. Alpha\n  2. Enter a custom value\n  Enter to select", "call")
+	if len(p.Options) != 2 || !p.Options[1].Text {
+		t.Fatalf("custom options=%+v", p.Options)
+	}
+}
+
 func TestGeminiTranscriptMalformedFallsBackAndLastReplyNeverUsesScreen(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

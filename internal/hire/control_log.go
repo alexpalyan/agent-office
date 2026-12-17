@@ -38,6 +38,7 @@ type controlLogEntry struct {
 	Pane             string   `json:"pane,omitempty"`
 	Worklane         string   `json:"worklane,omitempty"`
 	Agent            string   `json:"agent,omitempty"`
+	StateSource      string   `json:"stateSource,omitempty"`
 	Result           string   `json:"result"`
 	Reason           string   `json:"reason"`
 	AgentTool        *string  `json:"agentTool,omitempty"`
@@ -65,6 +66,7 @@ type controlLogMeta struct {
 	pane        string
 	worklane    string
 	agent       string
+	stateSource string
 	hasTarget   bool
 	target      targetPane
 	hasScreen   bool
