@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/alexpalyan/agent-office/internal/config"
@@ -29,6 +30,11 @@ func runHireCLI(args []string) {
 	}
 	svc := hire.NewService(rt.HomeDir, bin, rt.Port, hire.Dependencies{})
 	if parsed.List {
+		if shouldWaitForAgyModels(parsed, agyCLIAvailable()) {
+			// The refresh logs one warning with its cause on failure; don't emit a
+			// second CLI warning for the same attempt.
+			_ = svc.WaitForAgyModels(context.Background())
+		}
 		_ = json.NewEncoder(os.Stdout).Encode(svc.ListOptions(context.Background()))
 		return
 	}
@@ -54,6 +60,14 @@ func runHireCLI(args []string) {
 	if err != nil {
 		hireCLIError("invalid-title")
 		return
+	}
+	if parsed.Agent == "agy" && parsed.Model != "default" {
+		if shouldWaitForAgyModels(parsed, agyCLIAvailable()) {
+			if err := svc.WaitForAgyModels(context.Background()); err != nil {
+				hireCLIError("models-unavailable")
+				return
+			}
+		}
 	}
 	options := svc.ListOptionsForAgent(context.Background(), parsed.Agent)
 	role := parsed.Role
@@ -93,6 +107,15 @@ func runHireCLI(args []string) {
 		return
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "started", "paneId": started.PaneID, "worklaneId": started.WorklaneID})
+}
+
+func agyCLIAvailable() bool {
+	_, err := exec.LookPath("agy")
+	return err == nil
+}
+
+func shouldWaitForAgyModels(parsed hire.CLIOptions, agyAvailable bool) bool {
+	return agyAvailable && (parsed.List || parsed.Agent == "agy" && parsed.Model != "default")
 }
 
 func hasEffort(efforts []string, wanted string) bool {

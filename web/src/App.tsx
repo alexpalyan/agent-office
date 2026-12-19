@@ -23,11 +23,12 @@ import StatusStrip from './components/StatusStrip'
 import SettingsPanel from './components/SettingsPanel'
 import { readSound, saveVolume, saveMuted, readAmbience, saveAmbience, readDayNightMode, saveDayNightMode, readShowToolCalls, saveShowToolCalls, type DayNightMode } from './settings'
 import { t, useT } from './i18n'
-import { Agent, AGENT_CONFIGS } from './types'
+import { Agent, AGENT_CONFIGS, type WorklaneInfo } from './types'
 import { getCurrentPhase, getPhaseLabel, type DayPhase } from './daylight'
 import { useAgentSocket } from './hooks/useAgentSocket'
 import { dispatchMeters } from './meters'
 import * as sfx from './sounds'
+
 import { eventEffectKind, findWaypointPath } from './agentManager'
 import { depthAt, findRoomPath, setDeskWorkers } from './navGrid'
 import {
@@ -54,11 +55,23 @@ import { dispatchTaskBoards } from './taskBoard'
 import RoomBackdrop from './components/RoomBackdrop'
 import RoomSwitcher from './components/RoomSwitcher'
 import { ROOMS, OFFICE_ROOM, findSpot, type RoomId } from './rooms'
-import { buildRoomCatalog, getRoom, isOfficeLayoutRoom, pruneRoomCatalog, worklaneRoomId, type RoomCatalog } from './roomCatalog'
+import { buildRoomCatalog, getRoom, isOfficeLayoutRoom, pruneRoomCatalog, worklaneRoomId, worklaneRoomName, type RoomCatalog } from './roomCatalog'
 import { DRAWN_ROOMS, openRoomSet, previewAllRooms, roomArt } from './roomAccess'
 import { roomOf, TRANSFER_MAX_MS } from './roomTransfer'
 import { switcherModel, viewableRoom, worklaneSelectionAfterCatalogChange } from './roomSwitcher'
 import { startRoomsDemo } from './roomsDemo'
+
+function roomCatalogMatches(catalog: RoomCatalog, lanes: readonly WorklaneInfo[], occupied: ReadonlySet<RoomId>): boolean {
+  const active = new Set(lanes.map(lane => lane.id))
+  for (const lane of lanes) {
+    const room = catalog.get(worklaneRoomId(lane.id))
+    if (!room || room.worklaneId !== lane.id || room.name !== worklaneRoomName(lane.order) || room.description !== lane.room) return false
+  }
+  for (const [id, room] of catalog) {
+    if (id.startsWith('worklane:') && !active.has(room.worklaneId ?? '') && !occupied.has(id)) return false
+  }
+  return true
+}
 
 // ---------------------------------------------------------------------------
 // Placement helper — loaded via ?helper query param
@@ -316,6 +329,21 @@ const App: React.FC = () => {
   const [agents, setAgents] = useState<Agent[]>(() => officeRef.current!.agents)
   // Always officeRef.current.agents — for callbacks that only need the roster
   const agentsRef = useRef<Agent[]>(officeRef.current.agents)
+
+  const refreshRoomCatalog = useCallback((lanes: readonly WorklaneInfo[]) => {
+    const current = officeRef.current
+    const built = buildRoomCatalog(lanes, roomCatalogRef.current)
+    const activeIds = new Set(lanes.map(lane => lane.id))
+    const occupied = new Set<RoomId>()
+    for (const agent of current?.agents ?? []) {
+      if (agent.room.startsWith('worklane:')) occupied.add(agent.room)
+      if (agent.assignedRoom.startsWith('worklane:')) occupied.add(agent.assignedRoom)
+    }
+    for (const item of Object.values(current?.meta ?? {})) {
+      if (item.transfer?.to.startsWith('worklane:')) occupied.add(item.transfer.to)
+    }
+    roomCatalogRef.current = pruneRoomCatalog(built, activeIds, occupied)
+  }, [])
 
   const commit = useCallback((next: OfficeState) => {
     officeRef.current = next
@@ -783,6 +811,9 @@ const App: React.FC = () => {
   const dispatchPermissions = useCallback((action: PermissionAction) => setPermissionCards(prev => reducePermissions(prev, action)), [])
 
   const handleEvent = useCallback((action: OfficeAction) => {
+    if ((action.type === 'snapshot' || action.type === 'worklanes') && Array.isArray(action.worklanes)) {
+      refreshRoomCatalog(action.worklanes)
+    }
     // permission_request / _extended / _resolved are the cards' alone; the
     // snapshot also hands over the UI token and the pending list, then goes
     // on to the office reducer as before
@@ -830,7 +861,7 @@ const App: React.FC = () => {
     const { state, effects } = reduceOffice(officeRef.current!, action, officeEnv())
     if (state !== officeRef.current) commit(state)
     runEffects(effects)
-  }, [commit, runEffects, officeEnv, dispatchPermissions])
+  }, [commit, runEffects, officeEnv, dispatchPermissions, refreshRoomCatalog])
   handleEventRef.current = handleEvent
 
   // ---------------------------------------------------------------------------
@@ -850,8 +881,6 @@ const App: React.FC = () => {
     ...Object.values(officeRef.current?.meta ?? {}).map(item => item.transfer?.to).filter((room): room is RoomId => !!room),
   ].filter(room => room.startsWith('worklane:') && !activeWorklaneRoomIds.has(room)))].sort().join('|')
   const nextRoomCatalog = useMemo(() => {
-    const built = buildRoomCatalog(worklanes, roomCatalogRef.current)
-    const activeIds = new Set(worklanes.map(lane => lane.id))
     const occupied = new Set<RoomId>()
     for (const agent of officeRef.current?.agents ?? []) {
       if (agent.room.startsWith('worklane:')) occupied.add(agent.room)
@@ -860,6 +889,9 @@ const App: React.FC = () => {
     for (const item of Object.values(officeRef.current?.meta ?? {})) {
       if (item.transfer?.to.startsWith('worklane:')) occupied.add(item.transfer.to)
     }
+    if (roomCatalogMatches(roomCatalogRef.current, worklanes, occupied)) return roomCatalogRef.current
+    const built = buildRoomCatalog(worklanes, roomCatalogRef.current)
+    const activeIds = new Set(worklanes.map(lane => lane.id))
     return pruneRoomCatalog(built, activeIds, occupied)
   }, [worklaneCatalogKey, retiredRoomRefsKey])
   roomCatalogRef.current = nextRoomCatalog
@@ -1413,7 +1445,7 @@ const App: React.FC = () => {
 
         // After duration, send those who went back to their desks
         schedule(() => {
-          updateAgents(prev => returnAgentsFromEvent(prev, movedIds, officeEnv()))
+          updateAgents(prev => returnAgentsFromEvent(prev, movedIds, officeEnv(), target, officeRef.current?.meta))
         }, event.duration)
 
       } else if (event.type === 'single-agent') {
@@ -1433,7 +1465,7 @@ const App: React.FC = () => {
             if (event.id === 'printer-jam') {
               setFurnitureStates(prev => ({ ...prev, 'printer-1': 'working' }))
             }
-            updateAgents(prev => returnAgentsFromEvent(prev, movedIds, officeEnv()))
+            updateAgents(prev => returnAgentsFromEvent(prev, movedIds, officeEnv(), target, officeRef.current?.meta))
           }, event.duration)
         }
 
@@ -1638,7 +1670,7 @@ const App: React.FC = () => {
             onDeskClick={() => { void handleDeskClick(viewWorklaneId) }}
             onDoorOpen={pickRoom}
           />
-          {hireDialogOpen && hireOptions && <HireDialog options={hireOptions} onClose={closeHireDialog} onHired={handleHireSuccess} />}
+          {hireDialogOpen && hireOptions && <HireDialog options={hireOptions} onClose={closeHireDialog} onHired={handleHireSuccess} onOptionsUpdate={setHireOptions} />}
           {hireNotice && <div className="hire-notice" role="status">{t('ui.hire.success')}</div>}
         </div>
   )

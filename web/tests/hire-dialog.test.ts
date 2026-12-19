@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import HireDialog from '../src/components/HireDialog'
 import type { HireOptions } from '../src/hire'
 
-const { hireAgentMock } = vi.hoisted(() => ({ hireAgentMock: vi.fn() }))
-vi.mock('../src/hire', () => ({ hireAgent: hireAgentMock }))
+const { hireAgentMock, loadHireOptionsMock } = vi.hoisted(() => ({ hireAgentMock: vi.fn(), loadHireOptionsMock: vi.fn() }))
+vi.mock('../src/hire', () => ({ hireAgent: hireAgentMock, loadHireOptions: loadHireOptionsMock }))
 
 const options: HireOptions = {
   available: true,
@@ -25,14 +25,15 @@ const options: HireOptions = {
   ],
   roles: [{ id: 'developer', name: 'Developer' }, { id: 'reviewer', name: 'Reviewer' }],
 }
-const element = (onClose: () => void, onHired: () => void) =>
-  React.createElement(HireDialog, { options, onClose, onHired })
+const element = (onClose: () => void, onHired: () => void, hireOptions = options, onOptionsUpdate = vi.fn()) =>
+  React.createElement(HireDialog, { options: hireOptions, onClose, onHired, onOptionsUpdate })
 
 describe('HireDialog focus and submitted choices', () => {
-  afterEach(cleanup)
+  afterEach(() => { cleanup(); vi.useRealTimers() })
 
   beforeEach(() => {
     hireAgentMock.mockReset().mockResolvedValue({ launchId: 'launch-id' })
+    loadHireOptionsMock.mockReset()
   })
 
   it('keeps focus through parent rerenders and posts the selected model and role', async () => {
@@ -63,6 +64,125 @@ describe('HireDialog focus and submitted choices', () => {
       agent: 'codex', model: 'model-b', effort: 'medium', role: 'reviewer', task: '', worklaneId: options.worklaneId,
     }))
     expect(onHired).toHaveBeenCalledOnce()
+  })
+
+  it('preserves available choices, task, and focus when refreshed options arrive', async () => {
+    const initial: HireOptions = {
+      ...options,
+      modelsRefreshing: true,
+      agents: options.agents.map(agent => agent.id !== 'agy' ? agent : {
+        ...agent,
+        models: [...agent.models, { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'high'], defaultEffort: 'low' }],
+      }),
+    }
+    const refreshed: HireOptions = {
+      ...initial,
+      modelsRefreshing: false,
+      agents: initial.agents.map(agent => agent.id !== 'agy' ? agent : {
+        ...agent,
+        models: agent.models.map(model => model.id !== 'gemini-helium' ? model : {
+          ...model, efforts: ['low', 'medium'], defaultEffort: 'medium',
+        }),
+      }),
+    }
+    const update = vi.fn()
+    const view = render(element(() => {}, () => {}, initial, update))
+    const dialog = screen.getByRole('dialog')
+    let selects = dialog.querySelectorAll('select')
+    fireEvent.change(selects[0], { target: { value: 'agy' } })
+    fireEvent.change(dialog.querySelectorAll('select')[1], { target: { value: 'gemini-helium' } })
+    fireEvent.change(dialog.querySelectorAll('select')[2], { target: { value: 'high' } })
+    fireEvent.change(dialog.querySelectorAll('select')[3], { target: { value: 'reviewer' } })
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep this task' } })
+    screen.getByRole('textbox').focus()
+
+    view.rerender(element(() => {}, () => {}, refreshed, update))
+    selects = dialog.querySelectorAll('select')
+    expect((selects[0] as HTMLSelectElement).value).toBe('agy')
+    expect((selects[1] as HTMLSelectElement).value).toBe('gemini-helium')
+    expect((selects[2] as HTMLSelectElement).value).toBe('medium')
+    expect((selects[3] as HTMLSelectElement).value).toBe('reviewer')
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('keep this task')
+    expect(document.activeElement).toBe(screen.getByRole('textbox'))
+
+    fireEvent.submit(dialog.querySelector('form')!)
+    await waitFor(() => expect(hireAgentMock).toHaveBeenCalledWith({
+      agent: 'agy', model: 'gemini-helium', effort: 'medium', role: 'reviewer', task: 'keep this task', worklaneId: options.worklaneId,
+    }))
+  })
+
+  it('selects the first available model when refresh removes the selected model', async () => {
+    const initial: HireOptions = {
+      ...options,
+      modelsRefreshing: true,
+      agents: options.agents.map(agent => agent.id !== 'agy' ? agent : {
+        ...agent, models: [...agent.models, { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'high'], defaultEffort: 'low' }],
+      }),
+    }
+    const refreshed: HireOptions = {
+      ...initial,
+      modelsRefreshing: false,
+      agents: initial.agents.map(agent => agent.id !== 'agy' ? agent : { ...agent, models: [agent.models[0]] }),
+    }
+    const view = render(element(() => {}, () => {}, initial))
+    let selects = screen.getByRole('dialog').querySelectorAll('select')
+    fireEvent.change(selects[0], { target: { value: 'agy' } })
+    fireEvent.change(screen.getByRole('dialog').querySelectorAll('select')[1], { target: { value: 'gemini-helium' } })
+    view.rerender(element(() => {}, () => {}, refreshed))
+    selects = screen.getByRole('dialog').querySelectorAll('select')
+    expect((selects[1] as HTMLSelectElement).value).toBe('default')
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form')!)
+    await waitFor(() => expect(hireAgentMock).toHaveBeenCalledWith({
+      agent: 'agy', model: 'default', effort: '', role: 'developer', task: '', worklaneId: options.worklaneId,
+    }))
+  })
+
+  it('polls the same Worklane until models finish refreshing and ignores another Worklane', async () => {
+    vi.useFakeTimers()
+    const update = vi.fn()
+    const worklaneId = options.worklaneId!
+    loadHireOptionsMock
+      .mockResolvedValueOnce({ ...options, worklaneId: 'wl_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', modelsRefreshing: false })
+      .mockResolvedValueOnce({ ...options, worklaneId, modelsRefreshing: false })
+    render(element(() => {}, () => {}, { ...options, modelsRefreshing: true }, update))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(loadHireOptionsMock).toHaveBeenNthCalledWith(1, worklaneId, expect.any(AbortSignal))
+    expect(update).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(loadHireOptionsMock).toHaveBeenCalledTimes(2)
+    expect(update).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ worklaneId, modelsRefreshing: false }))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(loadHireOptionsMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops polling after twelve seconds and aborts an in-flight poll on close', async () => {
+    vi.useFakeTimers()
+    loadHireOptionsMock.mockRejectedValue(new Error('temporary'))
+    const update = vi.fn()
+    const view = render(element(() => {}, () => {}, { ...options, modelsRefreshing: true }, update))
+    await vi.advanceTimersByTimeAsync(12_000)
+    const callsAtDeadline = loadHireOptionsMock.mock.calls.length
+    expect(callsAtDeadline).toBeGreaterThan(0)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(loadHireOptionsMock).toHaveBeenCalledTimes(callsAtDeadline)
+    view.unmount()
+
+    let resolveRequest: ((value: HireOptions) => void) | undefined
+    let requestSignal: AbortSignal | undefined
+    loadHireOptionsMock.mockReset().mockImplementation((_worklane: string, signal: AbortSignal) => {
+      requestSignal = signal
+      return new Promise(resolve => { resolveRequest = resolve })
+    })
+    const onOptionsUpdate = vi.fn()
+    const closing = render(element(() => {}, () => {}, { ...options, modelsRefreshing: true }, onOptionsUpdate))
+    await vi.advanceTimersByTimeAsync(1500)
+    closing.unmount()
+    expect(requestSignal?.aborted).toBe(true)
+    resolveRequest?.({ ...options, modelsRefreshing: false })
+    await Promise.resolve()
+    expect(onOptionsUpdate).not.toHaveBeenCalled()
   })
 
   it('hides reasoning without levels and resets to the model default when agent or model changes', () => {

@@ -43,13 +43,14 @@ type Agent struct {
 }
 
 type Options struct {
-	Available  bool    `json:"available"`
-	Reason     string  `json:"reason,omitempty"`
-	Room       string  `json:"room,omitempty"`
-	CWD        string  `json:"cwd,omitempty"`
-	WorklaneID string  `json:"worklaneId,omitempty"`
-	Agents     []Agent `json:"agents"`
-	Roles      []Role  `json:"roles"`
+	Available        bool    `json:"available"`
+	ModelsRefreshing bool    `json:"modelsRefreshing,omitempty"`
+	Reason           string  `json:"reason,omitempty"`
+	Room             string  `json:"room,omitempty"`
+	CWD              string  `json:"cwd,omitempty"`
+	WorklaneID       string  `json:"worklaneId,omitempty"`
+	Agents           []Agent `json:"agents"`
+	Roles            []Role  `json:"roles"`
 }
 
 type Request struct {
@@ -96,20 +97,24 @@ type Dependencies struct {
 }
 
 type Service struct {
-	homeDir       string
-	binary        string
-	port          int
-	deps          Dependencies
-	launchMu      sync.Mutex
-	readyMu       sync.Mutex
-	pending       map[string]pendingReady
-	rolesWarn     sync.Once
-	modelsMu      sync.RWMutex
-	models        map[string][]Model
-	agyRefreshAt  time.Time
-	agyRefreshing bool
-	codexWarn     sync.Once
-	agyWarn       sync.Once
+	homeDir          string
+	binary           string
+	port             int
+	deps             Dependencies
+	launchMu         sync.Mutex
+	readyMu          sync.Mutex
+	pending          map[string]pendingReady
+	rolesWarn        sync.Once
+	modelsMu         sync.RWMutex
+	models           map[string][]Model
+	agyRefreshAt     time.Time
+	agyRefreshing    bool
+	agyRefreshDone   chan struct{}
+	agyRefreshErr    error
+	agyModelsLoaded  bool
+	agyRefreshFailed bool
+	agyFailureLogged bool
+	codexWarn        sync.Once
 }
 
 type pendingReady struct {
@@ -282,7 +287,8 @@ func readReady(path string) (string, error) {
 func (s *Service) ListOptions(ctx context.Context) Options {
 	s.refreshCodexModels()
 	s.scheduleAgyRefresh(false)
-	return Options{Available: true, Agents: s.availableAgents(), Roles: s.loadRoles()}
+	agents, refreshing := s.availableAgentsSnapshot()
+	return Options{Available: true, Agents: agents, Roles: s.loadRoles(), ModelsRefreshing: refreshing}
 }
 
 // ListOptionsForAgent refreshes only the model source relevant to a local hire.
@@ -294,7 +300,8 @@ func (s *Service) ListOptionsForAgent(ctx context.Context, agent string) Options
 	if agent == "agy" {
 		s.scheduleAgyRefresh(false)
 	}
-	return Options{Available: true, Agents: s.availableAgents(), Roles: s.loadRoles()}
+	agents, refreshing := s.availableAgentsSnapshot()
+	return Options{Available: true, Agents: agents, Roles: s.loadRoles(), ModelsRefreshing: refreshing}
 }
 
 type agentSpec struct {
@@ -355,7 +362,8 @@ func (s *Service) OptionsFor(ctx context.Context, worklaneID string) Options {
 	s.refreshCodexModels()
 	s.scheduleAgyRefresh(false)
 	roles := s.loadRoles()
-	out := Options{Agents: s.availableAgents(), Roles: roles}
+	agents, refreshing := s.availableAgentsSnapshot()
+	out := Options{Agents: agents, Roles: roles, ModelsRefreshing: refreshing}
 	if len(out.Agents) == 0 {
 		out.Reason = "agent-unavailable"
 		return out
@@ -380,14 +388,27 @@ func (s *Service) OptionsFor(ctx context.Context, worklaneID string) Options {
 	return out
 }
 
-func (s *Service) availableAgents() []Agent {
+func (s *Service) availableAgentsSnapshot() ([]Agent, bool) {
+	s.modelsMu.RLock()
+	// Keep the refresh flag and its matching model snapshot coherent; if the
+	// refresh finishes during LookPath below, this true flag triggers a retry.
+	refreshing := s.agyRefreshing
+	modelsByAgent := make(map[string][]Model, len(s.models))
+	for id, models := range s.models {
+		modelsByAgent[id] = cloneModels(models)
+	}
+	s.modelsMu.RUnlock()
 	var out []Agent
 	for _, spec := range agentSpecs {
 		if _, err := s.deps.LookPath(spec.binary); err == nil {
-			out = append(out, Agent{ID: spec.id, Name: spec.name, Models: s.modelsFor(spec.id)})
+			models := modelsByAgent[spec.id]
+			if len(models) == 0 {
+				models = fallbackModels(spec.id)
+			}
+			out = append(out, Agent{ID: spec.id, Name: spec.name, Models: models})
 		}
 	}
-	return out
+	return out, refreshing
 }
 
 func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
