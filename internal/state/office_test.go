@@ -106,6 +106,44 @@ func TestSessionWorklaneIDsFollowLiveAssociation(t *testing.T) {
 	}
 }
 
+func TestSessionStartedPublishesKnownWorklaneAndRestoresIt(t *testing.T) {
+	var events []any
+	o := NewOffice(120, nil, nil, func(event any) { events = append(events, event) })
+	lane := "wl_01234567-89ab-cdef-0123-456789abcdef"
+	o.WorklaneFor = func(string) string { return lane }
+	for _, sid := range []string{"hook-session", "codex:thread-id"} {
+		_, msg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": sid, "worklaneId": lane})
+		if msg != "" {
+			t.Fatal(msg)
+		}
+		published := events[len(events)-1].(map[string]any)
+		if published["type"] != "session_started" || published["worklaneId"] != lane {
+			t.Fatalf("session_started event for %s omitted worklane: %#v", sid, published)
+		}
+		var found bool
+		for _, session := range o.SessionsList(false) {
+			if session.ID == sid {
+				found = true
+				if session.WorklaneID != lane {
+					t.Fatalf("session %s worklane=%q", sid, session.WorklaneID)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("session %s missing after start", sid)
+		}
+		_, _ = o.IngestEvent(map[string]any{"type": "session_ended", "sessionId": sid})
+		_, msg = o.IngestEvent(map[string]any{"type": "session_started", "sessionId": sid, "worklaneId": lane})
+		if msg != "" {
+			t.Fatalf("restored session %s: error=%q", sid, msg)
+		}
+		published = events[len(events)-1].(map[string]any)
+		if published["type"] != "session_started" || published["worklaneId"] != lane {
+			t.Fatalf("restored session %s event omitted worklane: %#v", sid, published)
+		}
+	}
+}
+
 func TestSnapshotOnlyPublishesWorklaneIDToTrustedClients(t *testing.T) {
 	o := NewOffice(120, nil, nil, nil)
 	if _, msg := o.IngestEvent(map[string]any{"type": "session_started", "sessionId": "snapshot-session"}); msg != "" {

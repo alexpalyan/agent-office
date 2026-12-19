@@ -75,9 +75,10 @@ func CLIHelp() string {
 		"  -t, --title TITLE             New pane title\n" +
 		"      --list                    Print available agents, models, efforts, and roles as JSON\n" +
 		"  -h, --help                    Show this help\n\n" +
-		"Dismiss a hired pane with: agent-office dismiss <paneId>.\n\n" +
+		"List hired panes with: agent-office hired. Copy the full paneId for wait, answer, and dismiss.\n\n" +
 		"The developer role starts Gemini with auto_edit and Claude with acceptEdits; shell commands still ask.\n\n" +
 		"Task may be passed as arguments after the options, or use '-' to read it from stdin.\n\n" +
 		"Output: one JSON line on stdout. Success returns {\"status\":\"started\",\"paneId\":\"...\",\"worklaneId\":\"...\"} and exit code 0.\n" +
+		"Use the full paneId from agent-office hired with wait, answer, or dismiss.\n" +
 		"Errors return {\"status\":\"error\",\"reason\":\"...\"} and exit code 1; a rejected request uses status \"rejected\" and exit code 3.\n"
 }

@@ -127,7 +127,7 @@ func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			listPath := os.Getenv("PANE_LIST")
-			if err := os.WriteFile(listPath, paneJSON(testAgyPane, "Codex", "needs-input"), 0o600); err != nil {
+			if err := os.WriteFile(listPath, paneJSON(testAgyPane, "", ""), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if changed {
@@ -143,7 +143,7 @@ func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 			if menu == nil {
 				t.Fatal("fixture menu did not parse")
 			}
-			result := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "Yes, proceed")
+			result := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "Yes, proceed", Request{SessionState: "needs-you"})
 			if changed {
 				if result.OK || result.Reason != "screen-changed" {
 					t.Fatalf("result=%+v", result)
@@ -180,7 +180,7 @@ func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		menu := ParseCodexMenu(string(data))
-		got := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "Yes, proceed (y)")
+		got := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "Yes, proceed (y)", Request{})
 		if !got.OK {
 			t.Fatalf("result=%+v", got)
 		}
@@ -222,7 +222,7 @@ func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 		t.Setenv("SCREEN_AFTER_DOWN", afterPath)
 		readLog := filepath.Join(home, "reads.log")
 		t.Setenv("READ_LOG", readLog)
-		got := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "No")
+		got := AnswerCodexMenu(context.Background(), "codex:thread-id", *menu, "No", Request{})
 		if !got.OK {
 			t.Fatalf("result=%+v", got)
 		}
@@ -243,6 +243,34 @@ func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 	})
 }
 
+func TestInspectCodexMenuReadsOnlyWhenZenttyStatusIsEmptyOrNeedsInput(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_OFFICE_HOME", home)
+	cli, _ := fakeCodexPane(t, home, "codex-permission-menu.txt", "Codex")
+	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+		t.Fatal(err)
+	}
+	readLog := filepath.Join(home, "read.log")
+	t.Setenv("READ_LOG", readLog)
+	got, result := InspectCodexMenu(context.Background(), "codex:thread-id", Request{SessionState: "working"})
+	if got != nil || result.Reason != "not-needs-input" {
+		t.Fatalf("running status result=%+v menu=%+v", result, got)
+	}
+	if _, err := os.Stat(readLog); !os.IsNotExist(err) {
+		t.Fatalf("read screen despite explicit running status: %v", err)
+	}
+	if err := os.WriteFile(os.Getenv("PANE_LIST"), paneJSON(testAgyPane, "", ""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, result = InspectCodexMenu(context.Background(), "codex:thread-id", Request{SessionState: "working"})
+	if !result.OK || got == nil {
+		t.Fatalf("empty status should inspect screen, result=%+v menu=%+v", result, got)
+	}
+	if data, err := os.ReadFile(readLog); err != nil || len(data) == 0 {
+		t.Fatalf("did not inspect screen with empty status: %q err=%v", data, err)
+	}
+}
+
 func TestAnswerCodexMenuRejectsDifferentCommandWithSameChoices(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENT_OFFICE_HOME", home)
@@ -261,7 +289,7 @@ func TestAnswerCodexMenuRejectsDifferentCommandWithSameChoices(t *testing.T) {
 	if expected == nil {
 		t.Fatal("expected menu did not parse")
 	}
-	got := AnswerCodexMenu(context.Background(), "codex:thread-id", *expected, "Yes, proceed")
+	got := AnswerCodexMenu(context.Background(), "codex:thread-id", *expected, "Yes, proceed", Request{})
 	if got.OK || got.Reason != "screen-changed" {
 		t.Fatalf("result=%+v", got)
 	}

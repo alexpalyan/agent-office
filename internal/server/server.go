@@ -105,6 +105,14 @@ func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
 			return s.companion.RequestAsyncQuestions(context.Background(), origin, sessionID, client, transcriptPath, sinceAtMs)
 		}
 	}
+	if s.office != nil {
+		s.office.WorklaneFor = func(sessionID string) string {
+			if s.worklanes == nil {
+				return ""
+			}
+			return s.worklanes.SessionAssociations()[sessionID]
+		}
+	}
 	s.syncOfficeHiredSessions()
 	if s.worklanes != nil {
 		s.worklanes.OnChange(func(rooms []zentty.Worklane, sessions map[string]string) {
@@ -859,9 +867,9 @@ func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ [
 	}
 	var result control.Result
 	if session.Origin != "" {
-		result = s.companion.InterruptSession(r.Context(), session.Origin, session.ID, tool)
+		result = s.companion.InterruptSession(r.Context(), session.Origin, session.ID, tool, session.Main)
 	} else {
-		result = control.Interrupt(r.Context(), control.Request{SessionID: session.ID, Tool: tool})
+		result = control.Interrupt(r.Context(), control.Request{SessionID: session.ID, Tool: tool, SessionState: session.Main.State, NeedsYouKind: needsYouKind(session.Main.NeedsYou), LastTurnEndAt: session.Main.LastTurnEndAt})
 	}
 	if !result.OK {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": result.Reason})
@@ -909,7 +917,7 @@ func (s *Server) handlePostScreenAnswer(w http.ResponseWriter, r *http.Request, 
 	if session.Client == "antigravity" {
 		result = control.AnswerAgyMenu(r.Context(), id, expected, request.Label)
 	} else {
-		result = control.AnswerCodexMenu(r.Context(), id, expected, request.Label)
+		result = control.AnswerCodexMenu(r.Context(), id, expected, request.Label, control.Request{SessionState: session.Main.State, NeedsYouKind: needsYouKind(session.Main.NeedsYou), LastTurnEndAt: session.Main.LastTurnEndAt})
 	}
 	if !result.OK {
 		writeJSON(w, http.StatusConflict, result)
@@ -917,6 +925,13 @@ func (s *Server) handlePostScreenAnswer(w http.ResponseWriter, r *http.Request, 
 	}
 	s.office.SetScreenMenu(id, nil)
 	writeJSON(w, http.StatusOK, result)
+}
+
+func needsYouKind(needsYou *state.NeedsYou) string {
+	if needsYou == nil {
+		return ""
+	}
+	return needsYou.Kind
 }
 
 func (s *Server) registerInterruptWaiter(sessionID string) chan struct{} {
@@ -1167,6 +1182,13 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 	}
 	unlock := s.lockPromptSession(session.ID)
 	defer unlock()
+	var main state.SessionMain
+	for _, current := range s.office.SessionsList(false) {
+		if current.ID == session.ID {
+			main = current.Main
+			break
+		}
+	}
 	claim := func() *chat.QueuedPrompt {
 		if session.Client == "antigravity" {
 			if s.office.PromptQueue == nil {
@@ -1187,11 +1209,11 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 	for claimed != nil {
 		var result control.Result
 		if session.Origin != "" {
-			result = s.companion.DeliverPrompt(context.Background(), session.Origin, session.ID, session.Client, claimed.Text, session.LastStatus == "interrupted from the office")
+			result = s.companion.DeliverPrompt(context.Background(), session.Origin, session.ID, session.Client, claimed.Text, session.LastStatus == "interrupted from the office", main)
 		} else if session.Client == "codex" {
-			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "codex", Text: claimed.Text, AfterInterrupt: session.LastStatus == "interrupted from the office"})
+			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "codex", Text: claimed.Text, AfterInterrupt: session.LastStatus == "interrupted from the office", SessionState: main.State, NeedsYouKind: needsYouKind(main.NeedsYou), LastTurnEndAt: main.LastTurnEndAt})
 		} else {
-			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "antigravity", Text: claimed.Text})
+			result = control.Deliver(context.Background(), control.Request{SessionID: session.ID, Tool: "antigravity", Text: claimed.Text, SessionState: main.State, NeedsYouKind: needsYouKind(main.NeedsYou), LastTurnEndAt: main.LastTurnEndAt})
 		}
 		if !result.OK {
 			if s.office.PromptQueue != nil {

@@ -9,6 +9,10 @@ export function worklaneRoomId(worklaneId: string): WorklaneRoomId {
   return `worklane:${encodeURIComponent(worklaneId)}`
 }
 
+export function worklaneRoomName(order: number): string {
+  return `Room ${order}`
+}
+
 export function isWorklaneRoomId(id: RoomId): id is WorklaneRoomId {
   return id.startsWith('worklane:')
 }
@@ -56,7 +60,7 @@ export function buildRoomCatalog(worklanes: readonly WorklaneInfo[], previous?: 
   const template = ROOMS[OFFICE_ROOM]
   for (const lane of worklanes) {
     const id = worklaneRoomId(lane.id)
-    const roomName = `Room ${lane.order}`
+    const roomName = worklaneRoomName(lane.order)
     const existing = previous?.get(id)
     if (existing?.worklaneId === lane.id && existing.name === roomName && existing.description === lane.room) {
       catalog.set(id, existing)

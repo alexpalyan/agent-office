@@ -36,7 +36,7 @@ describe('effects do not depend on the language', () => {
     const agent = { id: 'a1', name: 'Dev', role: 'debugger', state: 'working', position: { x: 10, y: 10 }, deskPosition: { x: 10, y: 10 } } as any
     const { agents, movedIds } = moveAgentsForEvent([agent], { x: 50, y: 50 }, 'Feuerübung!', env, 'fire')
     expect(agents[0].effectKind).toBe('fire')
-    const back = returnAgentsFromEvent(agents, movedIds, env)
+    const back = returnAgentsFromEvent(agents, movedIds, env, { x: 50, y: 50 })
     expect(back[0].effectKind).toBeUndefined()
   })
 })

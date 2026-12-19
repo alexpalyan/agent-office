@@ -443,7 +443,7 @@ func TestCodexCompanionPromptRPCScopesAndCorrelates(t *testing.T) {
 	h.conns["work"] = cc
 	done := make(chan control.Result, 1)
 	go func() {
-		done <- h.DeliverPrompt(context.Background(), "work", "work/codex:thread", "codex", "secret text", false)
+		done <- h.DeliverPrompt(context.Background(), "work", "work/codex:thread", "codex", "secret text", false, state.SessionMain{})
 	}()
 	var request map[string]any
 	select {
@@ -466,7 +466,7 @@ func TestCodexCompanionPromptRPCScopesAndCorrelates(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("delivery result did not resolve")
 	}
-	if got := h.DeliverPrompt(context.Background(), "work", "other/codex:thread", "codex", "x", false); got.OK || got.Reason != "bad-session" {
+	if got := h.DeliverPrompt(context.Background(), "work", "other/codex:thread", "codex", "x", false, state.SessionMain{}); got.OK || got.Reason != "bad-session" {
 		t.Fatalf("foreign session result = %+v", got)
 	}
 }
@@ -511,7 +511,9 @@ func TestInterruptCompanionRPCScopesAndCorrelates(t *testing.T) {
 	cc := &companionConn{origin: "work", send: make(chan []byte, 1)}
 	h.conns["work"] = cc
 	done := make(chan control.Result, 1)
-	go func() { done <- h.InterruptSession(context.Background(), "work", "work/codex:thread", "codex") }()
+	go func() {
+		done <- h.InterruptSession(context.Background(), "work", "work/codex:thread", "codex", state.SessionMain{})
+	}()
 	var request map[string]any
 	select {
 	case raw := <-cc.send:

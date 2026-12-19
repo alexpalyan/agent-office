@@ -68,12 +68,13 @@ describe('the floor plan model', () => {
     expect(model.map(room => room.id)).toEqual(['meeting-room', 'server-room', 'lunch-room', 'main-office', laneAId, laneBId, 'corridor'])
     const laneA = model.find(room => room.worklaneId === 'lane-a')!
     const laneB = model.find(room => room.worklaneId === 'lane-b')!
-    expect(laneA).toMatchObject({ name: 'Room 1', short: 'Room 1', description: 'Design · client', count: 0, mark: 'needs-you', current: false })
+    expect(laneA).toMatchObject({ name: 'Room 1', short: 'Room 1', description: 'Design · client', count: 0, mark: null, current: false })
     expect(laneA.dots).toEqual([])
     expect(planRoomLabel(laneA)).toContain('Room 1, Design · client')
     expect(laneB).toMatchObject({ name: 'Room 2', description: 'Review · office', mark: 'trouble', current: true })
     expect(model.find(room => room.id === 'main-office')?.dots.map(dot => dot.id)).toEqual(['open'])
     expect(model.find(room => room.id === 'lunch-room')?.dots.map(dot => dot.id)).toEqual([mainId('s-lane')])
+    expect(model.find(room => room.id === 'lunch-room')?.mark).toBe('needs-you')
     const onStartup = switcherModel([], { open: new Set([...ALL, laneAId, laneBId]), view: OFFICE_ROOM, worklanes, roomCatalog: catalog })
     expect(onStartup.find(room => room.id === 'main-office')?.current).toBe(true)
     expect(onStartup.find(room => room.worklaneId === 'lane-b')?.current).toBe(false)

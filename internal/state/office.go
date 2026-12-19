@@ -215,6 +215,7 @@ type Office struct {
 	Transcript           transcript.Source
 	RemoteTranscript     func(origin, sessionID, client string) []transcript.Entry
 	RemoteAsyncQuestions func(origin, sessionID, client, transcriptPath string, sinceAtMs int64) []transcript.AsyncQuestion
+	WorklaneFor          func(sessionID string) string
 	companionBoards      map[string]TaskBoard
 	localControllable    map[string]bool
 	remoteControllable   map[string]map[string]bool
@@ -351,6 +352,7 @@ func (o *Office) IngestEvent(body map[string]any) (map[string]any, string) {
 				s.EndedAt = 0
 				s.Reason = ""
 				s.Hooked = true
+				s.WorklaneID = o.worklaneForSessionLocked(sid, body)
 				if src := clampStr(body["source"], 40); src != "" {
 					s.Source = src
 				}
@@ -2448,6 +2450,7 @@ func (o *Office) touchSessionLocked(body map[string]any, nowMs int64) *Session {
 		s.EndedAt = 0
 		s.Reason = ""
 		s.Source = "resume"
+		s.WorklaneID = o.worklaneForSessionLocked(id, body)
 		s.Main = SessionMain{State: "idle", UpdatedAt: nowMs}
 		s.LastActivityAt = nowMs
 	}
@@ -2549,6 +2552,7 @@ func (o *Office) createSessionLocked(id string, body map[string]any, nowMs int64
 	}
 	s := &Session{
 		ID:             id,
+		WorklaneID:     o.worklaneForSessionLocked(id, body),
 		Hooked:         true,
 		Project:        projectName(clampStr(body["project"], 120), cwd),
 		CWD:            cwd,
@@ -2574,6 +2578,13 @@ func (o *Office) createSessionLocked(id string, body map[string]any, nowMs int64
 	o.sessions[id] = s
 	o.fillTranscriptModelLocked(s)
 	return s
+}
+
+func (o *Office) worklaneForSessionLocked(id string, body map[string]any) string {
+	if clampStr(body["origin"], 40) != "" || o.WorklaneFor == nil {
+		return ""
+	}
+	return clampStr(o.WorklaneFor(id), 80)
 }
 
 func (o *Office) fillTranscriptModelLocked(s *Session) {

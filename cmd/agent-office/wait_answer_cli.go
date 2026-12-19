@@ -21,6 +21,7 @@ func writeJSON(v any) { _ = json.NewEncoder(os.Stdout).Encode(v) }
 const waitCLIHelpText = `Usage: agent-office wait <paneId> [options]
 
 Wait for an agent pane to become idle, request input, or exit.
+Get the full paneId from ` + "`agent-office hired`" + `.
 
 Options:
   --for STATES       Comma-separated idle,waiting,exited (default: all)
@@ -32,19 +33,23 @@ Output JSON examples:
   {"event":"waiting","paneId":"pn_…","promptId":"…","question":"…","command":"…","options":[]}
   {"event":"timeout","paneId":"pn_…"}
 Exit codes: 0 event received; 1 error; 2 timeout.
-Error reasons include invalid-pane, pane-not-in-worklane, own-pane,
-no-agent, pane-exited, and zentty-failed.
+Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
+unknown-pane, pane-not-in-worklane, own-pane, no-agent, pane-exited, and
+zentty-failed. A pane-id-incomplete error includes the full paneId.
 `
 
 const dismissCLIHelpText = `Usage: agent-office dismiss <paneId>
 
 Dismiss an agent hired by Agent Office in this Worklane. Permission menus are
 cancelled first; the agent receives its normal exit command, then SIGTERM if needed.
+Get the full paneId from ` + "`agent-office hired`" + `.
 
 Output JSON: {"status":"dismissed","paneId":"pn_…"}
 Exit codes: 0 dismissed; 1 error.
-Error reasons include invalid-pane, own-pane, hired-cannot-dismiss, not-hired,
-prompt-needs-option, agent-busy, and dismiss-failed.
+Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
+unknown-pane, pane-not-in-worklane, pane-exited, own-pane,
+hired-cannot-dismiss, not-hired, prompt-needs-option, agent-busy, and
+dismiss-failed. A pane-id-incomplete error includes the full paneId.
 `
 
 const answerCLIHelpText = `Usage: agent-office answer <paneId> --prompt <promptId> <n> [text]
@@ -52,6 +57,7 @@ const answerCLIHelpText = `Usage: agent-office answer <paneId> --prompt <promptI
 
 Choose a displayed option, optionally with text when that option accepts it,
 or send a message to an idle agent.
+Get the full paneId from ` + "`agent-office hired`" + `.
 
 Options:
   --prompt ID N [TEXT]  Answer option N for the current prompt ID
@@ -62,10 +68,20 @@ Output JSON examples:
   {"status":"answered","paneId":"pn_…"}
   {"status":"error","reason":"prompt-changed"}
 Exit codes: 0 success; 1 error; 2 timeout (wait command).
-Error reasons include invalid-pane, pane-not-in-worklane, own-pane, no-agent,
-hired-cannot-answer, pane-exited, prompt-changed, prompt-needs-option,
-option-takes-no-text, bad-option, screen-unknown, empty-text, agent-busy,
-composer-not-empty, agent-not-started, and zentty-failed.
+Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
+unknown-pane, pane-not-in-worklane, own-pane, no-agent, hired-cannot-answer,
+pane-exited, prompt-changed, prompt-needs-option, option-takes-no-text,
+bad-option, screen-unknown, empty-text, agent-busy, composer-not-empty,
+agent-not-started, and zentty-failed. A pane-id-incomplete error includes the
+full paneId.
+`
+
+const hiredCLIHelpText = `Usage: agent-office hired
+
+List agents hired by Agent Office in the current Worklane.
+Use the full paneId from this list with wait, answer, or dismiss.
+
+Output JSON: an array containing paneId, agent, title, state, and startedAt.
 `
 
 func helpFlagRequested(args []string) bool {
@@ -82,6 +98,10 @@ func helpFlagRequested(args []string) bool {
 
 func interactionErrorPayload(err error) map[string]any {
 	payload := map[string]any{"status": "error", "reason": err.Error()}
+	var paneErr *hire.PaneResolutionError
+	if errors.As(err, &paneErr) && paneErr.FullPaneID != "" {
+		payload["paneId"] = paneErr.FullPaneID
+	}
 	var withScreen interface{ ScreenText() string }
 	if errors.As(err, &withScreen) {
 		payload["screen"] = withScreen.ScreenText()
@@ -230,4 +250,28 @@ func runDismissCLI(args []string) {
 		interactionError(err)
 	}
 	writeJSON(map[string]string{"status": "dismissed", "paneId": pane})
+}
+
+func runHiredCLI(args []string) {
+	if helpFlagRequested(args) {
+		fmt.Print(hiredCLIHelpText)
+		return
+	}
+	if len(args) != 0 {
+		interactionError(fmt.Errorf("usage: hired"))
+	}
+	worklaneID := os.Getenv("ZENTTY_WORKLANE_ID")
+	if worklaneID == "" {
+		interactionError(fmt.Errorf("no-worklane"))
+	}
+	cli, err := exec.LookPath("zentty")
+	if err != nil {
+		interactionError(fmt.Errorf("zentty-unavailable"))
+	}
+	rt := config.LoadRuntime()
+	agents, err := hire.ListHiredAgents(context.Background(), rt.HomeDir, cli, os.Getenv("ZENTTY_INSTANCE_SOCKET"), worklaneID, os.Getenv("ZENTTY_PANE_ID"))
+	if err != nil {
+		interactionError(err)
+	}
+	writeJSON(agents)
 }

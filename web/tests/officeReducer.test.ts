@@ -115,6 +115,38 @@ function fullOffice(n: number): OfficeState {
 // ---------------------------------------------------------------------------
 
 describe('Worklane desk allocation', () => {
+  it('seats snapshot agents in a Worklane when its catalog is available on the first reduction', () => {
+    const lane = { id: 'snapshot-lane', order: 1, isFocused: false, room: 'Snapshot room', paneCount: 1 }
+    const catalog = buildRoomCatalog([lane])
+    const e = env({ roomCatalog: catalog, openRooms: new Set([...openRoomSet([], true), worklaneRoomId(lane.id)]) })
+    const { state } = reduceOffice(emptyOffice(), {
+      type: 'snapshot',
+      activeAgents: [{ id: 'snapshot-worker', name: 'Worker', role: 'debugger', state: 'working', sessionId: 'snapshot-session' }],
+      sessions: [{ id: 'snapshot-session', project: 'office', worklaneId: lane.id, state: 'active', hooked: true }],
+      worklanes: [lane],
+    }, e)
+    expect(agent(state, mainId('snapshot-session'))).toMatchObject({ assignedRoom: worklaneRoomId(lane.id) })
+    expect(agent(state, 'snapshot-worker')).toMatchObject({ assignedRoom: worklaneRoomId(lane.id) })
+    expect(agent(settle(state, e).state, 'snapshot-worker')!.room).toBe(worklaneRoomId(lane.id))
+  })
+
+  it('moves office agents into a Worklane when its catalog arrives later, leaving unassigned agents in the office', () => {
+    const lane = { id: 'late-lane', order: 2, isFocused: false, room: 'Late room', paneCount: 1 }
+    const withoutCatalog = reduceOffice(emptyOffice(), {
+      type: 'agent_spawned',
+      agent: { id: 'late-worker', name: 'Late worker', role: 'debugger', sessionId: 'late-session', worklaneId: lane.id },
+    }, env()).state
+    const withCatalog = reduceOffice(withoutCatalog, {
+      type: 'agent_spawned', agent: { id: 'office-worker', name: 'Office worker', role: 'debugger' },
+    }, env()).state
+    const e = env({ roomCatalog: buildRoomCatalog([lane]), openRooms: new Set([...openRoomSet([], true), worklaneRoomId(lane.id)]) })
+    const { state } = reduceOffice(withCatalog, { type: 'worklanes', worklanes: [lane] }, e)
+    expect(agent(state, 'late-worker')).toMatchObject({ assignedRoom: worklaneRoomId(lane.id), state: 'changing-room' })
+    expect(state.meta['late-worker']?.transfer?.to).toBe(worklaneRoomId(lane.id))
+    expect(agent(state, 'office-worker')?.assignedRoom).toBe(OFFICE_ROOM)
+    expect(agent(settle(state, e).state, 'late-worker')!.room).toBe(worklaneRoomId(lane.id))
+  })
+
   it('allocates desks independently per Worklane and keeps the boss desk reserved', () => {
     const catalog = buildRoomCatalog([
       { id: 'lane-a', order: 1, isFocused: false, room: 'A', paneCount: 1 },
@@ -596,6 +628,27 @@ describe('server message ids (C34)', () => {
 describe('all-move office events (C32)', () => {
   const target = { x: 67.5, y: 48.9 }
 
+  it('returns an agent whose turn began during the event without interrupting work', () => {
+    const office = fullOffice(1)
+    const { agents: atEvent, movedIds } = moveAgentsForEvent(office.agents, target, 'Printer jam', env())
+    const working = atEvent.map(a => a.id === 'w1' ? { ...a, state: 'working' as const, statusText: '⚡ running tests' } : a)
+    const returned = returnAgentsFromEvent(working, movedIds, env(), target, office.meta)
+    const worker = returned.find(a => a.id === 'w1')!
+    expect(worker.state).toBe('working')
+    expect(worker.targetPosition).toEqual(worker.deskPosition)
+    expect(worker.statusText).toBe('⚡ running tests')
+  })
+
+  it('does not pull an event participant back during a room transfer or a different errand', () => {
+    const office = fullOffice(1)
+    const { agents: atEvent, movedIds } = moveAgentsForEvent(office.agents, target, 'Printer jam', env())
+    const participant = atEvent.find(a => a.id === 'w1')!
+    const transferMeta = { ...office.meta, 'w1': { ...office.meta['w1'], transfer: { to: 'meeting-room' } as any } }
+    expect(returnAgentsFromEvent(atEvent, movedIds, env(), target, transferMeta).find(a => a.id === 'w1')).toBe(participant)
+    const errandMeta = { ...office.meta, 'w1': { ...office.meta['w1'], sentTo: 'meeting-room' as const } }
+    expect(returnAgentsFromEvent(atEvent, movedIds, env(), target, errandMeta).find(a => a.id === 'w1')).toBe(participant)
+  })
+
   it('in live mode only the boss and Claude get up; a working subagent stays at its desk', () => {
     const office = fullOffice(2)
     const { agents, movedIds } = moveAgentsForEvent(office.agents, target, 'Fire Drill', env({ live: true }))
@@ -624,7 +677,7 @@ describe('all-move office events (C32)', () => {
 
     // Only those who went come back, and only if nothing else moved them since
     const completedMeanwhile = agents.map(a => (a.id === 'w3' ? { ...a, state: 'completed' as const } : a))
-    const back = returnAgentsFromEvent(completedMeanwhile, movedIds, late)
+    const back = returnAgentsFromEvent(completedMeanwhile, movedIds, late, target)
     expect(back.find(a => a.id === 'w3')!.state).toBe('completed')
     expect(back.find(a => a.id === 'w4')!.targetPosition).toEqual(back.find(a => a.id === 'w4')!.deskPosition)
     expect(back.find(a => a.id === 'w4')!.statusText).toBe('back to work')
@@ -1211,12 +1264,12 @@ describe("a Claude's status line survives its walks", () => {
     expect(claudeOf(atDrill, 's1')!.statusText).toBe('turn over — idle')
     expect(agent(atDrill, BOSS_ID)!.statusText).toBe('Fire Drill')   // the boss still plays along
 
-    const back = settle({ ...atDrill, agents: returnAgentsFromEvent(atDrill.agents, movedIds, env()) }).state
+    const back = settle({ ...atDrill, agents: returnAgentsFromEvent(atDrill.agents, movedIds, env(), drill) }).state
     expect(claudeOf(back, 's1')!.state).toBe('idle')
     expect(claudeOf(back, 's1')!.statusText).toBe('turn over — idle')
 
     const { state: prompted } = reduceOffice(atDrill, { type: 'session_prompt', ...S1, text: 'add tests for the parser' }, env())
-    const backToWork = settle({ ...prompted, agents: returnAgentsFromEvent(prompted.agents, movedIds, env()) }).state
+    const backToWork = settle({ ...prompted, agents: returnAgentsFromEvent(prompted.agents, movedIds, env(), drill) }).state
     expect(claudeOf(backToWork, 's1')!.state).toBe('working')
     expect(claudeOf(backToWork, 's1')!.statusText).toBe('✍ add tests for the parser')
   })

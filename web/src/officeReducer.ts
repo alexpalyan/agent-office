@@ -346,32 +346,47 @@ function pickSpotInRoom(agents: Agent[], role: string, worklaneId: string | unde
 }
 
 function assignSessionWorklane(state: OfficeState, sessionId: string, worklaneId: string | undefined, env: OfficeEnv): OfficeState {
-  let agents = state.agents
-  let meta = state.meta
-  let changed = false
+  let cur = state
   for (const agent of state.agents) {
-    if (agent.sessionId !== sessionId || agent.id === BOSS_ID) continue
-    const roomId = worklaneId && env.roomCatalog?.has(worklaneRoomId(worklaneId)) ? worklaneRoomId(worklaneId) : OFFICE_ROOM
-    const spot = agent.assignedRoom === roomId
-      ? findSpotInRoom(roomId, agent.assignedSpotId, env.roomCatalog)?.spot
-      : pickSpotInRoom(agents.filter(other => other.id !== agent.id), agent.role, worklaneId, env.roomCatalog)
-    if (!spot) continue
-    const target = { x: spot.x, y: spot.y }
-    const updated: Agent = { ...agent, worklaneId, assignedRoom: roomId, assignedSpotId: spot.id, deskPosition: target, spriteFacing: spot.spriteFacing ?? agent.spriteFacing }
-    let next: Agent = updated
-    let nextMeta = meta[agent.id] ?? newMeta(env.now)
-    // Switch physical home directly while the agent is in its old office layout;
-    // visitors finish their shared-room stay and the room rules bring them home.
-    if (roomId !== agent.assignedRoom && isOfficeLayoutRoom(agent.room, env.roomCatalog)) {
-      const moving = beginTransfer(updated, roomId, target, 'return', env)
-      next = { ...moving.agent, state: 'changing-room', statusText: t('ui.office.backToMyDesk') }
-      nextMeta = { ...nextMeta, transfer: moving.transfer, sentTo: undefined }
-    }
-    agents = agents.map(current => current.id === agent.id ? next : current)
-    meta = { ...meta, [agent.id]: nextMeta }
-    changed = true
+    if (agent.sessionId === sessionId && agent.id !== BOSS_ID) cur = assignAgentWorklane(cur, agent.id, worklaneId, env)
   }
-  return changed ? { ...state, agents, meta } : state
+  return cur
+}
+
+function assignAgentWorklane(state: OfficeState, agentId: string, worklaneId: string | undefined, env: OfficeEnv): OfficeState {
+  const agent = state.agents.find(candidate => candidate.id === agentId)
+  if (!agent || agent.id === BOSS_ID) return state
+  const roomId = worklaneId && env.roomCatalog?.has(worklaneRoomId(worklaneId)) ? worklaneRoomId(worklaneId) : OFFICE_ROOM
+  if (agent.worklaneId === worklaneId && agent.assignedRoom === roomId && findSpotInRoom(roomId, agent.assignedSpotId, env.roomCatalog)) return state
+  const spot = agent.assignedRoom === roomId
+    ? findSpotInRoom(roomId, agent.assignedSpotId, env.roomCatalog)?.spot
+    : pickSpotInRoom(state.agents.filter(other => other.id !== agent.id), agent.role, worklaneId, env.roomCatalog)
+  if (!spot) return state
+  const target = { x: spot.x, y: spot.y }
+  const updated: Agent = { ...agent, worklaneId, assignedRoom: roomId, assignedSpotId: spot.id, deskPosition: target, spriteFacing: spot.spriteFacing ?? agent.spriteFacing }
+  let next: Agent = updated
+  let nextMeta = state.meta[agent.id] ?? newMeta(env.now)
+  if (roomId !== agent.assignedRoom && isOfficeLayoutRoom(agent.room, env.roomCatalog)) {
+    const moving = beginTransfer(updated, roomId, target, 'return', env)
+    next = { ...moving.agent, state: 'changing-room', statusText: t('ui.office.backToMyDesk') }
+    nextMeta = { ...nextMeta, transfer: moving.transfer, sentTo: undefined }
+  }
+  return { ...state, agents: state.agents.map(current => current.id === agent.id ? next : current), meta: { ...state.meta, [agent.id]: nextMeta } }
+}
+
+function seatKnownWorklaneAgents(state: OfficeState, activeIds: ReadonlySet<string>, env: OfficeEnv): OfficeState {
+  let cur = state
+  const visitedSessions = new Set<string>()
+  for (const agent of state.agents) {
+    if (!agent.worklaneId || !activeIds.has(agent.worklaneId) || agent.id === BOSS_ID) continue
+    if (!env.roomCatalog?.has(worklaneRoomId(agent.worklaneId))) continue
+    if (agent.sessionId && !visitedSessions.has(agent.sessionId)) {
+      visitedSessions.add(agent.sessionId)
+      cur = assignSessionWorklane(cur, agent.sessionId, agent.worklaneId, env)
+    }
+    else if (agent.assignedRoom !== worklaneRoomId(agent.worklaneId)) cur = assignAgentWorklane(cur, agent.id, agent.worklaneId, env)
+  }
+  return cur
 }
 
 /**
@@ -1328,6 +1343,9 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
         cur = r.state
         effects.push(...r.effects)
       }
+      if (Array.isArray(action.worklanes)) {
+        cur = seatKnownWorklaneAgents(cur, new Set(action.worklanes.map(lane => lane.id)), env)
+      }
       return { state: cur, effects }
     }
 
@@ -1578,7 +1596,17 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
       return sendBoss(state, action.room, env)
 
     case 'worklane_catalog':
-      return rehomeClosedWorklanes(state, new Set(action.worklaneIds), env)
+      {
+        const activeIds = new Set(action.worklaneIds)
+        const rehomed = rehomeClosedWorklanes(state, activeIds, env)
+        return { state: seatKnownWorklaneAgents(rehomed.state, activeIds, env), effects: rehomed.effects }
+      }
+
+    case 'worklanes': {
+      const activeIds = new Set((action.worklanes ?? []).map(lane => lane.id))
+      const rehomed = rehomeClosedWorklanes(state, activeIds, env)
+      return { state: seatKnownWorklaneAgents(rehomed.state, activeIds, env), effects: rehomed.effects }
+    }
 
 
     case 'session_thought': {
@@ -2163,12 +2191,24 @@ export function bossErrandGate(state: OfficeState): 'go' | 'wait' | 'fetch' {
   return officeLayout(roomOf(boss)) && roomOf(boss) === boss.assignedRoom && !m?.sentTo ? 'go' : 'fetch'
 }
 
-/** After an event: those who went (and were not sent elsewhere since) walk back to their desks */
-export function returnAgentsFromEvent(agents: Agent[], movedIds: string[], env: OfficeEnv): Agent[] {
+/** After an event, return participants still at its target to their own desks. */
+export function returnAgentsFromEvent(
+  agents: Agent[],
+  movedIds: string[],
+  env: OfficeEnv,
+  eventTarget: Position,
+  meta: Readonly<Record<string, AgentMeta>> = {},
+): Agent[] {
   const moved = new Set(movedIds)
-  return agents.map(a => (moved.has(a.id) && a.state === 'walking-to-desk'
-    ? { ...walkTo(a, a.deskPosition, (isMainAgent(a) && a.statusText) || t('ui.office.backToWork'), env), effectKind: undefined }
-    : a))
+  return agents.map(a => {
+    if (!moved.has(a.id) || a.state === 'completed' || !inOffice(a)) return a
+    if (meta[a.id]?.transfer || meta[a.id]?.sentTo) return a
+    if (Math.abs(a.targetPosition.x - eventTarget.x) > 0.01 || Math.abs(a.targetPosition.y - eventTarget.y) > 0.01) return a
+    const keepWorking = a.state === 'working' && a.id !== BOSS_ID
+    const statusText = (isMainAgent(a) || keepWorking) && a.statusText ? a.statusText : t('ui.office.backToWork')
+    const returning = walkTo(a, a.deskPosition, statusText, env)
+    return { ...returning, state: keepWorking ? 'working' : returning.state, effectKind: undefined }
+  })
 }
 
 // ---------------------------------------------------------------------------

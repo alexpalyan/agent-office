@@ -133,13 +133,12 @@ export function switcherModel(agents: readonly Agent[], facts: SwitcherFacts): P
   return ids.map(id => {
     if (!isWorklaneRoomId(id)) return physicalRoom(agents, id, facts, pending, id === OFFICE_ROOM && strayCard)
     const lane = lanes.find(item => worklaneRoomId(item.id) === id)
-    const associated = agents.filter(agent => agent.worklaneId === lane?.id)
     const here = agents.filter(agent => roomOf(agent) === id)
     const pendingHere = [...pending].some(sessionId => pendingWorklaneBySession[sessionId] === lane?.id && !seated.has(sessionId))
     const def = getRoom(id, facts.roomCatalog)
     return makeRoom(id, t('ui.rooms.worklaneRoom', { number: lane?.order ?? 0 }), here, {
       worklaneId: lane?.id, description: def.description, current: view === id,
-    }, pending, pendingHere ? 'needs-you' : undefined, false, here, associated)
+    }, pending, pendingHere ? 'needs-you' : undefined, false, here, here)
   })
 }
 

@@ -35,6 +35,19 @@ import (
 	"github.com/alexpalyan/agent-office/web"
 )
 
+// prepareWorklaneCatalog blocks on the initial probe and installs the lookup
+// before restore starts creating sessions.
+func prepareWorklaneCatalog(ctx context.Context, office *state.Office, catalog *zentty.WorklaneCatalog, restore func()) {
+	catalog.Refresh(ctx)
+	office.WorklaneFor = func(sessionID string) string {
+		return catalog.SessionAssociations()[sessionID]
+	}
+	office.SetSessionWorklaneIDs(catalog.SessionAssociations())
+	if restore != nil {
+		restore()
+	}
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -86,6 +99,8 @@ func main() {
 		runAnswerCLI(os.Args[2:])
 	case "dismiss":
 		runDismissCLI(os.Args[2:])
+	case "hired":
+		runHiredCLI(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -113,6 +128,7 @@ func printUsage() {
 	fmt.Println("  agent-office wait <paneId> [--for states] [--timeout duration] [--tail lines]")
 	fmt.Println("  agent-office answer <paneId> --prompt <id> <n> [text] | -- <text>")
 	fmt.Println("  agent-office dismiss <paneId>")
+	fmt.Println("  agent-office hired")
 	fmt.Println("  agent-office mod-ping")
 	fmt.Println("  agent-office --version")
 }
@@ -356,7 +372,6 @@ func runStart(args []string) {
 		log.Printf("[hire] could not clean old temporary files")
 	}
 	worklaneCatalog := zentty.NewWorklaneCatalog(rt.HomeDir, nil)
-	worklaneCatalog.Refresh(context.Background())
 	hireService := hire.NewService(rt.HomeDir, binPath, rt.Port, hire.Dependencies{
 		Target: func(ctx context.Context, worklaneID string) (hire.Focus, error) {
 			if !worklaneCatalog.Has(worklaneID) {
@@ -377,11 +392,17 @@ func runStart(args []string) {
 	)
 	defer office.Health.Stop()
 
+	var startRegistry func()
 	if claudeDir != "" {
 		regDir := filepath.Join(claudeDir, "sessions")
 		office.Registry = state.NewRegistryWatcher(regDir, office.ApplyRegistry)
-		office.Registry.Start(2 * time.Second)
+		startRegistry = func() { office.Registry.Start(2 * time.Second) }
+	}
+	prepareWorklaneCatalog(context.Background(), office, worklaneCatalog, startRegistry)
+	if startRegistry != nil {
 		defer office.Registry.Stop()
+	}
+	if claudeDir != "" {
 
 		tasksDir := os.Getenv("AGENT_OFFICE_TASKS_DIR")
 		if tasksDir == "" {
@@ -496,7 +517,11 @@ func runStart(args []string) {
 				if session.Client == "antigravity" {
 					menu, result = control.InspectAgyMenu(ctx, session.ID)
 				} else {
-					menu, result = control.InspectCodexMenu(ctx, session.ID)
+					needsYouKind := ""
+					if session.Main.NeedsYou != nil {
+						needsYouKind = session.Main.NeedsYou.Kind
+					}
+					menu, result = control.InspectCodexMenu(ctx, session.ID, control.Request{SessionState: session.Main.State, NeedsYouKind: needsYouKind, LastTurnEndAt: session.Main.LastTurnEndAt})
 				}
 				if result.OK && menu != nil {
 					options := make([]state.ScreenMenuOption, 0, len(menu.Options))
