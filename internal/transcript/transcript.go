@@ -217,6 +217,55 @@ func ReadCodexAsyncQuestions(path string, allowedRoots []string, sinceAtMs int64
 	return clampAsyncQuestions(pending, 500)
 }
 
+// CodexTurnState reads turn lifecycle events from a rollout transcript. It
+// returns known=false when the rollout has no recognized lifecycle marker.
+func CodexTurnState(path string, allowedRoots []string) (state string, known bool) {
+	return CodexTurnStateAfter(path, allowedRoots, time.Time{})
+}
+
+// CodexTurnStateAfter ignores lifecycle events at or before after. When an
+// older completion exists but no newer event has landed, the state stays
+// running so wait cannot reuse a previous turn's completion.
+func CodexTurnStateAfter(path string, allowedRoots []string, after time.Time) (state string, known bool) {
+	raw, ok := readAllowedTail(path, allowedRoots, CodexTailBytes)
+	if !ok {
+		return "", false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		var row struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type string `json:"type"`
+			} `json:"payload"`
+			Timestamp string `json:"timestamp"`
+		}
+		if json.Unmarshal([]byte(line), &row) != nil || row.Type != "event_msg" {
+			continue
+		}
+		kind := strings.ToLower(row.Payload.Type)
+		if kind != "task_started" && kind != "turn_started" && kind != "task_complete" && kind != "task_completed" && kind != "turn_completed" && kind != "turn_aborted" {
+			continue
+		}
+		known = true
+		if !after.IsZero() {
+			at, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+			if err != nil || !at.After(after) {
+				continue
+			}
+		}
+		switch kind {
+		case "task_started", "turn_started":
+			state, known = "running", true
+		case "task_complete", "task_completed", "turn_completed", "turn_aborted":
+			state, known = "idle", true
+		}
+	}
+	if known && state == "" {
+		state = "running"
+	}
+	return state, known
+}
+
 func isCodexUserMessage(row map[string]any) bool {
 	if row["type"] != "response_item" {
 		return false

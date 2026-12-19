@@ -92,6 +92,26 @@ func TestReadCodexAsyncQuestionsSkipsOlderRolloutItems(t *testing.T) {
 	}
 }
 
+func TestCodexTurnStateTracksLatestLifecycleEvent(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout-state.jsonl")
+	rows := `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_completed"}}` + "\n"
+	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, known := CodexTurnState(path, []string{root})
+	if !known || state != "idle" {
+		t.Fatalf("state=(%q,%t), want idle", state, known)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"event_msg","payload":{"type":"task_started"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, known = CodexTurnState(path, []string{root})
+	if !known || state != "running" {
+		t.Fatalf("state=(%q,%t), want running", state, known)
+	}
+}
+
 func TestLastAssistantModelUsesAllowedClaudeTranscript(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")

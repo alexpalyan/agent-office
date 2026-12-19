@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/alexpalyan/agent-office/internal/transcript"
 )
 
 const geminiPermissionThreeOptions = `╭──────────────────────────────────────────────────────────────╮
@@ -408,11 +410,82 @@ func TestClaudeMenuOverridesIdleStatusAndCompletedTranscript(t *testing.T) {
 	}
 }
 
+func TestHiredResolverProcessScreenTranscriptZenttyPrecedence(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "session.jsonl")
+	completed := `{"type":"assistant","timestamp":"2026-12-18T12:00:02Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(completed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	active := targetPane{ID: testHiredPane, Agent: "claude", AgentPID: os.Getpid(), HiredRecord: true, Status: "running", RawAgentStatus: "running", TranscriptPath: path, TranscriptRoot: home, LastAnswerAt: time.Date(2026, 12, 18, 12, 0, 1, 0, time.UTC)}
+	if got := resolveHiredAgentState(&active, "plain"); got != "idle" || active.StateSource != "transcript" {
+		t.Fatalf("fresh end_turn state=%q source=%q", got, active.StateSource)
+	}
+	emptyStatus := targetPane{ID: testHiredPane, Agent: "claude", AgentPID: os.Getpid(), HiredRecord: true, TranscriptPath: path, TranscriptRoot: home}
+	if got := resolveHiredAgentState(&emptyStatus, "plain"); got != "idle" || emptyStatus.StateSource != "transcript" {
+		t.Fatalf("empty Zentty status state=%q source=%q", got, emptyStatus.StateSource)
+	}
+	dead := targetPane{Agent: "claude", AgentPID: 1 << 30, HiredRecord: true, Status: "idle", RawAgentStatus: "idle", TranscriptPath: path, TranscriptRoot: home}
+	if got := resolveHiredAgentState(&dead, "plain"); got != "exited" || dead.StateSource != "process" {
+		t.Fatalf("dead process state=%q source=%q", got, dead.StateSource)
+	}
+	trust := "Quick safety check: Is this a project you created or one you trust?\n\n❯ No, exit\n  Yes, I trust this folder\n\nenter to confirm · esc to cancel"
+	prompt, ok := parseScreen("claude", trust)
+	if !ok || len(prompt.Options) != 2 || prompt.Selected != 0 {
+		t.Fatalf("trust menu=%+v ok=%t", prompt, ok)
+	}
+}
+
+func TestHiredGeminiResolverUsesTranscriptBeforeZentty(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := writeGeminiHireTranscript(t, home, `{"id":"g1","type":"gemini","content":"finished"}`+"\n")
+	old := time.Now().Add(-5 * time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	p := targetPane{Agent: "gemini", AgentPID: os.Getpid(), HiredRecord: true, Status: "running", RawAgentStatus: "running", TranscriptPath: path}
+	if got := resolveHiredAgentState(&p, "> Type your message"); got != "idle" || p.StateSource != "transcript" {
+		t.Fatalf("state=%q source=%q", got, p.StateSource)
+	}
+}
+
+func TestCodexTranscriptPathStripsSessionPrefixAndIgnoresOldCompletion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".codex", "sessions", "2026", "12", "18")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "rollout-test-01abc.jsonl")
+	old := `{"type":"event_msg","timestamp":"2026-12-18T12:00:00Z","payload":{"type":"task_complete"}}` + "\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found, roots := codexTranscriptPath("codex:01abc")
+	if found != path {
+		t.Fatalf("path=%q, want %q", found, path)
+	}
+	after := time.Date(2026, 12, 18, 12, 0, 1, 0, time.UTC)
+	state, known := transcript.CodexTurnStateAfter(found, roots, after)
+	if !known || state != "running" {
+		t.Fatalf("old completion state=(%q,%t), want running", state, known)
+	}
+	newEvent := `{"type":"event_msg","timestamp":"2026-12-18T12:00:02Z","payload":{"type":"task_complete"}}` + "\n"
+	if err := os.WriteFile(path, []byte(old+newEvent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, known = transcript.CodexTurnStateAfter(found, roots, after)
+	if !known || state != "idle" {
+		t.Fatalf("fresh completion state=(%q,%t), want idle", state, known)
+	}
+}
+
 func TestRunAnswerUsesClaudeTranscriptWhenZenttyStatusIsMissing(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")
-	for _, tc := range []struct{ name, stopReason, wantErr string }{
-		{name: "completed transcript permits forced send", stopReason: "end_turn"},
+	for _, tc := range []struct{ name, stopReason, status, wantErr string }{
+		{name: "completed transcript permits send with live Zentty idle status", stopReason: "end_turn", status: "idle"},
 		{name: "unfinished transcript stays busy", stopReason: "tool_use", wantErr: "agent-busy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -433,7 +506,7 @@ func TestRunAnswerUsesClaudeTranscriptWhenZenttyStatusIsMissing(t *testing.T) {
 			cli := filepath.Join(dir, "zentty")
 			state := filepath.Join(dir, "state")
 			sent := filepath.Join(dir, "sent")
-			if err := os.WriteFile(state, nil, 0o600); err != nil {
+			if err := os.WriteFile(state, []byte(tc.status), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			script := fmt.Sprintf(`#!/bin/sh
@@ -465,8 +538,16 @@ esac
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(data), "pane send --force") {
-				t.Fatalf("send did not force through stale Zentty state: %q", data)
+			if tc.status == "idle" && strings.Contains(string(data), "pane send --force") {
+				t.Fatalf("send unexpectedly forced with live Zentty status: %q", data)
+			}
+			recordData, readErr := os.ReadFile(filepath.Join(hiredRecordsDir(home), testHiredPane+".json"))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var updated hiredPaneRecord
+			if json.Unmarshal(recordData, &updated) != nil || updated.LastAnswerAt.IsZero() {
+				t.Fatalf("LastAnswerAt not persisted for plain answer: %+v", updated)
 			}
 			entries := readControlLogEntries(t, home)
 			if len(entries) == 0 || entries[len(entries)-1].StateSource != "transcript" {
@@ -545,6 +626,91 @@ func TestRunWaitReturnsPaneExitedWhenExitedIsFilteredOut(t *testing.T) {
 	if err == nil || err.Error() != "pane-exited" {
 		t.Fatalf("RunWait err=%v, want pane-exited", err)
 	}
+}
+
+func TestPaneResolutionDistinguishesIncompleteUnknownAndExited(t *testing.T) {
+	fullPane := testHiredPane
+	shortPane := fullPane[:len("pn_")+8]
+	local := `[{"id":"` + fullPane + `","worklaneID":"` + testHiredWL + `","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"idle"}]`
+	cli := fakePaneResolutionCLI(t, local, "[]")
+	var events []string
+	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, shortPane, 40, time.Second, func(result WaitResult) error {
+		events = append(events, result.Event)
+		return nil
+	})
+	if err == nil || err.Error() != "pane-id-incomplete" || len(events) != 0 {
+		t.Fatalf("short pane wait err=%v events=%v, want pane-id-incomplete without events", err, events)
+	}
+	var paneErr *PaneResolutionError
+	if !errors.As(err, &paneErr) || paneErr.FullPaneID != fullPane {
+		t.Fatalf("short pane error=%#v, full id=%q", paneErr, fullPane)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, shortPane, "", "", 0, "hello", false, false); err == nil || err.Error() != "pane-id-incomplete" {
+		t.Fatalf("short pane answer err=%v, want pane-id-incomplete", err)
+	}
+
+	unknown := "pn_99999999-9999-9999-9999-999999999999"
+	unknownCLI := fakePaneResolutionCLI(t, "[]", "[]")
+	events = nil
+	err = RunWait(context.Background(), unknownCLI, "/tmp/zentty.sock", testHiredWL, unknown, 40, time.Second, func(result WaitResult) error {
+		events = append(events, result.Event)
+		return nil
+	})
+	if err == nil || err.Error() != "unknown-pane" || len(events) != 0 {
+		t.Fatalf("unknown pane wait err=%v events=%v, want immediate unknown-pane", err, events)
+	}
+	if _, err := RunAnswer(context.Background(), unknownCLI, "/tmp/zentty.sock", testHiredWL, unknown, "", "", 0, "hello", false, false); err == nil || err.Error() != "unknown-pane" {
+		t.Fatalf("unknown pane answer err=%v, want unknown-pane", err)
+	}
+
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	if err := writeHiredPaneRecord(home, fullPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	events = nil
+	err = RunWait(context.Background(), unknownCLI, "/tmp/zentty.sock", testHiredWL, fullPane, 40, time.Second, func(result WaitResult) error {
+		events = append(events, result.Event)
+		return ErrWaitContinue
+	}, home)
+	if err == nil || err.Error() != "pane-exited" || len(events) != 1 || events[0] != "exited" {
+		t.Fatalf("known closed hired pane wait err=%v events=%v, want exited/pane-exited", err, events)
+	}
+}
+
+func TestPaneResolutionReportsAmbiguousPrefix(t *testing.T) {
+	local := `[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"` + testHiredWL + `"},{"id":"pn_11111111-2222-3333-4444-555555555555","worklaneID":"` + testHiredWL + `"}]`
+	cli := fakePaneResolutionCLI(t, local, "[]")
+	_, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, "pn_11111111", "", "", 0, "hello", false, false)
+	if err == nil || err.Error() != "ambiguous-pane" {
+		t.Fatalf("ambiguous prefix answer err=%v, want ambiguous-pane", err)
+	}
+}
+
+func TestWaitDismissedTreatsMissingPaneAsDismissedWhileAgentAlive(t *testing.T) {
+	cli := fakePaneResolutionCLI(t, "[]", "[]")
+	if !waitDismissed(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, os.Getpid(), 300*time.Millisecond) {
+		t.Fatal("waitDismissed = false for missing pane with live agent process, want true")
+	}
+}
+
+func fakePaneResolutionCLI(t *testing.T, localRows, globalRows string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '%%s' %q ;;
+  "list --json") printf '%%s' %q ;;
+  *) exit 0 ;;
+esac
+`, localRows, globalRows)
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestRunWaitWaitsForAgentRegistrationAfterHire(t *testing.T) {

@@ -246,6 +246,31 @@ func TestReadTargetUsesValidHiredRecordWhenZenttyOmitsAgentTool(t *testing.T) {
 	}
 }
 
+func TestSetHiredPaneLastAnswerPersistsCodexTimestamp(t *testing.T) {
+	home := t.TempDir()
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, testHiredPane, hiredPaneRecord{Agent: "codex", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	listing := fmt.Sprintf(`[{"id":%q,"worklaneID":%q}]`, testHiredPane, testHiredWL)
+	cli := writeHiredListCLI(t, listing)
+	at := time.Now().UTC()
+	if !setHiredPaneLastAnswer(home, cli, "/tmp/hired-records-test.sock", testHiredPane, testHiredWL, os.Getpid(), at) {
+		t.Fatal("failed to store Codex answer timestamp")
+	}
+	raw, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), testHiredPane+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record hiredPaneRecord
+	if err = json.Unmarshal(raw, &record); err != nil || !record.LastAnswerAt.Equal(at) {
+		t.Fatalf("record LastAnswerAt=%s err=%v", record.LastAnswerAt, err)
+	}
+}
+
 func TestWaitAndAnswerCanUseValidHiredRecordWhenAgentToolIsMissing(t *testing.T) {
 	t.Setenv("AGENT_OFFICE_HIRED", "")
 	t.Setenv("ZENTTY_PANE_ID", "")
@@ -269,6 +294,87 @@ func TestWaitAndAnswerCanUseValidHiredRecordWhenAgentToolIsMissing(t *testing.T)
 	_, err = RunAnswer(context.Background(), cli, "/tmp/hired-records-test.sock", testHiredWL, testHiredPane, "", "", 1, "", true, false, home)
 	if err == nil || err.Error() != "prompt-changed" {
 		t.Fatalf("answer err=%v, want prompt-changed after resolving agent from hired record", err)
+	}
+}
+
+func TestListHiredAgentsScopesWorklaneAndOmitsOwnPane(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("shell fixture is Unix-only")
+	}
+	home := t.TempDir()
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherWL := "wl_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	panes := []struct {
+		id, wl, agent, title string
+	}{
+		{testHiredPane, testHiredWL, "claude", "Claude task"},
+		{"pn_11111111-1111-1111-1111-111111111111", testHiredWL, "codex", "Codex task"},
+		{"pn_22222222-2222-2222-2222-222222222222", otherWL, "gemini", "Other lane"},
+		{"pn_33333333-3333-3333-3333-333333333333", testHiredWL, "claude", "My pane"},
+	}
+	rows := make([]string, 0, len(panes))
+	for _, pane := range panes {
+		rows = append(rows, fmt.Sprintf(`{"id":%q,"worklaneID":%q,"controlToken":%q,"agentTool":%q,"agentStatus":"idle","title":%q}`, pane.id, pane.wl, strings.Repeat("a", 64), pane.agent, pane.title))
+		if err := writeHiredPaneRecord(home, pane.id, hiredPaneRecord{
+			Agent: pane.agent, WorklaneID: pane.wl, PID: os.Getpid(), AgentPID: os.Getpid(),
+			BootTime: boot, CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jsonRows := "[" + strings.Join(rows, ",") + "]"
+	cli := filepath.Join(t.TempDir(), "zentty")
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$1 $2\" in\n  \"list --include-control-token\") printf '%%s' %q ;;\n  \"list --json\") printf '%%s' %q ;;\n  \"pane read\") printf 'plain\\n' ;;\n  *) exit 0 ;;\nesac\n", jsonRows, jsonRows)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListHiredAgents(context.Background(), home, cli, "/tmp/zentty.sock", testHiredWL, panes[3].id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("listed agents = %#v, want two current-lane agents", got)
+	}
+	wantIDs := []string{panes[0].id, panes[1].id}
+	for i, agent := range got {
+		if agent.PaneID != wantIDs[i] || agent.Agent != panes[i].agent || agent.Title != panes[i].title || agent.State != "idle" || agent.StartedAt.IsZero() {
+			t.Fatalf("listed agent[%d] = %#v", i, agent)
+		}
+	}
+	if _, err := ListHiredAgents(context.Background(), home, cli, "/tmp/zentty.sock", "", ""); err == nil || err.Error() != "no-worklane" {
+		t.Fatalf("missing Worklane err=%v, want no-worklane", err)
+	}
+}
+
+func TestListHiredAgentsCleanupRemovesDeadAgentRecord(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("shell fixture is Unix-only")
+	}
+	home := t.TempDir()
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPane := "pn_44444444-4444-4444-4444-444444444444"
+	if err := writeHiredPaneRecord(home, deadPane, hiredPaneRecord{
+		Agent: "claude", WorklaneID: testHiredWL, PID: 99999999, AgentPID: 99999999,
+		BootTime: boot, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(t.TempDir(), "zentty")
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nprintf '[]\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListHiredAgents(context.Background(), home, cli, "/tmp/zentty.sock", testHiredWL, "")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("listed agents=%#v err=%v, want empty after stale cleanup", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(hiredRecordsDir(home), deadPane+".json")); !os.IsNotExist(err) {
+		t.Fatalf("dead agent record stat err=%v, want removed by cleanup", err)
 	}
 }
 

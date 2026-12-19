@@ -58,22 +58,33 @@ type ScreenError struct {
 func (e *ScreenError) Error() string      { return e.Reason }
 func (e *ScreenError) ScreenText() string { return e.Screen }
 
+// PaneResolutionError reports a non-destructive pane lookup failure. FullPaneID
+// is set only when a unique live pane matched a supplied prefix.
+type PaneResolutionError struct {
+	Reason     string
+	FullPaneID string
+}
+
+func (e *PaneResolutionError) Error() string { return e.Reason }
+
 type targetPane struct {
-	ID             string    `json:"id"`
-	Worklane       string    `json:"worklaneID"`
-	Token          string    `json:"controlToken"`
-	Status         string    `json:"agentStatus"`
-	Agent          string    `json:"agentTool"`
-	SessionID      string    `json:"sessionId"`
-	RawAgentTool   string    `json:"-"`
-	RawAgentStatus string    `json:"-"`
-	HasRawTarget   bool      `json:"-"`
-	AgentPID       int       `json:"-"`
-	TranscriptPath string    `json:"-"`
-	TranscriptRoot string    `json:"-"`
-	HiredRecord    bool      `json:"-"`
-	StateSource    string    `json:"-"`
-	LastAnswerAt   time.Time `json:"-"`
+	ID                  string    `json:"id"`
+	Worklane            string    `json:"worklaneID"`
+	Title               string    `json:"title"`
+	Token               string    `json:"controlToken"`
+	Status              string    `json:"agentStatus"`
+	Agent               string    `json:"agentTool"`
+	SessionID           string    `json:"sessionId"`
+	RawAgentTool        string    `json:"-"`
+	RawAgentStatus      string    `json:"-"`
+	HasRawTarget        bool      `json:"-"`
+	AgentPID            int       `json:"-"`
+	TranscriptPath      string    `json:"-"`
+	TranscriptRoot      string    `json:"-"`
+	HiredRecord         bool      `json:"-"`
+	StateSource         string    `json:"-"`
+	LastAnswerAt        time.Time `json:"-"`
+	CodexTranscriptPath string    `json:"-"`
 }
 type eventRow struct {
 	Type     string         `json:"type"`
@@ -196,6 +207,11 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 			return p, true
 		}
 	}
+	if agent == "claude" {
+		if p, ok := parseClaudeTrustMenu(screen); ok {
+			return p, true
+		}
+	}
 	if agent == "agy" || agent == "antigravity" {
 		if m := control.ParseAgyMenu(trim); m != nil {
 			p := screenPrompt{Question: m.Question, Selected: -1}
@@ -284,6 +300,50 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	}
 	command := codexCommand(lines[start:])
 	return screenPrompt{Question: question, Command: command, Options: opts, Selected: selected}, true
+}
+
+func parseClaudeTrustMenu(screen string) (screenPrompt, bool) {
+	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.Contains(strings.ToLower(line), "quick safety check:") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return screenPrompt{}, false
+	}
+	p := screenPrompt{Selected: -1}
+	var question []string
+	for i := start; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		marker := strings.HasPrefix(line, "❯") || strings.HasPrefix(line, ">") || strings.HasPrefix(line, "›")
+		label := strings.TrimSpace(strings.TrimLeft(line, "❯>›● "))
+		if strings.EqualFold(label, "No, exit") || strings.EqualFold(label, "Yes, I trust this folder") {
+			p.Options = append(p.Options, WaitOption{N: len(p.Options) + 1, Label: label})
+			if marker {
+				p.Selected = len(p.Options) - 1
+			}
+			continue
+		}
+		if len(p.Options) > 0 {
+			if strings.Contains(strings.ToLower(line), "enter to confirm") || strings.Contains(strings.ToLower(line), "esc to cancel") {
+				break
+			}
+			continue
+		}
+		question = append(question, line)
+	}
+	if len(p.Options) != 2 {
+		return screenPrompt{}, false
+	}
+	p.Question = strings.Join(question, " ")
+	p.IDSource = p.Question + "\x00" + p.Options[0].Label + "\x00" + p.Options[1].Label
+	return p, true
 }
 
 func stripGeminiGutters(line string) string {
@@ -562,6 +622,18 @@ func readTarget(ctx context.Context, cli, socket, wl, pane string) (targetPane, 
 			return p, nil
 		}
 	}
+	var prefixMatches []string
+	for _, p := range rows {
+		if strings.HasPrefix(p.ID, pane) && p.ID != pane {
+			prefixMatches = append(prefixMatches, p.ID)
+		}
+	}
+	if len(prefixMatches) == 1 {
+		return targetPane{}, &PaneResolutionError{Reason: "pane-id-incomplete", FullPaneID: prefixMatches[0]}
+	}
+	if len(prefixMatches) > 1 {
+		return targetPane{}, &PaneResolutionError{Reason: "ambiguous-pane"}
+	}
 	// A metadata-only global listing distinguishes a closed pane from one in
 	// another Worklane without requesting any other pane's control token.
 	c2, cancel2 := context.WithTimeout(ctx, 2*time.Second)
@@ -578,12 +650,17 @@ func readTarget(ctx context.Context, cli, socket, wl, pane string) (targetPane, 
 				}
 			}
 		}
+	} else {
+		return targetPane{}, errors.New("zentty-failed")
 	}
-	return targetPane{}, errors.New("pane-exited")
+	return targetPane{}, errors.New("unknown-pane")
 }
 
 func readTargetWithHired(ctx context.Context, cli, socket, wl, pane, homeDir string) (targetPane, error) {
 	target, err := readTarget(ctx, cli, socket, wl, pane)
+	if err != nil && err.Error() == "unknown-pane" && knownPaneRecord(homeDir, pane, wl) {
+		return target, errors.New("pane-exited")
+	}
 	if homeDir == "" || target.ID != pane || target.Worklane != wl || target.Token == "" || (err != nil && err.Error() != "no-agent") {
 		return target, err
 	}
@@ -603,6 +680,30 @@ func readTargetWithHired(ctx context.Context, cli, socket, wl, pane, homeDir str
 		return target, nil
 	}
 	return target, nil
+}
+
+func knownPaneRecord(homeDir, pane, worklaneID string) bool {
+	if homeDir == "" || pane == "" || worklaneID == "" {
+		return false
+	}
+	for _, record := range zentty.ReadPaneRecords(filepath.Join(homeDir, zentty.DirName)) {
+		if record.PaneID == pane && record.WorklaneID == worklaneID {
+			return true
+		}
+	}
+	if !paneIDRE.MatchString(pane) || rejectSymlink(homeDir) != nil || rejectSymlink(hiredRecordsDir(homeDir)) != nil {
+		return false
+	}
+	f, err := openPrivateRegular(filepath.Join(hiredRecordsDir(homeDir), pane+".json"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var record hiredPaneRecord
+	if json.NewDecoder(io.LimitReader(f, 4096)).Decode(&record) != nil || record.WorklaneID != worklaneID {
+		return false
+	}
+	return validHiredRecordFields(pane, record, time.Now().UTC())
 }
 
 func sessionForPane(pane string) string {
@@ -756,7 +857,7 @@ func resetGeminiNeedsInput(ctx context.Context, cli, socket, wl, pane string, ta
 		if err == nil && current.Status != "needs-input" {
 			return true
 		}
-		if waitCtx.Err() != nil || (err != nil && err.Error() == "pane-exited") {
+		if waitCtx.Err() != nil || (err != nil && (err.Error() == "pane-exited" || err.Error() == "unknown-pane")) {
 			return false
 		}
 		sleepWaitBackoff(waitCtx, 100*time.Millisecond)
@@ -793,7 +894,7 @@ func sendCodexText(ctx context.Context, cli, socket, wl, pane, token, text, base
 
 func paneHasExited(ctx context.Context, cli, socket, wl, pane string, homeDirs ...string) bool {
 	p, err := readTargetWithHired(ctx, cli, socket, wl, pane, firstString(homeDirs))
-	return (err != nil && err.Error() == "pane-exited") || (err == nil && p.Status == "exited")
+	return (err != nil && (err.Error() == "pane-exited" || err.Error() == "unknown-pane")) || (err == nil && p.Status == "exited")
 }
 
 func firstString(values []string) string {
@@ -898,12 +999,15 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
 	}
+	knownAtStart := knownPaneRecord(homeDir, pane, wl)
 	if homeDir != "" {
 		_ = CleanupHiredRecords(homeDir, cli, socket)
+		knownAtStart = knownAtStart || knownPaneRecord(homeDir, pane, wl)
 	}
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	noAgentSince := time.Time{}
+	codexPaths := make(map[string]string)
 	for {
 		p, err := readTargetWithHired(deadline, cli, socket, wl, pane, homeDir)
 		if p.HasRawTarget {
@@ -912,6 +1016,9 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 		if err != nil {
 			if deadline.Err() != nil {
 				return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
+			}
+			if err.Error() == "unknown-pane" && (knownAtStart || lastTarget.HasRawTarget) {
+				err = errors.New("pane-exited")
 			}
 			if err.Error() == "no-agent" && p.ID == pane && p.Agent == "" && p.Token != "" {
 				if noAgentSince.IsZero() {
@@ -937,7 +1044,7 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 			return err
 		}
 		noAgentSince = time.Time{}
-		if p.Status == "exited" {
+		if p.Status == "exited" && !p.HiredRecord {
 			if e := emitWait(wrappedEmit, deadline, pane, p, "exited", tail, cli, socket, wl); e == ErrWaitContinue {
 				waitReason = "wait-pane-exited"
 				return errors.New("pane-exited")
@@ -945,15 +1052,63 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 				return e
 			}
 		}
-		if normalizeAgent(p.Agent) == "gemini" && p.HiredRecord && geminiAgentExited(p) {
-			e := emitWait(wrappedEmit, deadline, pane, p, "exited", tail, cli, socket, wl)
-			if e == ErrWaitContinue {
-				waitReason = "wait-pane-exited"
-				return errors.New("pane-exited")
-			}
-			return e
-		}
 		screen, _ := readScreen(deadline, cli, socket, wl, pane, p.Token, maxInt(tail, 80))
+		if p.HiredRecord {
+			if normalizeAgent(p.Agent) == "codex" {
+				if p.SessionID == "" {
+					p.SessionID = sessionForPane(p.ID)
+				}
+				if cached := codexPaths[p.SessionID]; cached != "" {
+					p.CodexTranscriptPath = cached
+				}
+			}
+			state := resolveHiredAgentState(&p, screen)
+			if p.CodexTranscriptPath != "" {
+				codexPaths[p.SessionID] = p.CodexTranscriptPath
+			}
+			lastTarget = p
+			if state == "exited" {
+				e := emitWait(wrappedEmit, deadline, pane, p, "exited", tail, cli, socket, wl)
+				if e == ErrWaitContinue {
+					waitReason = "wait-pane-exited"
+					return errors.New("pane-exited")
+				}
+				return e
+			}
+			if state == "needs-input" {
+				e := emitWait(wrappedEmit, deadline, pane, p, "waiting", tail, cli, socket, wl)
+				if e == ErrWaitContinue {
+					waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
+					if deadline.Err() != nil {
+						return emitTimeoutForTarget(wrappedEmit, pane, p, tail, cli, socket, wl)
+					}
+					continue
+				}
+				return e
+			}
+			if state == "idle" {
+				if normalizeAgent(p.Agent) == "gemini" && p.RawAgentStatus == "needs-input" {
+					_ = resetGeminiNeedsInput(deadline, cli, socket, wl, pane, p, screen, homeDir)
+				}
+				e := emitWait(wrappedEmit, deadline, pane, p, "idle", tail, cli, socket, wl)
+				if e == ErrWaitContinue {
+					waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
+					if deadline.Err() != nil {
+						return emitTimeoutForTarget(wrappedEmit, pane, p, tail, cli, socket, wl)
+					}
+					continue
+				}
+				return e
+			}
+			waitForPaneEvents(deadline, cli, socket, wl, pane, p.Token)
+			if deadline.Err() != nil {
+				return emitTimeoutForTarget(wrappedEmit, pane, p, tail, cli, socket, wl)
+			}
+			continue
+		}
+		if p.Status == "exited" {
+			return emitWait(wrappedEmit, deadline, pane, p, "exited", tail, cli, socket, wl)
+		}
 		if normalizeAgent(p.Agent) == "gemini" {
 			state, _, known := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC())
 			if !known {
@@ -1285,7 +1440,7 @@ func waitForTurnStartOrExit(parent context.Context, cli, socket, wl, pane, basel
 	homeDir := firstString(homeDirs)
 	for deadline.Err() == nil {
 		p, err := readTargetWithHired(deadline, cli, socket, wl, pane, homeDir)
-		if err != nil && err.Error() == "pane-exited" {
+		if err != nil && (err.Error() == "pane-exited" || err.Error() == "unknown-pane") {
 			return false, true
 		}
 		if err == nil {
@@ -1316,7 +1471,7 @@ func waitGeminiMenuChange(parent context.Context, cli, socket, wl, pane, expecte
 	homeDir := firstString(homeDirs)
 	for deadline.Err() == nil {
 		p, err := readTargetWithHired(deadline, cli, socket, wl, pane, homeDir)
-		if err != nil && err.Error() == "pane-exited" {
+		if err != nil && (err.Error() == "pane-exited" || err.Error() == "unknown-pane") {
 			return false, true
 		}
 		if err == nil {
@@ -1444,14 +1599,32 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	}
 	meta.hasScreen = true
 	meta.screen = screen
+	if p.HiredRecord {
+		resolveHiredAgentState(&p, screen)
+		meta.stateSource = p.StateSource
+		meta.target = p
+	}
 	var prompt screenPrompt
 	var menu bool
 	geminiNeedsInput := false
 	if strings.EqualFold(agent, "gemini") {
-		if p.HiredRecord && geminiAgentExited(p) {
-			return answerResult{}, meta, "gemini-agent-exited", errors.New("pane-exited")
+		state := geminiTurnState("")
+		known := false
+		if p.HiredRecord {
+			known = true
+			switch p.Status {
+			case "idle":
+				state = geminiIdle
+			case "needs-input":
+				state = geminiWaiting
+			case "exited":
+				state = geminiExited
+			default:
+				state = geminiBusy
+			}
+		} else {
+			state, _, known = geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC())
 		}
-		state, _, known := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC())
 		if !known {
 			state = geminiScreenState(screen)
 		}
@@ -1483,7 +1656,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			return answerResult{}, meta, "gemini-state-unknown", errors.New("agent-busy")
 		}
 	} else {
-		if strings.EqualFold(agent, "claude") {
+		if strings.EqualFold(agent, "claude") && !p.HiredRecord {
 			resolveClaudeState(&p, screen)
 			meta.stateSource = p.StateSource
 			meta.target = p
@@ -1522,8 +1695,8 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			return answerResult{}, meta, "empty-text", errors.New("empty-text")
 		}
 		codex := strings.EqualFold(agent, "codex")
-		force := strings.EqualFold(agent, "claude") && p.StateSource == "transcript" && p.Status == "idle"
-		if strings.EqualFold(agent, "claude") && force && p.HiredRecord {
+		force := p.RawAgentStatus == "" && (p.HiredRecord || strings.EqualFold(agent, "claude") && p.StateSource == "transcript" && p.Status == "idle")
+		if p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex")) {
 			at := time.Now().UTC()
 			if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, at) {
 				return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")

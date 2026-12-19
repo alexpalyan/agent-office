@@ -49,6 +49,13 @@ func runDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 		meta.target = target
 		meta.redactToken = target.Token
 	}
+	if err != nil {
+		switch err.Error() {
+		case "pane-id-incomplete", "ambiguous-pane", "unknown-pane", "pane-not-in-worklane", "pane-exited":
+			logAnswerOutcome(meta, "dismiss-"+err.Error(), err)
+			return err
+		}
+	}
 	if err != nil || !target.HiredRecord || target.AgentPID <= 1 {
 		outErr := errors.New("not-hired")
 		logAnswerOutcome(meta, "dismiss-not-hired", outErr)
@@ -80,17 +87,22 @@ func runDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 	}
 	meta.hasScreen = true
 	meta.screen = screen
-	if agent == "claude" {
-		resolveClaudeState(&target, screen)
+	if target.HiredRecord {
+		state := resolveHiredAgentState(&target, screen)
 		meta.stateSource = target.StateSource
 		meta.target = target
-	}
-	if agent == "gemini" {
-		state, _, known := geminiTranscriptSnapshot(target.TranscriptPath, screen, time.Now().UTC())
-		if known && state == geminiIdle && target.Status == "needs-input" {
+		if target.StateSource == "process" && state == "exited" {
+			logAnswerOutcome(meta, "dismiss-already-exited", nil)
+			return nil
+		}
+		if agent == "gemini" && state == "idle" && target.RawAgentStatus == "needs-input" {
 			_ = resetGeminiNeedsInput(ctx, cli, socket, worklaneID, paneID, target, screen, homeDir)
 			target.Status = "idle"
 		}
+	} else if agent == "claude" {
+		resolveClaudeState(&target, screen)
+		meta.stateSource = target.StateSource
+		meta.target = target
 	}
 	if prompt, hasMenu := promptForScreen(agent, screen, target.Status == "needs-input"); hasMenu {
 		meta.menu = true
@@ -182,7 +194,7 @@ func waitDismissed(ctx context.Context, cli, socket, worklaneID, paneID string, 
 			return true
 		}
 		pane, err := readTarget(deadline, cli, socket, worklaneID, paneID)
-		if err != nil && err.Error() == "pane-exited" || err == nil && pane.Status == "exited" {
+		if err != nil && (err.Error() == "pane-exited" || err.Error() == "unknown-pane") || err == nil && pane.Status == "exited" {
 			return true
 		}
 		if deadline.Err() != nil {
