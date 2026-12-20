@@ -1676,6 +1676,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			return answerResult{}, meta, "empty-text", errors.New("empty-text")
 		}
 		codex := strings.EqualFold(agent, "codex")
+		previousLastAnswerAt := p.LastAnswerAt
 		force := p.RawAgentStatus == "" && (p.HiredRecord || strings.EqualFold(agent, "claude") && p.StateSource == "transcript" && p.Status == "idle")
 		if p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
 			at := time.Now().UTC()
@@ -1688,6 +1689,11 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			force = !resetGeminiNeedsInput(ctx, cli, socket, wl, pane, p, screen, homeDir)
 		}
 		if err := sendText(ctx, cli, socket, wl, pane, p.Token, text, codex, force, screen, false, homeDir); err != nil {
+			if err.Error() == "agent-busy" && p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
+				if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, previousLastAnswerAt) {
+					return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")
+				}
+			}
 			if errors.Is(err, errPaneExitedAfterAnswer) || paneHasExited(ctx, cli, socket, wl, pane, homeDir) {
 				return answerResult{Status: "answered", PaneID: pane, Exited: true}, meta, "answered-exited", nil
 			}

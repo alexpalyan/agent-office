@@ -85,6 +85,71 @@ func TestRunAnswerUsesRawNeedsInputAfterTranscriptResolvesGeminiIdle(t *testing.
 	}
 }
 
+func TestRunAnswerRefusalRestoresLastAnswerAt(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := writeGeminiHireTranscript(t, home, `{"id":"g1","type":"gemini","content":"finished"}`+"\n")
+	old := time.Now().Add(-10 * time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+		Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(),
+		BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "zentty")
+	status := filepath.Join(dir, "status")
+	marker := filepath.Join(dir, "refuse-once")
+	screen := filepath.Join(dir, "screen")
+	if err := os.WriteFile(status, []byte("idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(screen, []byte("> Type your message\nworkspace /work branch main sandbox default /model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Gemini","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") cat %q ;;
+  "pane send") if [ -f %q ]; then rm %q; echo mid-turn >&2; exit 2; fi; printf running > %q ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, status, k6Pane, k6Worklane, screen, marker, marker, status)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "first try", false, false, home); err == nil || err.Error() != "agent-busy" {
+		t.Fatalf("first RunAnswer error=%v, want agent-busy", err)
+	}
+	recordData, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), k6Pane+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record hiredPaneRecord
+	if json.Unmarshal(recordData, &record) != nil || !record.LastAnswerAt.IsZero() {
+		t.Fatalf("refused send retained LastAnswerAt: %+v", record)
+	}
+	if got := resolveHiredAgentState(&targetPane{ID: k6Pane, Agent: "gemini", AgentPID: os.Getpid(), HiredRecord: true, TranscriptPath: path}, ""); got != "idle" {
+		t.Fatalf("state after refusal=%q, want idle", got)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "second try", false, false, home); err != nil {
+		t.Fatalf("second RunAnswer after refusal: %v", err)
+	}
+}
+
 func TestGeminiPermissionMenuDoesNotResetOrForceIdleAnswer(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")
