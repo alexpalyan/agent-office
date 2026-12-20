@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/alexpalyan/agent-office/internal/agentbin"
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hire"
@@ -20,6 +22,7 @@ type testHireService struct {
 	started    hire.Started
 	request    hire.Request
 	called     bool
+	startErr   error
 	hired      map[string]bool
 	dismissErr error
 }
@@ -30,7 +33,7 @@ func (h *testHireService) Options(context.Context) hire.Options {
 func (h *testHireService) Start(_ context.Context, request hire.Request) (hire.Started, error) {
 	h.called = true
 	h.request = request
-	return h.started, nil
+	return h.started, h.startErr
 }
 func (*testHireService) Acknowledge(hire.Ready) bool                    { return false }
 func (h *testHireService) HiredSessions() map[string]bool               { return h.hired }
@@ -81,6 +84,30 @@ func TestHireRoutesRequireAuthAndStrictRequest(t *testing.T) {
 	handler.ServeHTTP(goodRec, good)
 	if goodRec.Code != http.StatusOK || !fake.called || fake.request.Task != "hello" {
 		t.Fatalf("hire response = %d, request = %#v", goodRec.Code, fake.request)
+	}
+}
+
+func TestPostHireMapsInvalidAgentBinToAgentUnavailableStatus(t *testing.T) {
+	tokens, err := auth.NewTokens()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binErr := &agentbin.InvalidError{Agent: "codex", Variable: "AGENT_OFFICE_CODEX_BIN", Path: "/bad/codex", Problem: "file is unavailable"}
+	fake := &testHireService{startErr: binErr}
+	srv := New(config.Runtime{Host: "127.0.0.1", Port: 3334}, fstest.MapFS{"index.html": {Data: []byte("ok")}}, Options{Tokens: tokens, Office: state.NewOffice(120, nil, nil, nil), Hire: fake})
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3334/hire", strings.NewReader(`{"agent":"codex","model":"default","role":"developer","task":"hello","worklaneId":"wl_01234567-89ab-cdef-0123-456789abcdef"}`))
+	req.Header.Set("Authorization", "Bearer "+tokens.UIToken)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status=%d, want %d", rec.Code, http.StatusConflict)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["reason"] != "invalid-agent-bin" || payload["detail"] != binErr.Error() {
+		t.Fatalf("payload=%#v", payload)
 	}
 }
 

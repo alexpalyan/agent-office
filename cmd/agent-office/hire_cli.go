@@ -133,7 +133,17 @@ func hasEffort(efforts []string, wanted string) bool {
 }
 
 func hireCLIError(reason string) {
-	fmt.Fprintln(os.Stderr, reason)
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "reason": reason})
+	stderr, payload := hireCLIErrorPayload(reason)
+	fmt.Fprintln(os.Stderr, stderr)
+	_ = json.NewEncoder(os.Stdout).Encode(payload)
 	os.Exit(1)
+}
+
+func hireCLIErrorPayload(detail string) (string, map[string]string) {
+	payload := map[string]string{"status": "error", "reason": detail}
+	if strings.HasPrefix(detail, "invalid-agent-bin:") {
+		payload["reason"] = "invalid-agent-bin"
+		payload["detail"] = detail
+	}
+	return detail, payload
 }
