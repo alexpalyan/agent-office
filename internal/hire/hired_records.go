@@ -80,7 +80,7 @@ func setHiredPaneLastAnswer(homeDir, cli, socket, paneID, worklaneID string, exp
 	if !ok || record.AgentPID != expectedAgentPID {
 		return false
 	}
-	record.LastAnswerAt = at.UTC().Truncate(time.Second)
+	record.LastAnswerAt = at.UTC()
 	data, err := json.Marshal(record)
 	return err == nil && writePrivateAtomic(filepath.Join(hiredRecordsDir(homeDir), paneID+".json"), data) == nil
 }

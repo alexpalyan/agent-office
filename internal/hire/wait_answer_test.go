@@ -450,6 +450,71 @@ func TestHiredGeminiResolverUsesTranscriptBeforeZentty(t *testing.T) {
 	}
 }
 
+func TestSameSecondTranscriptCompletionBeforeAnswerRemainsRunning(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	answerAt := time.Now().UTC().Truncate(time.Second).Add(-8*time.Second + 700*time.Millisecond)
+	turnAt := answerAt.Truncate(time.Second).Add(200 * time.Millisecond)
+	for _, agent := range []string{"claude", "gemini"} {
+		t.Run(agent, func(t *testing.T) {
+			var path string
+			if agent == "claude" {
+				path = filepath.Join(home, "claude.jsonl")
+				row := `{"type":"assistant","timestamp":"` + turnAt.Format(time.RFC3339Nano) + `","message":{"stop_reason":"end_turn"}}` + "\n"
+				if err := os.WriteFile(path, []byte(row), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				path = writeGeminiHireTranscript(t, home, `{"id":"g1","type":"gemini","timestamp":"`+turnAt.Format(time.RFC3339Nano)+`","content":"old reply"}`+"\n")
+			}
+			fileUpdatedAfterAnswer := answerAt.Add(100 * time.Millisecond)
+			if err := os.Chtimes(path, fileUpdatedAfterAnswer, fileUpdatedAfterAnswer); err != nil {
+				t.Fatal(err)
+			}
+			p := targetPane{
+				ID: testHiredPane, Agent: agent, AgentPID: os.Getpid(), HiredRecord: true,
+				Status: "running", TranscriptPath: path, TranscriptRoot: home, LastAnswerAt: answerAt,
+			}
+			if got := resolveHiredAgentState(&p, "plain"); got != "running" || p.StateSource != "transcript" {
+				t.Fatalf("state=%q source=%q, want running from the older transcript row", got, p.StateSource)
+			}
+		})
+	}
+}
+
+func TestTranscriptTurnAt200msBeforeAnswerAt700msRemainsRunning(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := time.Now().UTC().Truncate(time.Minute).Add(-time.Second * 20)
+	turnAt := base.Add(10*time.Second + 200*time.Millisecond)
+	answerAt := base.Add(10*time.Second + 700*time.Millisecond)
+	claudePath := filepath.Join(home, "claude-precision.jsonl")
+	claudeRow := `{"type":"assistant","timestamp":"` + turnAt.Format(time.RFC3339Nano) + `","message":{"stop_reason":"end_turn"}}` + "\n"
+	if err := os.WriteFile(claudePath, []byte(claudeRow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claude := targetPane{
+		ID: testHiredPane, Agent: "claude", AgentPID: os.Getpid(), HiredRecord: true,
+		TranscriptPath: claudePath, TranscriptRoot: home, LastAnswerAt: answerAt,
+	}
+	if got := resolveHiredAgentState(&claude, "plain"); got != "running" || claude.StateSource != "transcript" {
+		t.Fatalf("Claude state=%q source=%q, want running", got, claude.StateSource)
+	}
+
+	geminiPath := writeGeminiHireTranscript(t, home, `{"id":"g1","type":"gemini","timestamp":"`+turnAt.Format(time.RFC3339Nano)+`","content":"old reply"}`+"\n")
+	fileUpdatedLater := answerAt.Add(100 * time.Millisecond)
+	if err := os.Chtimes(geminiPath, fileUpdatedLater, fileUpdatedLater); err != nil {
+		t.Fatal(err)
+	}
+	gemini := targetPane{
+		ID: testHiredPane, Agent: "gemini", AgentPID: os.Getpid(), HiredRecord: true,
+		TranscriptPath: geminiPath, LastAnswerAt: answerAt,
+	}
+	if got := resolveHiredAgentState(&gemini, "plain"); got != "running" || gemini.StateSource != "transcript" {
+		t.Fatalf("Gemini state=%q source=%q, want running", got, gemini.StateSource)
+	}
+}
+
 func TestHiredAgyResolverUsesSessionTranscriptAndScreenMenu(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

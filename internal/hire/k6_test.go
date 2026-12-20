@@ -150,6 +150,96 @@ esac
 	}
 }
 
+func TestRunAnswerZenttyFailureRestoresLastAnswerAtForNonCodex(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+		Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "zentty")
+	status := filepath.Join(dir, "status")
+	if err := os.WriteFile(status, []byte("idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Gemini","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") printf '> Type your message\nworkspace /work branch main sandbox default /model\n' ;;
+  "pane send") echo transport-failed >&2; exit 2 ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, status, k6Pane, k6Worklane)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "message", false, false, home); err == nil || err.Error() != "zentty-failed" {
+		t.Fatalf("RunAnswer error=%v, want zentty-failed", err)
+	}
+	data, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), k6Pane+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record hiredPaneRecord
+	if json.Unmarshal(data, &record) != nil || !record.LastAnswerAt.IsZero() {
+		t.Fatalf("failed non-Codex send retained LastAnswerAt: %+v", record)
+	}
+}
+
+func TestRunAnswerCodexZenttyFailureKeepsLastAnswerAt(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+		Agent: "codex", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "zentty")
+	status := filepath.Join(dir, "status")
+	if err := os.WriteFile(status, []byte("idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Codex","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") printf '› Reply with exactly BLUE\n• BLUE\n  Worked for <1s\n› Ask Codex to do anything\n  GPT-6.2-Sol default · temporary-test-project\n' ;;
+  "pane send") echo transport-failed >&2; exit 2 ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, status, k6Pane, k6Worklane)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "codex", "", 0, "message", false, false, home); err == nil || err.Error() != "zentty-failed" {
+		t.Fatalf("RunAnswer error=%v, want zentty-failed", err)
+	}
+	data, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), k6Pane+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record hiredPaneRecord
+	if json.Unmarshal(data, &record) != nil || record.LastAnswerAt.IsZero() {
+		t.Fatalf("Codex send failure restored LastAnswerAt: %+v", record)
+	}
+}
+
 func TestRunAnswerSelectsScrolledGeminiCustomOption(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")

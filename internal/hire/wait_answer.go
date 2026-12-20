@@ -1683,13 +1683,13 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, at) {
 				return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")
 			}
-			p.LastAnswerAt = at.UTC().Truncate(time.Second)
+			p.LastAnswerAt = at.UTC()
 		}
 		if geminiNeedsInput {
 			force = !resetGeminiNeedsInput(ctx, cli, socket, wl, pane, p, screen, homeDir)
 		}
 		if err := sendText(ctx, cli, socket, wl, pane, p.Token, text, codex, force, screen, false, homeDir); err != nil {
-			if err.Error() == "agent-busy" && p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
+			if (err.Error() == "agent-busy" || err.Error() == "zentty-failed" && !codex) && p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
 				if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, previousLastAnswerAt) {
 					return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")
 				}

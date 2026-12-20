@@ -77,7 +77,7 @@ func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time
 	if !last.Timestamp.IsZero() {
 		turnAt = last.Timestamp
 	}
-	transcriptAfterAnswer := lastAnswerAt.IsZero() || turnAt.After(lastAnswerAt.UTC().Truncate(time.Second))
+	transcriptAfterAnswer := lastAnswerAt.IsZero() || turnAt.After(lastAnswerAt)
 	if geminiRowIsCancelled(last) {
 		if !transcriptAfterAnswer {
 			return geminiBusy, "", true
