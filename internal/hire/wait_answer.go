@@ -1110,7 +1110,7 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 			return emitWait(wrappedEmit, deadline, pane, p, "exited", tail, cli, socket, wl)
 		}
 		if normalizeAgent(p.Agent) == "gemini" {
-			state, _, known := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC())
+			state, _, known := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC(), p.LastAnswerAt)
 			if !known {
 				state = geminiScreenState(screen)
 			}
@@ -1346,7 +1346,7 @@ func lastReply(p targetPane, screen string) string {
 		}
 	}
 	if normalizeAgent(p.Agent) == "gemini" {
-		_, reply, _ := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC())
+		_, reply, _ := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC(), p.LastAnswerAt)
 		return reply
 	}
 	if p.SessionID != "" {
@@ -1623,7 +1623,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 				state = geminiBusy
 			}
 		} else {
-			state, _, known = geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC())
+			state, _, known = geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC(), p.LastAnswerAt)
 		}
 		if !known {
 			state = geminiScreenState(screen)
@@ -1696,7 +1696,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 		codex := strings.EqualFold(agent, "codex")
 		force := p.RawAgentStatus == "" && (p.HiredRecord || strings.EqualFold(agent, "claude") && p.StateSource == "transcript" && p.Status == "idle")
-		if p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex")) {
+		if p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini")) {
 			at := time.Now().UTC()
 			if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, at) {
 				return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")

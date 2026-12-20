@@ -38,7 +38,7 @@ type foldedGeminiRow struct {
 	seq int
 }
 
-func geminiTranscriptSnapshot(path string, screen string, now time.Time) (geminiTurnState, string, bool) {
+func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time.Time) (geminiTurnState, string, bool) {
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", false
@@ -70,9 +70,13 @@ func geminiTranscriptSnapshot(path string, screen string, now time.Time) (gemini
 	if len(ordered) == 0 {
 		return "", "", false
 	}
+	transcriptAfterAnswer := lastAnswerAt.IsZero() || modified.After(lastAnswerAt)
 	lastReply := ""
 	last := ordered[len(ordered)-1].row
 	if geminiRowIsCancelled(last) {
+		if !transcriptAfterAnswer {
+			return geminiBusy, "", true
+		}
 		return geminiIdle, "", true
 	}
 	for _, foldedRow := range ordered {
@@ -85,12 +89,15 @@ func geminiTranscriptSnapshot(path string, screen string, now time.Time) (gemini
 		return geminiBusy, lastReply, true
 	case "info":
 		if strings.EqualFold(strings.TrimSpace(geminiContentText(last.Content)), "Request cancelled.") {
+			if !transcriptAfterAnswer {
+				return geminiBusy, lastReply, true
+			}
 			return geminiIdle, lastReply, true
 		}
 		return "", lastReply, false
 	case "gemini":
 		if len(last.ToolCalls) == 0 {
-			if !now.Before(modified) && now.Sub(modified) >= 2*time.Second {
+			if transcriptAfterAnswer && !now.Before(modified) && now.Sub(modified) >= 2*time.Second {
 				return geminiIdle, lastReply, true
 			}
 			return geminiBusy, lastReply, true

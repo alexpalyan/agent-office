@@ -38,7 +38,7 @@ func TestGeminiTranscriptStateTableAndLastReply(t *testing.T) {
 			if err := os.Chtimes(path, modified, modified); err != nil {
 				t.Fatal(err)
 			}
-			state, reply, ok := geminiTranscriptSnapshot(path, tc.screen, now)
+			state, reply, ok := geminiTranscriptSnapshot(path, tc.screen, now, time.Time{})
 			if !ok || state != tc.want || reply != tc.reply {
 				t.Fatalf("snapshot=(%q,%q,%t), want (%q,%q,true)", state, reply, ok, tc.want, tc.reply)
 			}
@@ -57,9 +57,38 @@ func TestGeminiTranscriptFoldsByIDAndIgnoresHeaderPatches(t *testing.T) {
 		`{"id":"g1","type":"gemini","content":"permission cancelled","toolCalls":[{"status":"cancelled"}]}`,
 	}, "\n") + "\n"
 	path := writeGeminiHireTranscript(t, home, rows)
-	state, _, ok := geminiTranscriptSnapshot(path, geminiPermissionThreeOptions, time.Now().UTC())
+	state, _, ok := geminiTranscriptSnapshot(path, geminiPermissionThreeOptions, time.Now().UTC(), time.Time{})
 	if !ok || state != geminiIdle {
 		t.Fatalf("folded state=(%q,%t), want idle", state, ok)
+	}
+}
+
+func TestGeminiTranscriptIdleMustBeNewerThanLastAnswer(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name       string
+		rows       string
+		modified   time.Time
+		lastAnswer time.Time
+		want       geminiTurnState
+	}{
+		{name: "stale completed reply stays busy", rows: `{"id":"g1","type":"gemini","content":"old reply"}` + "\n", modified: now.Add(-3 * time.Second), lastAnswer: now.Add(-time.Second), want: geminiBusy},
+		{name: "new completed reply becomes idle", rows: `{"id":"g1","type":"gemini","content":"new reply"}` + "\n", modified: now.Add(-3 * time.Second), lastAnswer: now.Add(-4 * time.Second), want: geminiIdle},
+		{name: "stale cancellation stays busy", rows: `{"id":"g1","type":"gemini","toolCalls":[{"status":"cancelled"}]}` + "\n", modified: now.Add(-3 * time.Second), lastAnswer: now.Add(-time.Second), want: geminiBusy},
+		{name: "cancellation after answer becomes idle", rows: `{"id":"g1","type":"gemini","toolCalls":[{"status":"cancelled"}]}` + "\n", modified: now.Add(-500 * time.Millisecond), lastAnswer: now.Add(-time.Second), want: geminiIdle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeGeminiHireTranscript(t, home, tc.rows)
+			if err := os.Chtimes(path, tc.modified, tc.modified); err != nil {
+				t.Fatal(err)
+			}
+			state, _, ok := geminiTranscriptSnapshot(path, "", now, tc.lastAnswer)
+			if !ok || state != tc.want {
+				t.Fatalf("state=(%q,%t), want (%q,true)", state, ok, tc.want)
+			}
+		})
 	}
 }
 
@@ -69,7 +98,7 @@ func TestGeminiAskUserScheduledAndSettled(t *testing.T) {
 	now := time.Now().UTC()
 	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__call_7","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Choose","options":[{"label":"A","description":"first"},{"label":"B"}]}]}}]}` + "\n"
 	path := writeGeminiHireTranscript(t, home, rows)
-	state, _, ok := geminiTranscriptSnapshot(path, "", now)
+	state, _, ok := geminiTranscriptSnapshot(path, "", now, time.Time{})
 	if !ok || state != geminiWaiting {
 		t.Fatalf("state=(%q,%t)", state, ok)
 	}
@@ -81,7 +110,7 @@ func TestGeminiAskUserScheduledAndSettled(t *testing.T) {
 	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
 		t.Fatal(err)
 	}
-	state, _, ok = geminiTranscriptSnapshot(path, "", now)
+	state, _, ok = geminiTranscriptSnapshot(path, "", now, time.Time{})
 	if !ok || state == geminiWaiting {
 		t.Fatalf("settled ask_user state=(%q,%t)", state, ok)
 	}
@@ -156,7 +185,7 @@ func TestGeminiTranscriptMalformedFallsBackAndLastReplyNeverUsesScreen(t *testin
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := writeGeminiHireTranscript(t, home, "not-json\n")
-	if _, _, ok := geminiTranscriptSnapshot(path, geminiPermissionThreeOptions, time.Now().UTC()); ok {
+	if _, _, ok := geminiTranscriptSnapshot(path, geminiPermissionThreeOptions, time.Now().UTC(), time.Time{}); ok {
 		t.Fatal("malformed transcript was treated as authoritative")
 	}
 	p := targetPane{Agent: "gemini", TranscriptPath: path}

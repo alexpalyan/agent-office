@@ -56,7 +56,7 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 	if p.HiredRecord {
 		switch normalizeAgent(p.Agent) {
 		case "gemini":
-			state, _, known := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC())
+			state, _, known := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC(), p.LastAnswerAt)
 			if known {
 				p.StateSource = "transcript"
 				switch state {
