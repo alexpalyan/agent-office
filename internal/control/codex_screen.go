@@ -63,7 +63,8 @@ func ParseCodexScreen(text string) CodexScreen {
 
 	runningIndex := -1
 	for i, line := range lowerLines {
-		if strings.Contains(line, "esc to interrupt") {
+		statusLine := strings.TrimLeft(line, "•●◦ ")
+		if strings.HasPrefix(statusLine, "working") && strings.Contains(statusLine, "esc to interrupt") {
 			runningIndex = i
 		}
 	}

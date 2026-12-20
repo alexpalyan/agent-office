@@ -57,6 +57,13 @@ func TestParseCodexScreenFixtures(t *testing.T) {
 	}
 }
 
+func TestParseCodexScreenIgnoresQuotedWorkingStatus(t *testing.T) {
+	screen := "Earlier message: Working (2m · esc to interrupt)\n\n›"
+	if got := ParseCodexScreen(screen); got.Kind == CodexScreenRunning {
+		t.Fatalf("quoted status line parsed as running: %+v", got)
+	}
+}
+
 func TestParseCodexMenusAndHideAlways(t *testing.T) {
 	for _, tc := range []struct {
 		file, question string
