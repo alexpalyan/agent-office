@@ -1703,6 +1703,9 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		codex := strings.EqualFold(agent, "codex")
 		previousLastAnswerAt := p.LastAnswerAt
 		force := p.RawAgentStatus == "" && (p.HiredRecord || strings.EqualFold(agent, "claude") && p.StateSource == "transcript" && p.Status == "idle")
+		if p.HiredRecord && p.StateSource == "transcript" && p.Status == "idle" && p.RawAgentStatus != "" && p.RawAgentStatus != "idle" {
+			force = true
+		}
 		if p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
 			at := time.Now().UTC()
 			if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, at) {

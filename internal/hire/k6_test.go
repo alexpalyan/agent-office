@@ -85,6 +85,90 @@ func TestRunAnswerUsesRawNeedsInputAfterTranscriptResolvesGeminiIdle(t *testing.
 	}
 }
 
+func TestRunAnswerForcesTranscriptIdleAfterAgyCancelOnlyWithoutMenu(t *testing.T) {
+	const trustMenu = `Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm`
+	for _, tc := range []struct {
+		name, rows, screen, wantErr string
+		wantForce                   bool
+	}{
+		{name: "cancelled transcript overrides stale running", rows: `{"type":"PLANNER_RESPONSE","status":"CANCELED","content":""}` + "\n", screen: "Antigravity ready", wantForce: true},
+		{name: "running transcript remains busy", rows: `{"type":"USER_INPUT","content":"still working"}` + "\n", screen: "Antigravity working", wantErr: "agent-busy"},
+		{name: "visible menu blocks plain text", rows: `{"type":"PLANNER_RESPONSE","status":"CANCELED","content":""}` + "\n", screen: trustMenu, wantErr: "prompt-needs-option"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ZENTTY_PANE_ID", "")
+			t.Setenv("AGENT_OFFICE_HIRED", "")
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			sessionID := "antigravity:synthetic-conversation"
+			path := agyTranscriptPath(sessionID, home)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(tc.rows), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			boot, err := systemBootTime()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+				Agent: "agy", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(),
+				BootTime: boot, CreatedAt: time.Now().UTC(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			statePath, sentPath := filepath.Join(home, "zentty-state"), filepath.Join(home, "sent")
+			if err := os.WriteFile(statePath, []byte("running"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cli := filepath.Join(home, "zentty")
+			script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Antigravity","agentStatus":"%%s","sessionId":"%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") cat %q ;;
+  "pane send") echo "$*" >> %q ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, sessionID, statePath, k6Pane, k6Worklane, filepath.Join(home, "screen"), sentPath)
+			if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "screen"), []byte(tc.screen), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "agy", "", 0, "continue", false, false, home)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("RunAnswer err=%v, want %s", err, tc.wantErr)
+				}
+				if _, statErr := os.Stat(sentPath); !os.IsNotExist(statErr) {
+					t.Fatalf("unexpected pane send: %v", statErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RunAnswer: %v", err)
+			}
+			sent, readErr := os.ReadFile(sentPath)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if strings.Contains(string(sent), "pane send --force") != tc.wantForce {
+				t.Fatalf("send=%q, wantForce=%t", sent, tc.wantForce)
+			}
+		})
+	}
+}
+
 func TestRunAnswerRefusalRestoresLastAnswerAt(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")
