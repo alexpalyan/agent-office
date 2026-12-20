@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/agentbin"
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
@@ -70,6 +71,9 @@ func RunLocal(homeDir, launchID string) error {
 	if err != nil {
 		return err
 	}
+	if launch.BinaryPath != "" {
+		defer removePrivateAgentBin(homeDir, launchID)
+	}
 	paneID := os.Getenv("ZENTTY_PANE_ID")
 	if err := writeReady(homeDir, launchID, paneID); err != nil {
 		removeRoleFile(homeDir, launchID)
@@ -118,6 +122,9 @@ func Run(homeDir string, port int, launchID string) error {
 	if err != nil {
 		return err
 	}
+	if launch.BinaryPath != "" {
+		defer removePrivateAgentBin(homeDir, launchID)
+	}
 	if err := notifyReady(homeDir, port, launchID); err != nil {
 		removeRoleFile(homeDir, launchID)
 		return errors.New("could not report the new pane to Agent Office")
@@ -139,6 +146,23 @@ func prepareAgentLaunch(homeDir, launchID string, launch launchFile) (string, []
 	if err := validateRoleArgs(launch.Agent, launch.AgentArgs); err != nil {
 		return "", nil, nil, errInvalidRoleArgs
 	}
+	program := ""
+	wrapped := false
+	if launch.BinaryPath != "" {
+		if err := agentbin.Validate(launch.Agent, launch.BinaryPath); err != nil {
+			return "", nil, nil, err
+		}
+		program, wrapped = findAgentWrapper(spec.binary, os.Environ())
+		if !wrapped {
+			program = launch.BinaryPath
+		}
+	} else {
+		var err error
+		program, err = findAgentExecutable(spec.binary, os.Environ(), exec.LookPath)
+		if err != nil {
+			return "", nil, nil, errors.New("agent executable is unavailable in panel PATH")
+		}
+	}
 	rolePath := ""
 	if launch.Agent == "claude" {
 		var err error
@@ -147,19 +171,22 @@ func prepareAgentLaunch(homeDir, launchID string, launch launchFile) (string, []
 			return "", nil, nil, errors.New("could not prepare role file")
 		}
 	}
-	program, err := findAgentExecutable(spec.binary, os.Environ(), exec.LookPath)
-	if err != nil {
-		if rolePath != "" {
-			_ = os.Remove(rolePath)
-		}
-		return "", nil, nil, errors.New("agent executable is unavailable in panel PATH")
-	}
 	args, extraEnv, err := buildCommand(launch, rolePath, program)
 	if err != nil {
 		if rolePath != "" {
 			_ = os.Remove(rolePath)
 		}
 		return "", nil, nil, err
+	}
+	if launch.BinaryPath != "" {
+		binDir, err := preparePrivateAgentBin(homeDir, launchID, spec.binary, launch.BinaryPath)
+		if err != nil {
+			if rolePath != "" {
+				_ = os.Remove(rolePath)
+			}
+			return "", nil, nil, err
+		}
+		extraEnv["PATH"] = binDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	}
 	return program, args, extraEnv, nil
 }
@@ -171,6 +198,13 @@ func findAgentExecutable(binary string, env []string, lookPath func(string) (str
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
+	if wrapper, ok := findAgentWrapper(binary, env); ok {
+		return wrapper, nil
+	}
+	return lookPath(binary)
+}
+
+func findAgentWrapper(binary string, env []string) (string, bool) {
 	values := make(map[string]string, len(env))
 	for _, item := range env {
 		key, value, ok := strings.Cut(item, "=")
@@ -189,12 +223,53 @@ func findAgentExecutable(binary string, env []string, lookPath func(string) (str
 			for _, candidate := range []string{filepath.Join(dir, binary), filepath.Join(dir, binary, binary)} {
 				info, err := os.Stat(candidate)
 				if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
-					return candidate, nil
+					return candidate, true
 				}
 			}
 		}
 	}
-	return lookPath(binary)
+	return "", false
+}
+
+func privateAgentBinDir(homeDir, launchID string) string {
+	return filepath.Join(homeDir, "hire", "bin", launchID)
+}
+
+func preparePrivateAgentBin(homeDir, launchID, binary, target string) (string, error) {
+	if !launchIDPattern.MatchString(launchID) {
+		return "", errors.New("invalid launch id")
+	}
+	if err := ensurePrivateDir(filepath.Join(homeDir, "hire")); err != nil {
+		return "", errors.New("could not prepare private agent bin")
+	}
+	binRoot := filepath.Join(homeDir, "hire", "bin")
+	if err := ensurePrivateDir(binRoot); err != nil {
+		return "", errors.New("could not prepare private agent bin")
+	}
+	dir := privateAgentBinDir(homeDir, launchID)
+	if err := ensurePrivateDir(dir); err != nil {
+		return "", errors.New("could not prepare private agent bin")
+	}
+	if err := os.Symlink(target, filepath.Join(dir, binary)); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", errors.New("could not prepare private agent bin")
+	}
+	return dir, nil
+}
+
+func removePrivateAgentBin(homeDir, launchID string) {
+	if !launchIDPattern.MatchString(launchID) {
+		return
+	}
+	root := filepath.Join(homeDir, "hire", "bin")
+	if rejectSymlink(homeDir) != nil || rejectSymlink(filepath.Join(homeDir, "hire")) != nil || rejectSymlink(root) != nil {
+		return
+	}
+	dir := privateAgentBinDir(homeDir, launchID)
+	info, err := os.Lstat(dir)
+	if err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		_ = os.RemoveAll(dir)
+	}
 }
 
 func runAgent(program string, args, env []string) error {

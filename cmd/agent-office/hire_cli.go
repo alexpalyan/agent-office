@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/alexpalyan/agent-office/internal/agentbin"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hire"
 )
@@ -28,7 +29,11 @@ func runHireCLI(args []string) {
 		hireCLIError("binary-unavailable")
 		return
 	}
-	svc := hire.NewService(rt.HomeDir, bin, rt.Port, hire.Dependencies{})
+	deps := hire.Dependencies{}
+	if parsed.Bin != "" {
+		deps.AgentBinOverrides = map[string]string{parsed.Agent: parsed.Bin}
+	}
+	svc := hire.NewService(rt.HomeDir, bin, rt.Port, deps)
 	if parsed.List {
 		if shouldWaitForAgyModels(parsed, agyCLIAvailable()) {
 			// The refresh logs one warning with its cause on failure; don't emit a
@@ -110,7 +115,7 @@ func runHireCLI(args []string) {
 }
 
 func agyCLIAvailable() bool {
-	_, err := exec.LookPath("agy")
+	_, err := agentbin.Resolve("agy", "", os.Environ(), exec.LookPath)
 	return err == nil
 }
 
@@ -128,7 +133,17 @@ func hasEffort(efforts []string, wanted string) bool {
 }
 
 func hireCLIError(reason string) {
-	fmt.Fprintln(os.Stderr, reason)
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "reason": reason})
+	stderr, payload := hireCLIErrorPayload(reason)
+	fmt.Fprintln(os.Stderr, stderr)
+	_ = json.NewEncoder(os.Stdout).Encode(payload)
 	os.Exit(1)
+}
+
+func hireCLIErrorPayload(detail string) (string, map[string]string) {
+	payload := map[string]string{"status": "error", "reason": detail}
+	if strings.HasPrefix(detail, "invalid-agent-bin:") {
+		payload["reason"] = "invalid-agent-bin"
+		payload["detail"] = detail
+	}
+	return detail, payload
 }

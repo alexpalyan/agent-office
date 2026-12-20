@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/agentbin"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
@@ -638,6 +640,11 @@ func deliverAntigravity(parent context.Context, req Request) Result {
 }
 
 func codexPath() (string, error) {
+	if path, err := agentbin.Resolve("codex", "", os.Environ(), exec.LookPath); err == nil {
+		return path, nil
+	} else if errors.Is(err, agentbin.ErrInvalid) {
+		return "", err
+	}
 	if path, err := exec.LookPath("codex"); err == nil {
 		return path, nil
 	}

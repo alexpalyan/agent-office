@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/alexpalyan/agent-office/internal/agentbin"
 	"github.com/alexpalyan/agent-office/internal/hire"
 )
 
@@ -56,6 +57,12 @@ func (s *Server) handlePostHire(w http.ResponseWriter, r *http.Request, body []b
 	started, err := s.hire.Start(r.Context(), request)
 	if err != nil {
 		status := http.StatusBadRequest
+		payload := map[string]string{"reason": err.Error()}
+		if errors.Is(err, agentbin.ErrInvalid) {
+			status = http.StatusConflict
+			payload["reason"] = "invalid-agent-bin"
+			payload["detail"] = err.Error()
+		}
 		switch err.Error() {
 		case "agent-unavailable", "zentty-unavailable", "no-focused-worklane", "ambiguous-focused-worklane":
 			status = http.StatusConflict
@@ -66,7 +73,7 @@ func (s *Server) handlePostHire(w http.ResponseWriter, r *http.Request, body []b
 		case "launch-timeout":
 			status = http.StatusGatewayTimeout
 		}
-		writeJSON(w, status, map[string]string{"reason": err.Error()})
+		writeJSON(w, status, payload)
 		return
 	}
 	writeJSON(w, http.StatusOK, started)

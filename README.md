@@ -54,6 +54,8 @@ make build
 
 `install-hooks` registers hooks for Claude Code, Codex, Antigravity, and Gemini CLI. `start` launches the local office; `doctor` checks the setup. `uninstall-hooks` removes Agent Office hook entries and restores a matching backup when possible.
 
+Set `AGENT_OFFICE_CLAUDE_BIN`, `AGENT_OFFICE_CODEX_BIN`, `AGENT_OFFICE_GEMINI_BIN`, or `AGENT_OFFICE_AGY_BIN` to use an absolute executable path. `agent-office hire --bin PATH` overrides it for one hire. This selects the agent executable only; a login shell inside the agent may rebuild `PATH`, so a nested `codex` command there can resolve to another version.
+
 From a Zentty Worklane, `agent-office hire -a <agent> <task>` starts an agent in a new pane. Use `agent-office wait <paneId>` and `agent-office answer <paneId> -- <text>` to monitor and message it. `agent-office dismiss <paneId>` exits an Agent Office hired agent in the current Worklane, cancelling an open permission menu first and escalating to SIGTERM if it does not exit.
 
 For diagnosing `wait`, `answer`, and `dismiss` (including `agent-busy` errors from the CLI or office UI), Agent Office appends JSON lines to `$AGENT_OFFICE_HOME/logs/control.log` (`~/.agent-office/logs/control.log` by default, mode `0600`, rotated at 1 MiB to `control.log.1`). The log records pane status, error reasons, and sanitized Zentty command failures; pane tokens, office auth/HMAC tokens, and prompt/answer text are never logged.
