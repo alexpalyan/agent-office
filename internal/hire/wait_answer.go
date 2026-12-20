@@ -1648,7 +1648,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 				return answerResult{}, meta, "gemini-waiting-no-menu", errors.New("agent-busy")
 			}
 		case geminiIdle:
-			geminiNeedsInput = p.Status == "needs-input"
+			geminiNeedsInput = p.RawAgentStatus == "needs-input"
 			p.Status = "idle"
 			prompt, menu = screenPrompt{}, false
 			meta.menu = false

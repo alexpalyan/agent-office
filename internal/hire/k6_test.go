@@ -56,6 +56,35 @@ func TestGeminiCancelledIdleAnswerResetsNeedsInputOrUsesForceFallback(t *testing
 	}
 }
 
+func TestRunAnswerUsesRawNeedsInputAfterTranscriptResolvesGeminiIdle(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := writeGeminiHireTranscript(t, home, `{"id":"g1","type":"gemini","toolCalls":[{"status":"cancelled"}]}`+"\n")
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+		Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(),
+		BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cli, calls := k6GeminiAnswerCLI(t, "> Type your message\nworkspace /work branch main sandbox default /model", true)
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "continue", false, false, home); err != nil {
+		t.Fatalf("RunAnswer: %v", err)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "gemini-hook") || !strings.Contains(string(data), "pane send") {
+		t.Fatalf("stale needs-input was not cleared before sending: %q", data)
+	}
+}
+
 func TestGeminiPermissionMenuDoesNotResetOrForceIdleAnswer(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")
