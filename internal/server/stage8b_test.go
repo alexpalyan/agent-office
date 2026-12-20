@@ -609,7 +609,7 @@ func TestAntigravityPromptDispatchRequiresIdleControllablePane(t *testing.T) {
 				office.SetLocalControllableSessions(map[string]string{"antigravity:conversation-1": paneID})
 			}
 			if _, errMsg := office.IngestEvent(map[string]any{
-				"type": "session_started", "sessionId": "antigravity:conversation-1", "client": "antigravity", "title": "agy-test",
+				"type": "session_started", "sessionId": "antigravity:conversation-1", "client": "antigravity", "title": "agy-test", "cwd": "/tmp/agy-test",
 			}); errMsg != "" {
 				t.Fatal(errMsg)
 			}
@@ -618,7 +618,7 @@ func TestAntigravityPromptDispatchRequiresIdleControllablePane(t *testing.T) {
 				t.Fatal(err)
 			}
 			srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
-			body := []byte(`{"sender":"boss","text":"@agy-test - run the temporary check"}`)
+			body := []byte(`{"sender":"boss","text":"@agy-agy-test-co - run the temporary check"}`)
 			req := httptest.NewRequest(http.MethodPost, "/chat", bytes.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+tokens.UIToken)
 			rr := httptest.NewRecorder()

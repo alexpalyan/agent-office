@@ -33,11 +33,11 @@ func TestUnknownMentionFromTrustedPageReturnsSystemLineAnd404(t *testing.T) {
 	office.ConfigureStorage(home, nil, db, nil)
 	srv := New(config.Runtime{Host: "127.0.0.1", HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
 	for _, name := range []string{"golf", "alpha", "foxtrot", "bravo", "echo", "charlie", "delta"} {
-		if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "session-" + name, "title": name}); errMsg != "" {
+		if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "session-" + name, "title": name, "cwd": "/tmp/" + name}); errMsg != "" {
 			t.Fatal(errMsg)
 		}
 	}
-	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "codex-zeta", "client": "codex", "title": "zeta"}); errMsg != "" {
+	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "codex-zeta", "client": "codex", "title": "zeta", "cwd": "/tmp/zeta"}); errMsg != "" {
 		t.Fatal(errMsg)
 	}
 	if _, errMsg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "ended-old", "title": "old"}); errMsg != "" {
@@ -58,7 +58,7 @@ func TestUnknownMentionFromTrustedPageReturnsSystemLineAnd404(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	want := "Нема сесії @nobody. Доступні: @alpha, @bravo, @charlie, @delta, @echo, @foxtrot, …"
+	want := "Нема сесії @nobody. Доступні: @claude-alpha-se, @claude-bravo-se, @claude-charlie-se, @claude-delta-se, @claude-echo-se, @claude-foxtrot-se, …"
 	if payload["error"] != want {
 		t.Fatalf("error = %q, want %q", payload["error"], want)
 	}
