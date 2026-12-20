@@ -346,7 +346,6 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 	for i, line := range lines {
 		if strings.Contains(strings.ToLower(stripGeminiGutters(line)), "answer questions") {
 			start = i
-			break
 		}
 	}
 	if start < 0 {
@@ -354,10 +353,14 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 	}
 	p := screenPrompt{Selected: -1, IDSource: id}
 	var labels []string
+	hasMoreOptions := false
 	for i := start; i < len(lines); i++ {
 		line := stripGeminiGutters(lines[i])
 		if strings.Contains(strings.ToLower(line), "enter to select") {
 			break
+		}
+		if strings.Contains(line, "▼") {
+			hasMoreOptions = true
 		}
 		if opt, selected, ok := parseGeminiOption(line); ok {
 			p.Options = append(p.Options, opt)
@@ -375,7 +378,7 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 	if len(p.Options) == 0 {
 		return screenPrompt{}
 	}
-	if !strings.Contains(screen, "▼") {
+	if !hasMoreOptions {
 		appendCustomValueOption(&p.Options)
 	}
 	if p.IDSource == "" {

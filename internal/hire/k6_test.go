@@ -150,6 +150,88 @@ esac
 	}
 }
 
+func TestRunAnswerSelectsScrolledGeminiCustomOption(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__scroll","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Which animal?","options":[{"label":"Cat","description":"A domestic feline"},{"label":"Dog","description":"A domestic canine"},{"label":"Bird","description":"A feathered creature"},{"label":"Otter","description":"A semiaquatic mammal"}]}]}}]}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+		Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(),
+		BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	status := filepath.Join(dir, "status")
+	step := filepath.Join(dir, "step")
+	calls := filepath.Join(dir, "calls")
+	if err := os.WriteFile(status, []byte("needs-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(step, []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	screens := []string{
+		"╭\n│ Answer Questions\n│ Which animal?\n│ ▲\n│ ● 1. Cat\n│     A domestic feline\n│   2. Dog\n│     A domestic canine\n│   3. Bird\n│     A feathered creature\n│ ▼\n│ Enter to select · ↑/↓ to navigate · Esc to cancel\n╰",
+		"╭\n│ Answer Questions\n│ Which animal?\n│ ▲\n│   1. Cat\n│     A domestic feline\n│ ● 2. Dog\n│     A domestic canine\n│   3. Bird\n│     A feathered creature\n│ ▼\n│ Enter to select · ↑/↓ to navigate · Esc to cancel\n╰",
+		"╭\n│ Answer Questions\n│ Which animal?\n│ ▲\n│   1. Cat\n│     A domestic feline\n│   2. Dog\n│     A domestic canine\n│ ● 3. Bird\n│     A feathered creature\n│ ▼\n│ Enter to select · ↑/↓ to navigate · Esc to cancel\n╰",
+		"╭\n│ Answer Questions\n│ Which animal?\n│ ▲\n│   2. Dog\n│     A domestic canine\n│   3. Bird\n│     A feathered creature\n│ ● 4. Otter\n│     A semiaquatic mammal\n│ ▼\n│ Enter to select · ↑/↓ to navigate · Esc to cancel\n╰",
+		"╭\n│ Answer Questions\n│ Which animal?\n│ ▲\n│   3. Bird\n│     A feathered creature\n│   4. Otter\n│     A semiaquatic mammal\n│ ● 5. Enter a custom value\n│ Enter to select · ↑/↓ to navigate · Esc to cancel\n╰",
+	}
+	for i, screen := range screens {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("screen.%d", i)), []byte(screen), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cli := filepath.Join(dir, "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Gemini","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") cat %q/screen.$(cat %q) ;;
+  "pane send-key") echo "$*" >> %q; case "$*" in *" Down") n=$(cat %q); n=$((n+1)); printf %%s "$n" > %q ;; esac ;;
+  "pane send") echo "$*" >> %q ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, status, k6Pane, k6Worklane, dir, step, calls, step, step, calls)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initial, ok := resolveGeminiAskUserPrompt(path, screens[0])
+	if !ok || len(initial.Options) != 5 {
+		t.Fatalf("initial prompt=%+v ok=%t", initial, ok)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", promptID(initial), 5, "Otter42", true, true, home); err != nil {
+		t.Fatalf("RunAnswer option 5: %v", err)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	var downs, enters, textSent int
+	for _, line := range lines {
+		if strings.HasSuffix(line, " Down") {
+			downs++
+		}
+		if strings.HasSuffix(line, " Enter") {
+			enters++
+		}
+		if strings.Contains(line, " Otter42") && strings.Contains(line, "pane send") {
+			textSent++
+		}
+	}
+	if downs != 4 || enters != 2 || textSent != 1 {
+		t.Fatalf("navigation to custom option: downs=%d enters=%d textSent=%d calls=%q", downs, enters, textSent, data)
+	}
+}
+
 func TestGeminiPermissionMenuDoesNotResetOrForceIdleAnswer(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")

@@ -190,6 +190,15 @@ func TestGeminiAskUserScreenDoesNotInventCustomOptionForScrolledWindow(t *testin
 	}
 }
 
+func TestGeminiAskUserUsesLastWindowAndLocalMoreOptionsMarker(t *testing.T) {
+	screen := "Answer Questions\nOld question\n● 1. Old\n▼\nEnter to select\n" +
+		"Answer Questions\nCurrent question\n● 1. Fresh\nEnter to select"
+	p := parseGeminiAskUserScreen(screen, "call")
+	if p.Question != "Current question" || len(p.Options) != 2 || !p.Options[1].Text {
+		t.Fatalf("parsed last window=%+v", p)
+	}
+}
+
 func TestGeminiAskUserScreenCustomOptionIsNotDuplicated(t *testing.T) {
 	p := parseGeminiAskUserScreen("Answer Questions\nChoose\n● 1. Alpha\n  2. Enter a custom value\n  Enter to select", "call")
 	if len(p.Options) != 2 || !p.Options[1].Text {
