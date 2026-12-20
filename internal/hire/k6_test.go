@@ -46,13 +46,33 @@ func TestGeminiCancelledIdleAnswerResetsNeedsInputOrUsesForceFallback(t *testing
 			if !strings.Contains(got, "pane send") {
 				t.Fatalf("message was not sent: %q", got)
 			}
-			if strings.Contains(got, "pane send --force") != tc.wantForce {
+			if !strings.Contains(got, "pane send --paste") {
+				t.Fatalf("Gemini text was not pasted: %q", got)
+			}
+			hasForce := strings.Contains(got, "pane send --paste --force") || strings.Contains(got, "pane send --force")
+			if hasForce != tc.wantForce {
 				t.Fatalf("force send mismatch, wantForce=%t calls=%q", tc.wantForce, got)
 			}
 			if !strings.Contains(got, "ZENTTY_WORKLANE_ID="+k6Worklane) || !strings.Contains(got, "ZENTTY_PANE_ID="+k6Pane) || !strings.Contains(got, "ZENTTY_PANE_TOKEN="+k6Token) {
 				t.Fatalf("hook helper missing target identity: %q", got)
 			}
 		})
+	}
+}
+
+func TestGeminiAnswerPastesQuestionMarks(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	cli, calls := k6GeminiAnswerCLI(t, "> Type your message or @file\nworkspace /work branch main sandbox default /model", true)
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "Which animal?", false, false, t.TempDir()); err != nil {
+		t.Fatalf("RunAnswer: %v", err)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "pane send --paste") || !strings.Contains(string(data), "Which animal?") {
+		t.Fatalf("Gemini question was not pasted intact: %q", data)
 	}
 }
 
@@ -551,6 +571,11 @@ esac
 	}
 	if downs != 4 || enters != 2 || textSent != 1 {
 		t.Fatalf("navigation to custom option: downs=%d enters=%d textSent=%d calls=%q", downs, enters, textSent, data)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "pane send ") && strings.Contains(line, "Otter42") && strings.Contains(line, "--paste") {
+			t.Fatalf("ask_user custom value unexpectedly used paste: %q", line)
+		}
 	}
 }
 

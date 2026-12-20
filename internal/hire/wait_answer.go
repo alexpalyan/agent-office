@@ -945,6 +945,15 @@ func sendText(ctx context.Context, cli, socket, wl, pane, token, text string, co
 	return nil
 }
 
+func sendGeminiText(ctx context.Context, cli, socket, wl, pane, token, text string, force bool) error {
+	args := []string{"pane", "send", "--paste"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, "--pane-id", pane, "--worklane-id", wl, "--pane-token", token, "--", text)
+	return runTarget(ctx, cli, socket, args...)
+}
+
 // resetGeminiNeedsInput asks Zentty's Gemini adapter to clear a stale
 // needs-input status after a cancelled permission request. It never logs the
 // hook payload or reports helper errors to the caller.
@@ -1800,7 +1809,14 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		if geminiNeedsInput {
 			force = !resetGeminiNeedsInput(ctx, cli, socket, wl, pane, p, screen, homeDir)
 		}
-		if err := sendText(ctx, cli, socket, wl, pane, p.Token, text, codex, force, screen, false, homeDir); err != nil {
+		var sendErr error
+		if normalizeAgent(agent) == "gemini" {
+			sendErr = sendGeminiText(ctx, cli, socket, wl, pane, p.Token, text, force)
+		} else {
+			sendErr = sendText(ctx, cli, socket, wl, pane, p.Token, text, codex, force, screen, false, homeDir)
+		}
+		if sendErr != nil {
+			err = sendErr
 			if (err.Error() == "agent-busy" || err.Error() == "zentty-failed" && !codex) && p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
 				if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, previousLastAnswerAt) {
 					return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")
