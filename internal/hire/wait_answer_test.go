@@ -549,6 +549,33 @@ func TestHiredResolverProcessScreenTranscriptZenttyPrecedence(t *testing.T) {
 	}
 }
 
+func TestCodexWorkingScreenOverridesStaleNeedsInputButKeepsMenus(t *testing.T) {
+	working := "╭─ Update available ─╮\n│ A new version is available │\n╰────────────────────╯\n" +
+		"• Working (2m 40s · esc to interrupt)\n\n› Ask Codex to do anything\n›\n"
+	p := targetPane{Agent: "codex", Status: "needs-input", RawAgentStatus: "needs-input"}
+	if !resolveCodexRunningScreen(&p, working) || p.Status != "running" || p.StateSource != "screen" {
+		t.Fatalf("working state=%q source=%q", p.Status, p.StateSource)
+	}
+
+	menuBytes, err := os.ReadFile(filepath.Join("..", "control", "testdata", "codex-permission-menu.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	menu := targetPane{Agent: "codex", Status: "needs-input", RawAgentStatus: "needs-input"}
+	if resolveCodexRunningScreen(&menu, string(menuBytes)) || menu.Status != "needs-input" {
+		t.Fatalf("approval menu state=%q source=%q; menu must remain waiting", menu.Status, menu.StateSource)
+	}
+
+	unknown := targetPane{Agent: "codex", Status: "needs-input", RawAgentStatus: "needs-input"}
+	if resolveCodexRunningScreen(&unknown, "Sign in to continue") || unknown.Status != "needs-input" {
+		t.Fatalf("unknown screen state=%q; should remain waiting", unknown.Status)
+	}
+	quoted := targetPane{Agent: "codex", Status: "needs-input", RawAgentStatus: "needs-input"}
+	if resolveCodexRunningScreen(&quoted, "Earlier message said ‘esc to interrupt’ without a timer.\n\n›") || quoted.Status != "needs-input" {
+		t.Fatalf("quoted status text changed state to %q", quoted.Status)
+	}
+}
+
 func TestHiredGeminiResolverUsesTranscriptBeforeZentty(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

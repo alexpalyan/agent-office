@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -227,7 +228,7 @@ func CodexTurnState(path string, allowedRoots []string) (state string, known boo
 // older completion exists but no newer event has landed, the state stays
 // running so wait cannot reuse a previous turn's completion.
 func CodexTurnStateAfter(path string, allowedRoots []string, after time.Time) (state string, known bool) {
-	raw, ok := readAllowedTail(path, allowedRoots, CodexTailBytes)
+	raw, fileSize, ok := readAllowedTailWithSize(path, allowedRoots, CodexTailBytes)
 	if !ok {
 		return "", false
 	}
@@ -263,7 +264,22 @@ func CodexTurnStateAfter(path string, allowedRoots []string, after time.Time) (s
 	if known && state == "" {
 		state = "running"
 	}
+	if !known && fileSize > CodexTailBytes && hasCodexRolloutRow(raw) {
+		return "running", true
+	}
 	return state, known
+}
+
+func hasCodexRolloutRow(raw []byte) bool {
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		var row struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &row) == nil && row.Type != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func isCodexUserMessage(row map[string]any) bool {
@@ -442,20 +458,25 @@ func LastAssistantModel(transcriptPath string, allowedRoots []string) string {
 }
 
 func readAllowedTail(path string, roots []string, maxBytes int) ([]byte, bool) {
+	raw, _, ok := readAllowedTailWithSize(path, roots, maxBytes)
+	return raw, ok
+}
+
+func readAllowedTailWithSize(path string, roots []string, maxBytes int) ([]byte, int64, bool) {
 	if path == "" || !strings.HasSuffix(path, ".jsonl") || !isUnderAnyRoot(path, roots) {
-		return nil, false
+		return nil, 0, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		return nil, 0, false
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		return nil, false
+		return nil, 0, false
 	}
 	raw, err := readTail(f, st.Size(), maxBytes)
-	return raw, err == nil
+	return raw, st.Size(), err == nil
 }
 
 func readTail(f *os.File, size int64, maxBytes int) ([]byte, error) {

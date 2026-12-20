@@ -1,6 +1,9 @@
 package control
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 type CodexScreenKind string
 
@@ -34,6 +37,10 @@ type ScreenMenu struct {
 	Options  []ScreenOption `json:"options"`
 }
 
+// Codex running status lines have an optional bullet, arbitrary title, and a
+// timer with the interrupt hint; a background-terminal suffix may follow.
+var codexRunningStatusPattern = regexp.MustCompile(`^(?:[•◦●]\s*)?.+\(\s*(?:\d+h(?:\s+\d+m)?(?:\s+\d+s)?|\d+m(?:\s+\d+s)?|\d+s)\s*[•·]\s*esc to interrupt\s*\)(?:\s*[•·]\s+.+)?$`)
+
 // ParseCodexScreen recognizes only the Codex screen states safe for stage-one
 // prompt recovery. Unknown screens must never receive input.
 func ParseCodexScreen(text string) CodexScreen {
@@ -63,7 +70,7 @@ func ParseCodexScreen(text string) CodexScreen {
 
 	runningIndex := -1
 	for i, line := range lowerLines {
-		if strings.Contains(line, "esc to interrupt") {
+		if codexRunningStatusPattern.MatchString(line) {
 			runningIndex = i
 		}
 	}

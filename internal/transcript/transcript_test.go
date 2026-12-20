@@ -112,6 +112,37 @@ func TestCodexTurnStateTracksLatestLifecycleEvent(t *testing.T) {
 	}
 }
 
+func TestCodexTurnStateInfersRunningFromOversizedRolloutTail(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout-long.jsonl")
+	row := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"still working"}]}}` + "\n"
+	started := `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n"
+	data := started + strings.Repeat(row, (CodexTailBytes/len(row))+200)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, known := CodexTurnState(path, []string{root})
+	if !known || state != "running" {
+		t.Fatalf("oversized active rollout=(%q,%t), want running", state, known)
+	}
+	completed := `{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n"
+	if err := os.WriteFile(path, []byte(data+completed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, known = CodexTurnState(path, []string{root})
+	if !known || state != "idle" {
+		t.Fatalf("oversized completed rollout=(%q,%t), want idle", state, known)
+	}
+	small := filepath.Join(root, "rollout-small.jsonl")
+	if err := os.WriteFile(small, []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, known = CodexTurnState(small, []string{root})
+	if known || state != "" {
+		t.Fatalf("small unmarked rollout=(%q,%t), want unknown", state, known)
+	}
+}
+
 func TestLastAssistantModelUsesAllowedClaudeTranscript(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")

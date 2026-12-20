@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 )
 
@@ -33,6 +34,9 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 	}
 	if _, ok := parseScreen(p.Agent, screen); ok {
 		p.StateSource, p.Status = "screen", "needs-input"
+		return p.Status
+	}
+	if resolveCodexRunningScreen(p, screen) {
 		return p.Status
 	}
 	if normalizeAgent(p.Agent) == "gemini" && parseGeminiAskUserScreen(screen, "").Options != nil {
@@ -111,6 +115,17 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 	}
 	p.StateSource = "zentty"
 	return p.Status
+}
+
+func resolveCodexRunningScreen(p *targetPane, screen string) bool {
+	if p == nil || normalizeAgent(p.Agent) != "codex" || p.Status != "needs-input" {
+		return false
+	}
+	if control.ParseCodexScreen(screen).Kind != control.CodexScreenRunning {
+		return false
+	}
+	p.StateSource, p.Status = "screen", "running"
+	return true
 }
 
 func agyTranscriptPath(sessionID, home string) string {

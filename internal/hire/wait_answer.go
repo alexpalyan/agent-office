@@ -1304,6 +1304,7 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 		if normalizeAgent(p.Agent) == "claude" {
 			resolveClaudeState(&p, screen)
 		}
+		resolveCodexRunningScreen(&p, screen)
 		if p.StateSource == "" {
 			p.StateSource = "zentty"
 		}
@@ -1713,6 +1714,11 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	meta.screen = screen
 	if p.HiredRecord {
 		resolveHiredAgentState(&p, screen)
+		meta.stateSource = p.StateSource
+		meta.target = p
+	}
+	resolveCodexRunningScreen(&p, screen)
+	if normalizeAgent(agent) == "codex" && p.StateSource == "screen" {
 		meta.stateSource = p.StateSource
 		meta.target = p
 	}
