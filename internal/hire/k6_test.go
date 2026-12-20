@@ -49,7 +49,7 @@ func TestGeminiCancelledIdleAnswerResetsNeedsInputOrUsesForceFallback(t *testing
 			if !strings.Contains(got, "pane send --paste") {
 				t.Fatalf("Gemini text was not pasted: %q", got)
 			}
-			hasForce := strings.Contains(got, "pane send --paste --force") || strings.Contains(got, "pane send --force")
+			hasForce := strings.Contains(got, "pane send --paste --no-enter --force") || strings.Contains(got, "pane send --force")
 			if hasForce != tc.wantForce {
 				t.Fatalf("force send mismatch, wantForce=%t calls=%q", tc.wantForce, got)
 			}
@@ -73,6 +73,59 @@ func TestGeminiAnswerPastesQuestionMarks(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "pane send --paste") || !strings.Contains(string(data), "Which animal?") {
 		t.Fatalf("Gemini question was not pasted intact: %q", data)
+	}
+	if !strings.Contains(string(data), "pane send --paste --no-enter") || !strings.Contains(string(data), "pane send-key ") || !strings.HasSuffix(strings.TrimSpace(string(data)), " Enter") {
+		t.Fatalf("paste did not use a delayed separate Enter: %q", data)
+	}
+}
+
+func TestGeminiEnterFailureRestoresLastAnswerAt(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	turnAt := time.Now().UTC().Add(-5 * time.Second)
+	path := writeGeminiHireTranscript(t, home, `{"id":"g1","type":"gemini","timestamp":"`+turnAt.Format(time.RFC3339Nano)+`","content":"finished"}`+"\n")
+	previous := turnAt.Add(-time.Second)
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path, LastAnswerAt: previous}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cli, status, calls := filepath.Join(dir, "zentty"), filepath.Join(dir, "status"), filepath.Join(dir, "calls")
+	screen := filepath.Join(dir, "screen")
+	if err := os.WriteFile(status, []byte("idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(screen, []byte("> Type your message\nworkspace /work branch main sandbox default /model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Gemini","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") cat %q ;;
+  "pane send") echo "$*" >> %q; printf running > %q ;;
+  "pane send-key") echo "$*" >> %q; echo 'synthetic Enter failure' >&2; exit 2 ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, status, k6Pane, k6Worklane, screen, calls, status, calls)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "Question?", false, false, home); err == nil {
+		t.Fatal("RunAnswer succeeded despite the Enter failure")
+	}
+	data, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), k6Pane+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record hiredPaneRecord
+	if json.Unmarshal(data, &record) != nil || !record.LastAnswerAt.Equal(previous) {
+		t.Fatalf("LastAnswerAt after Enter failure=%s, want restored %s", record.LastAnswerAt, previous)
 	}
 }
 
@@ -636,11 +689,12 @@ case "$1" in
     case "$2" in
       read) cat %q ;;
       send) printf '%%s\n' "$*" >> %q; printf running > %q ;;
+      send-key) printf '%%s\n' "$*" >> %q; printf running > %q ;;
       *) exit 0 ;;
     esac ;;
   *) exit 0 ;;
 esac
-`, calls, hookAction, k6Pane, k6Worklane, k6Token, status, screenPath, calls, status)
+`, calls, hookAction, k6Pane, k6Worklane, k6Token, status, screenPath, calls, status, calls, status)
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

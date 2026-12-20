@@ -946,12 +946,22 @@ func sendText(ctx context.Context, cli, socket, wl, pane, token, text string, co
 }
 
 func sendGeminiText(ctx context.Context, cli, socket, wl, pane, token, text string, force bool) error {
-	args := []string{"pane", "send", "--paste"}
+	args := []string{"pane", "send", "--paste", "--no-enter"}
 	if force {
 		args = append(args, "--force")
 	}
 	args = append(args, "--pane-id", pane, "--worklane-id", wl, "--pane-token", token, "--", text)
-	return runTarget(ctx, cli, socket, args...)
+	if err := runTarget(ctx, cli, socket, args...); err != nil {
+		return err
+	}
+	timer := time.NewTimer(300 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	return sendKey(ctx, cli, socket, wl, pane, token, "Enter", force)
 }
 
 // resetGeminiNeedsInput asks Zentty's Gemini adapter to clear a stale

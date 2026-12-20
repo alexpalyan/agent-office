@@ -481,7 +481,7 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 		if strings.Contains(strings.ToLower(line), "enter to select") {
 			break
 		}
-		if strings.Contains(line, "▼") {
+		if trim == "▼" {
 			hasMoreOptions = true
 		}
 		if opt, selected, ok := parseGeminiOption(line); ok {
@@ -493,7 +493,7 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 			labels = append(labels, opt.Label)
 			continue
 		}
-		if startedOptions || trim == "" || trim == "▼" || strings.HasPrefix(trim, "←") || strings.HasPrefix(trim, "↑") || strings.HasPrefix(trim, "↓") {
+		if startedOptions || trim == "" || trim == "▲" || trim == "▼" || strings.HasPrefix(trim, "←") || strings.HasPrefix(trim, "↑") || strings.HasPrefix(trim, "↓") {
 			continue
 		}
 		questionLines = append(questionLines, trim)

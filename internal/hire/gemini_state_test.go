@@ -217,6 +217,32 @@ func TestGeminiAskUserReviewIsSubmitPrompt(t *testing.T) {
 	}
 }
 
+func TestGeminiAskUserSkipsScrollMarkerAndMatchesMultipleQuestionText(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__scroll_marker","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Which color?","options":[{"label":"Red"},{"label":"Blue"}]},{"question":"Which size?","options":[{"label":"Small"},{"label":"Large"}]}]}}]}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	screen := `Earlier task text mentions Which color? and Which size? and the option Red.
+╭────────────────────────────────────╮
+│ Answer Questions                   │
+│ ← □ Color │ □ Size →               │
+│ Which color?                       │
+│ ▲                                  │
+│   3. Green                         │
+│ ● 4. Red                           │
+│   5. Blue                          │
+│ ▼                                  │
+│ Enter to select                    │
+╰────────────────────────────────────╯`
+	p, ok := resolveGeminiAskUserPrompt(path, screen)
+	if !ok || p.Question != "Which color?" || p.IDSource != "ask_user__scroll_marker#0" {
+		t.Fatalf("visible prompt=%#v ok=%t", p, ok)
+	}
+	if len(p.Options) < 2 || p.Options[0].Label != "Red" || p.Options[1].Label != "Blue" {
+		t.Fatalf("matched wrong prompt options: %#v", p.Options)
+	}
+}
+
 func TestGeminiAskUserSelectionUsesNumberFromScrolledWindow(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
