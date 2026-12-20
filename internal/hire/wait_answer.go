@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1380,18 +1379,16 @@ func lastCodexReply(screen string) string {
 }
 
 func lastReply(p targetPane, screen string) string {
-	if normalizeAgent(p.Agent) == "claude" {
+	switch normalizeAgent(p.Agent) {
+	case "claude":
 		if path, roots := claudeTranscriptPath(p); path != "" {
-			if reply := transcript.ReadClaudeLastReply(path, roots); reply != "" {
-				return reply
-			}
+			return transcript.ReadClaudeLastReply(path, roots)
 		}
-	}
-	if normalizeAgent(p.Agent) == "gemini" {
+		return ""
+	case "gemini":
 		_, reply, _ := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC(), p.LastAnswerAt)
 		return reply
-	}
-	if normalizeAgent(p.Agent) == "agy" {
+	case "agy", "antigravity":
 		home, err := os.UserHomeDir()
 		if err == nil {
 			sessionID := p.SessionID
@@ -1402,38 +1399,24 @@ func lastReply(p targetPane, screen string) string {
 				return transcript.LastAgyReply(path, home)
 			}
 		}
-	}
-	if p.SessionID != "" {
+		return ""
+	case "codex":
 		home, err := os.UserHomeDir()
-		if err == nil {
-			var paths []string
-			switch normalizeAgent(p.Agent) {
-			case "claude":
-				roots, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*"))
-				for _, r := range roots {
-					paths = append(paths, filepath.Join(r, p.SessionID+".jsonl"))
-				}
-			case "codex":
-				_ = filepath.WalkDir(filepath.Join(home, ".codex", "sessions"), func(path string, d os.DirEntry, e error) error {
-					if e == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "rollout-") && strings.HasSuffix(d.Name(), "-"+p.SessionID+".jsonl") {
-						paths = append(paths, path)
-					}
-					return nil
-				})
-			}
-			sort.Strings(paths)
-			for i := len(paths) - 1; i >= 0; i-- {
-				entries := transcriptRead(paths[i], home, p.Agent)
-				if entries != "" {
-					return entries
-				}
-			}
+		if err != nil {
+			return ""
 		}
-	}
-	if normalizeAgent(p.Agent) == "codex" {
-		if reply := lastCodexReply(screen); reply != "" {
-			return reply
+		path := p.CodexTranscriptPath
+		if path == "" {
+			sessionID := p.SessionID
+			if sessionID == "" {
+				sessionID = sessionForPane(p.ID)
+			}
+			path, _ = codexTranscriptPath(sessionID)
 		}
+		if path == "" {
+			return ""
+		}
+		return transcriptRead(path, home, "codex")
 	}
 	if _, waiting := parseScreen(p.Agent, screen); waiting {
 		return ""

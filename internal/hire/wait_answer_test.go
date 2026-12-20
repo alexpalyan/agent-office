@@ -404,6 +404,36 @@ func TestScreenTrimOnlyBlankEdges(t *testing.T) {
 	}
 }
 
+func TestLastReplyNeverUsesScreenForTranscriptAgents(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	screen := "auto · Gemini Hydrogen · medium\n← for agents · ? for shortcuts"
+	for _, agent := range []string{"claude", "codex", "gemini", "agy"} {
+		t.Run(agent, func(t *testing.T) {
+			if got := lastReply(targetPane{Agent: agent, SessionID: "missing-session"}, screen); got != "" {
+				t.Fatalf("lastReply = %q, want empty without transcript", got)
+			}
+		})
+	}
+}
+
+func TestLastReplyReadsCodexRolloutWithSessionPrefix(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".codex", "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "rollout-test-01abc.jsonl")
+	row := `{"timestamp":"2026-12-20T08:22:30Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Codex transcript answer"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastReply(targetPane{Agent: "codex", SessionID: "codex:01abc"}, "← for agents · ? for shortcuts"); got != "Codex transcript answer" {
+		t.Fatalf("lastReply = %q, want transcript answer", got)
+	}
+}
+
 func TestResolvedClaudeMenuIsNotWaiting(t *testing.T) {
 	screen := "Ask · Color\n\nWhat color?\n❯ 1. Red\n  2. Other\n\nAnswered Claude's questions:\n  What color? → Red\n\n⏺ received"
 	if _, ok := parseScreen("claude", screen); ok {
@@ -1204,7 +1234,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LastReply != "BLUE" || got.Screen != screen {
+	if got.LastReply != "" || got.Screen != screen {
 		t.Fatalf("emitWait reply=%q screen=%q", got.LastReply, got.Screen)
 	}
 	tails, _ := os.ReadFile(log)
