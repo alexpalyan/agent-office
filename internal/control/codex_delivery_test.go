@@ -64,6 +64,23 @@ func TestParseCodexScreenIgnoresQuotedWorkingStatus(t *testing.T) {
 	}
 }
 
+func TestParseCodexScreenRecognizesCodexRunningStatusShapes(t *testing.T) {
+	for _, status := range []string{
+		"• Working (2m 40s • esc to interrupt)",
+		"• Reviewing approval request (3s · esc to interrupt)",
+		"◦ Waiting for background terminal (1h 02m 03s • esc to interrupt)",
+	} {
+		screen := status + "\n› Ask Codex to do anything\n›"
+		if got := ParseCodexScreen(screen); got.Kind != CodexScreenRunning {
+			t.Errorf("status %q parsed as %+v, want running", status, got)
+		}
+	}
+	quoted := "The message said ‘esc to interrupt’ but no timer is shown.\n› Ask Codex to do anything\n›"
+	if got := ParseCodexScreen(quoted); got.Kind == CodexScreenRunning {
+		t.Fatalf("quoted phrase without timer parsed as running: %+v", got)
+	}
+}
+
 func TestParseCodexMenusAndHideAlways(t *testing.T) {
 	for _, tc := range []struct {
 		file, question string
