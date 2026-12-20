@@ -8,8 +8,8 @@ import (
 )
 
 type CLIOptions struct {
-	Agent, Model, Effort, Role, Directory, Title, Task string
-	List, Help                                         bool
+	Agent, Model, Effort, Role, Directory, Title, Task, Bin string
+	List, Help                                              bool
 }
 
 func ParseCLIArgs(args []string, stdin io.Reader) (CLIOptions, error) {
@@ -34,6 +34,7 @@ func ParseCLIArgs(args []string, stdin io.Reader) (CLIOptions, error) {
 	fs.StringVar(&out.Directory, "working-directory", "", "")
 	fs.StringVar(&out.Title, "t", "", "")
 	fs.StringVar(&out.Title, "title", "", "")
+	fs.StringVar(&out.Bin, "bin", "", "")
 	fs.BoolVar(&out.List, "list", false, "")
 	if err := fs.Parse(args); err != nil {
 		return out, err
@@ -73,6 +74,7 @@ func CLIHelp() string {
 		"  -r, --role ID                 Built-in role (default: developer)\n" +
 		"  -d, --working-directory PATH  Absolute working directory (default: current directory)\n" +
 		"  -t, --title TITLE             New pane title\n" +
+		"      --bin PATH                Agent executable for this hire (overrides AGENT_OFFICE_<AGENT>_BIN)\n" +
 		"      --list                    Print available agents, models, efforts, and roles as JSON\n" +
 		"  -h, --help                    Show this help\n\n" +
 		"List hired panes with: agent-office hired. Copy the full paneId for wait, answer, and dismiss.\n\n" +

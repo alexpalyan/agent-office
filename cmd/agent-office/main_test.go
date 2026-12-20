@@ -32,6 +32,14 @@ func TestInteractionErrorPayloadIncludesScreen(t *testing.T) {
 	}
 }
 
+func TestHireCLIInvalidBinPayloadUsesStableReasonAndDetail(t *testing.T) {
+	detail := `invalid-agent-bin: --bin="relative/codex" (path must be absolute)`
+	stderr, payload := hireCLIErrorPayload(detail)
+	if stderr != detail || payload["reason"] != "invalid-agent-bin" || payload["detail"] != detail || payload["status"] != "error" {
+		t.Fatalf("stderr=%q payload=%#v", stderr, payload)
+	}
+}
+
 func TestWaitAndAnswerHelp(t *testing.T) {
 	waitOutput := captureStdout(t, func() { runWaitCLI([]string{"--help"}) })
 	answerOutput := captureStdout(t, func() { runAnswerCLI([]string{"--help"}) })

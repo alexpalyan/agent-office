@@ -123,6 +123,8 @@ func Cleanup(homeDir string, now time.Time) error {
 		if entry.IsDir() {
 			if entry.Name() == "roles" {
 				_ = cleanupOldFiles(filepath.Join(dir, entry.Name()), now)
+			} else if entry.Name() == "bin" {
+				_ = cleanupOldBinDirs(filepath.Join(dir, entry.Name()), now)
 			}
 			continue
 		}
@@ -130,6 +132,30 @@ func Cleanup(homeDir string, now time.Time) error {
 			continue
 		}
 		removeOlderThan(filepath.Join(dir, entry.Name()), now.Add(-24*time.Hour))
+	}
+	return nil
+}
+
+func cleanupOldBinDirs(dir string, now time.Time) error {
+	if err := rejectSymlink(dir); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !launchIDPattern.MatchString(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(path)
+		if err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 && info.ModTime().Before(now.Add(-24*time.Hour)) {
+			_ = os.RemoveAll(path)
+		}
 	}
 	return nil
 }
