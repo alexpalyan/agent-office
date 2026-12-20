@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -91,6 +92,60 @@ func TestFindAgentExecutableFallsBackToPath(t *testing.T) {
 	})
 	if err != nil || got != fallback || lookups != 1 {
 		t.Fatalf("fallback executable=%q err=%v lookups=%d", got, err, lookups)
+	}
+}
+
+func TestPreparePrivateAgentBinAndCleanup(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	target := filepath.Join(binDir, "codex-real")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := preparePrivateAgentBin(home, "0123456789abcdef0123456789abcdef", "codex", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("private dir mode=%v err=%v", info, err)
+	}
+	link := filepath.Join(dir, "codex")
+	got, err := os.Readlink(link)
+	if err != nil || got != target {
+		t.Fatalf("private symlink=%q err=%v", got, err)
+	}
+	removePrivateAgentBin(home, "0123456789abcdef0123456789abcdef")
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("private dir remains after cleanup: %v", err)
+	}
+}
+
+func TestPrepareAgentLaunchAddsOnlyPrivateBinToPath(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	target := filepath.Join(binDir, "codex-real")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := os.Getenv("PATH")
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("ZENTTY_ALL_WRAPPER_BIN_DIRS", "")
+	t.Setenv("ZENTTY_WRAPPER_BIN_DIRS", "")
+	t.Setenv("ZENTTY_WRAPPER_BIN_DIR", "")
+	program, _, extra, err := prepareAgentLaunch(home, "0123456789abcdef0123456789abcdef", launchFile{Agent: "codex", BinaryPath: target, Model: "default", Role: "role"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := privateAgentBinDir(home, "0123456789abcdef0123456789abcdef")
+	if program != target {
+		t.Fatalf("program=%q, want direct configured path %q (old PATH %q)", program, target, oldPath)
+	}
+	if extra["PATH"] != wantDir+string(os.PathListSeparator)+"/usr/bin:/bin" {
+		t.Fatalf("PATH=%q", extra["PATH"])
+	}
+	if strings.Contains(extra["PATH"], binDir) {
+		t.Fatalf("actual executable directory leaked into PATH: %q", extra["PATH"])
 	}
 }
 

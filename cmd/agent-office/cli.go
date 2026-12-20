@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/claude-plugin"
+	"github.com/alexpalyan/agent-office/internal/agentbin"
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hook"
@@ -202,6 +203,17 @@ func execDoctorWithClaude(
 		_, _ = fmt.Fprintln(out, "lsof:   not found (antigravity presence check unavailable; sessions will not be auto-closed)")
 	}
 	_, _ = fmt.Fprintf(out, "Home:   %s\n", rt.HomeDir)
+	for _, agent := range []string{"claude", "codex", "gemini", "agy"} {
+		path, configured, valid, err := agentbin.Configured(agent, os.Environ())
+		if !configured {
+			continue
+		}
+		if valid {
+			_, _ = fmt.Fprintf(out, "Agent bin: %s=%s (valid)\n", agentbin.EnvName(agent), path)
+		} else {
+			_, _ = fmt.Fprintf(out, "Agent bin: %s=%s (invalid: %v)\n", agentbin.EnvName(agent), path, err)
+		}
+	}
 
 	cfg, _, clientErr := auth.LoadClientConfig(rt.HomeDir)
 	if cfg != nil {

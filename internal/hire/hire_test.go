@@ -13,6 +13,25 @@ import (
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
+func TestCleanupRemovesOldPrivateAgentBinDirs(t *testing.T) {
+	home := t.TempDir()
+	launchID := "0123456789abcdef0123456789abcdef"
+	dir := privateAgentBinDir(home, launchID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := Cleanup(home, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("old private binary directory remains: %v", err)
+	}
+}
+
 func TestLaunchIsPrivateSingleUseAndExpires(t *testing.T) {
 	home := t.TempDir()
 	id := strings.Repeat("a", 32)

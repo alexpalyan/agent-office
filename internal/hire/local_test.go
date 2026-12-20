@@ -22,12 +22,56 @@ func TestParseCLIArgsAndStdin(t *testing.T) {
 	if err != nil || !got.List {
 		t.Fatalf("list: %#v, %v", got, err)
 	}
+	got, err = ParseCLIArgs([]string{"--bin", "/tmp/custom-codex", "task"}, bytes.NewBuffer(nil))
+	if err != nil || got.Bin != "/tmp/custom-codex" || got.Task != "task" {
+		t.Fatalf("bin option: %#v, %v", got, err)
+	}
 	if _, err := ParseCLIArgs(nil, bytes.NewBuffer(nil)); err == nil {
 		t.Fatal("missing task accepted")
 	}
 	got, err = ParseCLIArgs([]string{"-h"}, bytes.NewBuffer(nil))
 	if err != nil || !got.Help || !strings.Contains(CLIHelp(), "Usage: agent-office hire") || !strings.Contains(CLIHelp(), "exit code 3") || !strings.Contains(CLIHelp(), "shell commands still ask") {
 		t.Fatalf("help: %#v, %v", got, err)
+	}
+}
+
+func TestStartLocalInvalidAgentBinFailsBeforeSplit(t *testing.T) {
+	home := t.TempDir()
+	splits := 0
+	s := NewService(home, "/bin/agent-office", 3434, Dependencies{
+		LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
+		Split:    func(context.Context, string, []string, []string) error { splits++; return nil },
+	})
+	req := Request{Agent: "codex", Model: "default", Role: "developer", Task: "hello"}
+	_, err := s.StartLocal(context.Background(), req, t.TempDir(), "", []string{"AGENT_OFFICE_CODEX_BIN=relative/codex"})
+	if err == nil || !strings.Contains(err.Error(), "invalid-agent-bin") || !strings.Contains(err.Error(), "AGENT_OFFICE_CODEX_BIN") || !strings.Contains(err.Error(), "relative/codex") {
+		t.Fatalf("invalid override error=%v", err)
+	}
+	if splits != 0 {
+		t.Fatalf("opened %d panes for invalid binary", splits)
+	}
+}
+
+func TestValidateRequestAgentBinOverrideWinsAndIsPersisted(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	configured := filepath.Join(binDir, "codex-configured")
+	override := filepath.Join(binDir, "codex-override")
+	for _, path := range []string{configured, override} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewService(home, "/bin/agent-office", 3434, Dependencies{LookPath: func(name string) (string, error) { return "/bin/" + name, nil }})
+	req := Request{Agent: "codex", Model: "default", Role: "developer", Task: "hello"}
+	spec, _, _, err := s.validateRequestWithEnv(req, []string{"AGENT_OFFICE_CODEX_BIN=" + configured})
+	if err != nil || spec.launchBinary != configured {
+		t.Fatalf("environment binary persisted as %q, err %v", spec.launchBinary, err)
+	}
+	s.deps.AgentBinOverrides = map[string]string{"codex": override}
+	spec, _, _, err = s.validateRequestWithEnv(req, []string{"AGENT_OFFICE_CODEX_BIN=" + configured})
+	if err != nil || spec.launchBinary != override {
+		t.Fatalf("override binary persisted as %q, err %v", spec.launchBinary, err)
 	}
 }
 

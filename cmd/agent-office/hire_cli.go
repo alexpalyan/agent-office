@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/alexpalyan/agent-office/internal/agentbin"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hire"
 )
@@ -28,7 +29,11 @@ func runHireCLI(args []string) {
 		hireCLIError("binary-unavailable")
 		return
 	}
-	svc := hire.NewService(rt.HomeDir, bin, rt.Port, hire.Dependencies{})
+	deps := hire.Dependencies{}
+	if parsed.Bin != "" {
+		deps.AgentBinOverrides = map[string]string{parsed.Agent: parsed.Bin}
+	}
+	svc := hire.NewService(rt.HomeDir, bin, rt.Port, deps)
 	if parsed.List {
 		if shouldWaitForAgyModels(parsed, agyCLIAvailable()) {
 			// The refresh logs one warning with its cause on failure; don't emit a
@@ -110,7 +115,7 @@ func runHireCLI(args []string) {
 }
 
 func agyCLIAvailable() bool {
-	_, err := exec.LookPath("agy")
+	_, err := agentbin.Resolve("agy", "", os.Environ(), exec.LookPath)
 	return err == nil
 }
 

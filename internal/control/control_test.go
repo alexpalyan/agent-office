@@ -9,6 +9,27 @@ import (
 	"time"
 )
 
+func TestCodexPathUsesConfiguredBinary(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "codex-real")
+	link := filepath.Join(dir, "codex-link")
+	if err := os.WriteFile(real, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_CODEX_BIN", link)
+	got, err := codexPath()
+	if err != nil || got != link {
+		t.Fatalf("codexPath()=%q, %v; want %q", got, err, link)
+	}
+	t.Setenv("AGENT_OFFICE_CODEX_BIN", filepath.Join(dir, "missing"))
+	if _, err := codexPath(); err == nil || !strings.Contains(err.Error(), "invalid-agent-bin") {
+		t.Fatalf("invalid configured path error=%v", err)
+	}
+}
+
 func fakeCodex(t *testing.T, body string) {
 	t.Helper()
 	dir := t.TempDir()
