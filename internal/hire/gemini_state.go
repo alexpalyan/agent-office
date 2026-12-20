@@ -43,6 +43,9 @@ func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time
 	if _, ok := parseGeminiTrustMenu(screen); ok {
 		return geminiWaiting, "", true
 	}
+	if _, ok := parseGeminiAskUserReview(screen, ""); ok {
+		return geminiWaiting, "", true
+	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", false
@@ -112,7 +115,7 @@ func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time
 		}
 		for _, call := range last.ToolCalls {
 			if strings.EqualFold(call.Name, "ask_user") && strings.EqualFold(call.Status, "scheduled") {
-				if _, menu := parseGeminiScreenMenu(screen); menu || hasGeminiAskUserWindow(screen) || now.Sub(turnAt) > 5*time.Second {
+				if _, menu := parseGeminiScreenMenu(screen); menu || hasGeminiAskUserWindow(screen) || hasGeminiAskUserReview(screen) || now.Sub(turnAt) > 5*time.Second {
 					return geminiWaiting, lastReply, true
 				}
 				return geminiBusy, lastReply, true
@@ -212,6 +215,11 @@ func resolveGeminiAskUserPrompt(path, screen string) (screenPrompt, bool) {
 		return p, true
 	}
 	callID, prompts, ok := geminiAskUserPrompts(path)
+	if ok {
+		if review, isReview := parseGeminiAskUserReview(screen, callID); isReview {
+			return review, true
+		}
+	}
 	shown := screenPrompt{}
 	if hasGeminiAskUserWindow(screen) {
 		shown = parseGeminiAskUserScreen(screen, callID)
@@ -340,7 +348,7 @@ func clampGeminiReply(value string) string {
 }
 
 func geminiScreenState(screen string) geminiTurnState {
-	if _, ok := parseGeminiScreenMenu(screen); ok || hasGeminiAskUserWindow(screen) {
+	if _, ok := parseGeminiScreenMenu(screen); ok || hasGeminiAskUserWindow(screen) || hasGeminiAskUserReview(screen) {
 		return geminiWaiting
 	}
 	lower := strings.ToLower(screen)
@@ -375,6 +383,17 @@ func geminiScreenState(screen string) geminiTurnState {
 }
 
 func geminiAskUserWindow(screen string) (string, bool) {
+	window, ok := lastGeminiFrame(screen)
+	if !ok {
+		return "", false
+	}
+	if !strings.Contains(strings.ToLower(window), "answer questions") {
+		return "", false
+	}
+	return window, true
+}
+
+func lastGeminiFrame(screen string) (string, bool) {
 	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
 	start := -1
 	for i, line := range lines {
@@ -385,21 +404,52 @@ func geminiAskUserWindow(screen string) (string, bool) {
 	if start < 0 {
 		return "", false
 	}
-	end := -1
 	for i := start + 1; i < len(lines); i++ {
 		if strings.HasPrefix(strings.TrimSpace(lines[i]), "╰") {
-			end = i
-			break
+			return strings.Join(lines[start:i+1], "\n"), true
 		}
 	}
-	if end < 0 {
-		return "", false
+	return "", false
+}
+
+func hasGeminiAskUserReview(screen string) bool {
+	_, ok := parseGeminiAskUserReview(screen, "")
+	return ok
+}
+
+func parseGeminiAskUserReview(screen, callID string) (screenPrompt, bool) {
+	frame, ok := lastGeminiFrame(screen)
+	if !ok {
+		return screenPrompt{}, false
 	}
-	window := strings.Join(lines[start:end+1], "\n")
-	if !strings.Contains(strings.ToLower(window), "answer questions") {
-		return "", false
+	lines := strings.Split(frame, "\n")
+	start := -1
+	for i, raw := range lines {
+		if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(stripGeminiGutters(raw)), ":"), "Review your answers") {
+			start = i
+		}
 	}
-	return window, true
+	if start < 0 {
+		return screenPrompt{}, false
+	}
+	var details []string
+	for _, raw := range lines[start+1:] {
+		line := strings.TrimSpace(stripGeminiGutters(raw))
+		lower := strings.ToLower(line)
+		if line == "" || strings.HasPrefix(line, "╰") || strings.Contains(lower, "enter to submit") || strings.Contains(lower, "tab/shift+tab") || strings.Contains(lower, "esc to cancel") {
+			continue
+		}
+		details = append(details, line)
+	}
+	question := "Review your answers"
+	if len(details) > 0 {
+		question += ":\n" + strings.Join(details, "\n")
+	}
+	id := ""
+	if callID != "" {
+		id = callID + "#review"
+	}
+	return screenPrompt{Question: question, Options: []WaitOption{{N: 1, Label: "Submit"}}, Selected: 0, IDSource: id}, true
 }
 
 func hasGeminiAskUserWindow(screen string) bool {

@@ -194,6 +194,29 @@ func geminiAskWindow(question, options string) string {
 	return "╭────────────────────────────╮\n│ Answer Questions           │\n│ ← □ First │ □ Second →     │\n│ " + question + "           │\n│ " + strings.ReplaceAll(options, "\n", "\n│ ") + " │\n│ Enter to select            │\n╰────────────────────────────╯"
 }
 
+const geminiAskReviewWindow = `╭──────────────────────────────────────────╮
+│ ← ✓ Size │ ✓ Shape │ ≡ Review →         │
+│ Review your answers:                     │
+│ Size → Large                             │
+│ Shape → Circle                           │
+│ Enter to submit · Tab/Shift+Tab to edit answers · Esc to cancel │
+╰──────────────────────────────────────────╯`
+
+func TestGeminiAskUserReviewIsSubmitPrompt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__review","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Size?","options":[{"label":"Large"}]},{"question":"Shape?","options":[{"label":"Circle"}]}]}}]}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	p, ok := resolveGeminiAskUserPrompt(path, geminiAskReviewWindow)
+	if !ok || p.Question != "Review your answers:\nSize → Large\nShape → Circle" || len(p.Options) != 1 || p.Options[0].N != 1 || p.Options[0].Label != "Submit" || p.Selected != 0 || p.IDSource != "ask_user__review#review" {
+		t.Fatalf("review prompt=%#v ok=%t", p, ok)
+	}
+	state, _, known := geminiTranscriptSnapshot(path, geminiAskReviewWindow, time.Now(), time.Time{})
+	if !known || state != geminiWaiting {
+		t.Fatalf("review state=(%q,%t), want waiting", state, known)
+	}
+}
+
 func TestGeminiAskUserSelectionUsesNumberFromScrolledWindow(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -1573,7 +1573,7 @@ func waitGeminiMenuChange(parent context.Context, cli, socket, wl, pane, expecte
 			}
 			screen, screenErr := readScreen(deadline, cli, socket, wl, pane, p.Token, 80)
 			if screenErr == nil {
-				prompt, isMenu := parseGeminiScreenMenu(screen)
+				prompt, isMenu := resolveGeminiAskUserPrompt(p.TranscriptPath, screen)
 				if !isMenu || promptID(prompt) != expectedPromptID {
 					return true, false
 				}

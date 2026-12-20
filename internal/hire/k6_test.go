@@ -116,6 +116,94 @@ esac
 	})
 }
 
+func TestGeminiAskUserAdvancesThroughReviewAndSubmits(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__flow","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Size?","options":[{"label":"Large"},{"label":"Small"}]},{"question":"Shape?","options":[{"label":"Circle"},{"label":"Square"}]}]}}]}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cli, screenPath, stepPath, calls := filepath.Join(dir, "zentty"), filepath.Join(dir, "screen"), filepath.Join(dir, "step"), filepath.Join(dir, "calls")
+	status := filepath.Join(dir, "status")
+	if err := os.WriteFile(status, []byte("needs-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stepPath, []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first := geminiAskWindow("Size?", "● 1. Large\n  2. Small")
+	second := geminiAskWindow("Shape?", "● 1. Circle\n  2. Square")
+	if err := os.WriteFile(screenPath, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Gemini","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") cat %q ;;
+  "pane send-key")
+    echo "$*" >> %q
+    n=$(cat %q); n=$((n+1)); printf %%s "$n" > %q
+    case "$n" in 1) cat %q > %q ;; 2) cat %q > %q ;; 3) printf 'Gemini submitted\n' > %q ;; esac ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, status, k6Pane, k6Worklane, screenPath, calls, stepPath, stepPath, filepath.Join(dir, "q2"), screenPath, filepath.Join(dir, "review"), screenPath, screenPath)
+	if err := os.WriteFile(filepath.Join(dir, "q2"), []byte(second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "review"), []byte(geminiAskReviewWindow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	firstPrompt, ok := resolveGeminiAskUserPrompt(path, first)
+	if !ok {
+		t.Fatal("first question not recognized")
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", promptID(firstPrompt), 1, "", true, true, home); err != nil {
+		t.Fatalf("submit first question: %v", err)
+	}
+	secondPrompt, ok := resolveGeminiAskUserPrompt(path, second)
+	if !ok {
+		t.Fatal("second question not recognized")
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", promptID(secondPrompt), 1, "", true, true, home); err != nil {
+		t.Fatalf("submit second question: %v", err)
+	}
+	review, ok := resolveGeminiAskUserPrompt(path, geminiAskReviewWindow)
+	if !ok {
+		t.Fatal("Review prompt not recognized")
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", promptID(review), 2, "", true, true, home); err == nil || err.Error() != "bad-option" {
+		t.Fatalf("Review option 2 error=%v, want bad-option", err)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", promptID(review), 1, "", true, true, home); err != nil {
+		t.Fatalf("submit Review: %v", err)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected one Enter per question and Review, calls=%q", data)
+	}
+	for _, line := range lines {
+		if !strings.HasSuffix(line, " Enter") {
+			t.Errorf("non-Enter key sent: %q", line)
+		}
+	}
+}
+
 func TestRunAnswerUsesRawNeedsInputAfterTranscriptResolvesGeminiIdle(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")
