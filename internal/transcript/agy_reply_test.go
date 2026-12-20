@@ -61,6 +61,22 @@ func TestAgyTurnStateUsesFinalValidatedTranscriptRow(t *testing.T) {
 	}
 }
 
+func TestAgyTurnStateIgnoresFreshMtimeForOldCreatedAt(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	createdAt := now.Add(-3 * time.Second).Format(time.RFC3339Nano)
+	path := writeAgyReplyFixture(t, home, `{"type":"USER_INPUT","content":"task"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","created_at":"`+createdAt+`","content":"old reply"}`+"\n"+
+		`{"$set":{"lastUpdated":"fresh metadata"}}`+"\n")
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
+	state, _, ok := AgyTurnState(path, home, now.Add(-time.Second))
+	if !ok || state != "running" {
+		t.Fatalf("old created_at plus fresh file mtime state=(%q,%t), want running", state, ok)
+	}
+}
+
 func TestLastAgyReplyRejectsOtherJSONLName(t *testing.T) {
 	home := t.TempDir()
 	path := writeAgyReplyFixtureNamed(t, home, "other.jsonl", `{"type":"USER_INPUT","content":"prompt"}`+"\n"+

@@ -266,7 +266,7 @@ func TestSetHiredPaneLastAnswerPersistsCodexTimestamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	var record hiredPaneRecord
-	if err = json.Unmarshal(raw, &record); err != nil || !record.LastAnswerAt.Equal(at) {
+	if err = json.Unmarshal(raw, &record); err != nil || !record.LastAnswerAt.Equal(at.Truncate(time.Second)) {
 		t.Fatalf("record LastAnswerAt=%s err=%v", record.LastAnswerAt, err)
 	}
 }

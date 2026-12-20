@@ -1683,7 +1683,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, at) {
 				return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")
 			}
-			p.LastAnswerAt = at
+			p.LastAnswerAt = at.UTC().Truncate(time.Second)
 		}
 		if geminiNeedsInput {
 			force = !resetGeminiNeedsInput(ctx, cli, socket, wl, pane, p, screen, homeDir)

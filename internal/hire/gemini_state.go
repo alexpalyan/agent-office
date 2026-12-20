@@ -24,6 +24,7 @@ const (
 type geminiSessionRow struct {
 	ID        string          `json:"id"`
 	Type      string          `json:"type"`
+	Timestamp time.Time       `json:"timestamp"`
 	Content   json.RawMessage `json:"content"`
 	ToolCalls []struct {
 		ID     string          `json:"id"`
@@ -70,9 +71,13 @@ func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time
 	if len(ordered) == 0 {
 		return "", "", false
 	}
-	transcriptAfterAnswer := lastAnswerAt.IsZero() || modified.After(lastAnswerAt)
 	lastReply := ""
 	last := ordered[len(ordered)-1].row
+	turnAt := modified
+	if !last.Timestamp.IsZero() {
+		turnAt = last.Timestamp
+	}
+	transcriptAfterAnswer := lastAnswerAt.IsZero() || turnAt.After(lastAnswerAt.UTC().Truncate(time.Second))
 	if geminiRowIsCancelled(last) {
 		if !transcriptAfterAnswer {
 			return geminiBusy, "", true
@@ -97,7 +102,7 @@ func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time
 		return "", lastReply, false
 	case "gemini":
 		if len(last.ToolCalls) == 0 {
-			if transcriptAfterAnswer && !now.Before(modified) && now.Sub(modified) >= 2*time.Second {
+			if transcriptAfterAnswer && !now.Before(turnAt) && now.Sub(turnAt) >= 2*time.Second {
 				return geminiIdle, lastReply, true
 			}
 			return geminiBusy, lastReply, true

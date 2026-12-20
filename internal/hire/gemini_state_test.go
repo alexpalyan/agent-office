@@ -92,6 +92,22 @@ func TestGeminiTranscriptIdleMustBeNewerThanLastAnswer(t *testing.T) {
 	}
 }
 
+func TestGeminiTranscriptIgnoresFreshSetMtimeForOldTurn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	now := time.Now().UTC()
+	turnAt := now.Add(-3 * time.Second).Format(time.RFC3339Nano)
+	rows := `{"id":"g1","type":"gemini","timestamp":"` + turnAt + `","content":"old reply"}` + "\n" + `{"$set":{"lastUpdated":"fresh metadata"}}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
+	state, _, ok := geminiTranscriptSnapshot(path, "", now, now.Add(-time.Second))
+	if !ok || state != geminiBusy {
+		t.Fatalf("old turn plus fresh file mtime state=(%q,%t), want running", state, ok)
+	}
+}
+
 func TestGeminiAskUserScheduledAndSettled(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -70,6 +70,7 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 	}
 	type row struct {
 		Type      string          `json:"type"`
+		CreatedAt time.Time       `json:"created_at"`
 		Content   json.RawMessage `json:"content"`
 		ToolCalls json.RawMessage `json:"tool_calls"`
 		ToolsAlt  json.RawMessage `json:"toolCalls"`
@@ -91,10 +92,15 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 	if !found {
 		return "", "", false
 	}
-	if lastAnswerAt.IsZero() || info.ModTime().After(lastAnswerAt) {
+	turnAt := info.ModTime()
+	if !last.CreatedAt.IsZero() {
+		turnAt = last.CreatedAt
+	}
+	lastAnswerAt = lastAnswerAt.UTC().Truncate(time.Second)
+	if lastAnswerAt.IsZero() || turnAt.After(lastAnswerAt) {
 		reply = LastAgyReply(path, home)
 	}
-	if !lastAnswerAt.IsZero() && !info.ModTime().After(lastAnswerAt) {
+	if !lastAnswerAt.IsZero() && !turnAt.After(lastAnswerAt) {
 		return "running", "", true
 	}
 	if last.Type != "PLANNER_RESPONSE" && last.Type != "DONE" {
