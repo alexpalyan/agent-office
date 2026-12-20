@@ -70,6 +70,7 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 	}
 	type row struct {
 		Type      string          `json:"type"`
+		Status    string          `json:"status"`
 		CreatedAt time.Time       `json:"created_at"`
 		Content   json.RawMessage `json:"content"`
 		ToolCalls json.RawMessage `json:"tool_calls"`
@@ -97,13 +98,19 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 		turnAt = last.CreatedAt
 	}
 	lastAnswerAt = lastAnswerAt.UTC().Truncate(time.Second)
+	if last.Type == "ERROR_MESSAGE" {
+		return "", "", false
+	}
 	if lastAnswerAt.IsZero() || turnAt.After(lastAnswerAt) {
 		reply = LastAgyReply(path, home)
 	}
 	if !lastAnswerAt.IsZero() && !turnAt.After(lastAnswerAt) {
 		return "running", "", true
 	}
-	if last.Type != "PLANNER_RESPONSE" && last.Type != "DONE" {
+	if strings.EqualFold(last.Status, "CANCELED") {
+		return "idle", LastAgyReply(path, home), true
+	}
+	if last.Type != "PLANNER_RESPONSE" {
 		return "running", reply, true
 	}
 	toolCalls := last.ToolCalls
@@ -114,11 +121,17 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 	if len(toolCalls) > 0 && json.Unmarshal(toolCalls, &calls) != nil {
 		return "running", reply, true
 	}
-	var content string
-	if json.Unmarshal(last.Content, &content) != nil || strings.TrimSpace(content) == "" || len(calls) > 0 {
+	if len(calls) > 0 || !strings.EqualFold(last.Status, "DONE") {
 		return "running", reply, true
 	}
-	return "idle", reply, true
+	var content string
+	if json.Unmarshal(last.Content, &content) != nil {
+		return "running", reply, true
+	}
+	if strings.TrimSpace(content) != "" || time.Since(turnAt) > 5*time.Second {
+		return "idle", reply, true
+	}
+	return "running", reply, true
 }
 
 func validatedAgyTranscript(path, home string) (string, os.FileInfo, bool) {

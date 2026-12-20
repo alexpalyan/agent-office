@@ -458,7 +458,7 @@ func TestHiredAgyResolverUsesSessionTranscriptAndScreenMenu(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"type":"USER_INPUT","content":"task"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"finished"}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"type":"USER_INPUT","content":"task"}`+"\n"+`{"type":"PLANNER_RESPONSE","status":"DONE","content":"finished"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-3 * time.Second)
@@ -488,7 +488,7 @@ func TestRunAnswerPersistsLastAnswerAtForAgy(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"type":"USER_INPUT","content":"old task"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"old reply"}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"type":"USER_INPUT","content":"old task"}`+"\n"+`{"type":"PLANNER_RESPONSE","status":"DONE","content":"old reply"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-3 * time.Second)

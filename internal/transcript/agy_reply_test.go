@@ -41,11 +41,10 @@ func TestAgyTurnStateUsesFinalValidatedTranscriptRow(t *testing.T) {
 		want    string
 		wantRep string
 	}{
-		{name: "planner response completes", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","content":"ready"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "idle", wantRep: "ready"},
-		{name: "done completes", rows: `{"type":"DONE","content":"ready"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "idle"},
-		{name: "tool call is running", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","content":"working","tool_calls":[{"name":"Read"}]}` + "\n", age: time.Second, answer: 2 * time.Second, want: "running", wantRep: "working"},
+		{name: "planner response done completes", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE","content":"ready"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "idle", wantRep: "ready"},
+		{name: "tool call is running", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE","content":"working","tool_calls":[{"name":"Read"}]}` + "\n", age: time.Second, answer: 2 * time.Second, want: "running", wantRep: "working"},
 		{name: "user input is running", rows: `{"type":"USER_INPUT","content":"continue"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "running"},
-		{name: "stale completion is running", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","content":"old reply"}` + "\n", age: 3 * time.Second, answer: time.Second, want: "running"},
+		{name: "stale completion is running", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE","content":"old reply"}` + "\n", age: 3 * time.Second, answer: time.Second, want: "running"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeAgyReplyFixture(t, home, tc.rows)
@@ -61,12 +60,39 @@ func TestAgyTurnStateUsesFinalValidatedTranscriptRow(t *testing.T) {
 	}
 }
 
+func TestAgyTurnStateUsesRealCompletionAndCancellationStatuses(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	oldCreatedAt := now.Add(-6 * time.Second).Format(time.RFC3339Nano)
+	recentCreatedAt := now.Add(-time.Second).Format(time.RFC3339Nano)
+	for _, tc := range []struct {
+		name  string
+		row   string
+		want  string
+		known bool
+	}{
+		{name: "empty done is idle after five seconds", row: `{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + oldCreatedAt + `","content":""}`, want: "idle", known: true},
+		{name: "empty done remains running before five seconds", row: `{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + recentCreatedAt + `","content":""}`, want: "running", known: true},
+		{name: "canceled status is idle", row: `{"type":"TOOL_RESULT","status":"CANCELED","created_at":"` + recentCreatedAt + `","content":""}`, want: "idle", known: true},
+		{name: "error message is unknown", row: `{"type":"ERROR_MESSAGE","status":"DONE","created_at":"` + recentCreatedAt + `","content":"retry"}`, want: "", known: false},
+		{name: "done is a status not a type", row: `{"type":"DONE","created_at":"` + recentCreatedAt + `","content":"finished"}`, want: "running", known: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeAgyReplyFixture(t, home, tc.row+"\n")
+			state, _, known := AgyTurnState(path, home, time.Time{})
+			if known != tc.known || state != tc.want {
+				t.Fatalf("state=(%q,%t), want (%q,%t)", state, known, tc.want, tc.known)
+			}
+		})
+	}
+}
+
 func TestAgyTurnStateIgnoresFreshMtimeForOldCreatedAt(t *testing.T) {
 	home := t.TempDir()
 	now := time.Now().UTC()
 	createdAt := now.Add(-3 * time.Second).Format(time.RFC3339Nano)
 	path := writeAgyReplyFixture(t, home, `{"type":"USER_INPUT","content":"task"}`+"\n"+
-		`{"type":"PLANNER_RESPONSE","created_at":"`+createdAt+`","content":"old reply"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"`+createdAt+`","content":"old reply"}`+"\n"+
 		`{"$set":{"lastUpdated":"fresh metadata"}}`+"\n")
 	if err := os.Chtimes(path, now, now); err != nil {
 		t.Fatal(err)
