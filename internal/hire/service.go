@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/agentbin"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
@@ -87,13 +88,14 @@ type Focus struct {
 }
 
 type Dependencies struct {
-	LookPath    func(string) (string, error)
-	Focus       func(context.Context) (Focus, error)
-	Target      func(context.Context, string) (Focus, error)
-	Split       func(context.Context, string, []string, []string) error
-	Now         func() time.Time
-	CodexModels func() ([]Model, error)
-	AgyModels   func(context.Context) ([]Model, error)
+	LookPath          func(string) (string, error)
+	Focus             func(context.Context) (Focus, error)
+	Target            func(context.Context, string) (Focus, error)
+	Split             func(context.Context, string, []string, []string) error
+	Now               func() time.Time
+	CodexModels       func() ([]Model, error)
+	AgyModels         func(context.Context) ([]Model, error)
+	AgentBinOverrides map[string]string
 }
 
 type Service struct {
@@ -132,18 +134,23 @@ type hiredRun struct {
 }
 
 type launchFile struct {
-	Agent     string    `json:"agent"`
-	Model     string    `json:"model"`
-	Effort    string    `json:"effort,omitempty"`
-	Role      string    `json:"role"`
-	AgentArgs []string  `json:"agentArgs,omitempty"`
-	Task      string    `json:"task"`
-	CWD       string    `json:"cwd,omitempty"`
-	Title     string    `json:"title,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	Agent      string    `json:"agent"`
+	BinaryPath string    `json:"binaryPath,omitempty"`
+	Model      string    `json:"model"`
+	Effort     string    `json:"effort,omitempty"`
+	Role       string    `json:"role"`
+	AgentArgs  []string  `json:"agentArgs,omitempty"`
+	Task       string    `json:"task"`
+	CWD        string    `json:"cwd,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 func (s *Service) validateRequest(req Request) (agentSpec, Model, Role, error) {
+	return s.validateRequestWithEnv(req, os.Environ())
+}
+
+func (s *Service) validateRequestWithEnv(req Request, env []string) (agentSpec, Model, Role, error) {
 	if len([]rune(req.Task)) > MaxTaskRunes || strings.IndexByte(req.Task, 0) >= 0 {
 		return agentSpec{}, Model{}, Role{}, errors.New("bad-request")
 	}
@@ -151,8 +158,24 @@ func (s *Service) validateRequest(req Request) (agentSpec, Model, Role, error) {
 	if !ok {
 		return agentSpec{}, Model{}, Role{}, errors.New("unknown-agent")
 	}
-	if _, err := s.deps.LookPath(spec.binary); err != nil {
+	binOverride := s.deps.AgentBinOverrides[req.Agent]
+	program, err := agentbin.Resolve(req.Agent, binOverride, env, s.deps.LookPath)
+	if err != nil {
+		if errors.Is(err, agentbin.ErrInvalid) {
+			return agentSpec{}, Model{}, Role{}, err
+		}
 		return agentSpec{}, Model{}, Role{}, errors.New("agent-unavailable")
+	}
+	spec.binary = program
+	configured := binOverride != ""
+	if !configured {
+		_, configured, _, err = agentbin.Configured(req.Agent, env)
+		if err != nil {
+			return agentSpec{}, Model{}, Role{}, err
+		}
+	}
+	if configured {
+		spec.launchBinary = program
 	}
 	if req.Agent == "codex" {
 		s.refreshCodexModels()
@@ -188,7 +211,7 @@ func (s *Service) validateRequest(req Request) (agentSpec, Model, Role, error) {
 // StartLocal validates and launches directly in the caller's Zentty. It never
 // contacts the office server; approval requests are a later workflow.
 func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string, env []string) (Started, error) {
-	_, model, selected, err := s.validateRequest(req)
+	spec, model, selected, err := s.validateRequestWithEnv(req, env)
 	if err != nil {
 		return Started{}, err
 	}
@@ -219,7 +242,7 @@ func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string
 	if err != nil {
 		return Started{}, errors.New("launch-failed")
 	}
-	launch := launchFile{Agent: req.Agent, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: cwd, Title: title, CreatedAt: s.deps.Now().UTC()}
+	launch := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: cwd, Title: title, CreatedAt: s.deps.Now().UTC()}
 	if err := writeLocalLaunch(s.homeDir, id, launch); err != nil {
 		return Started{}, errors.New("launch-failed")
 	}
@@ -306,6 +329,7 @@ func (s *Service) ListOptionsForAgent(ctx context.Context, agent string) Options
 
 type agentSpec struct {
 	id, name, binary string
+	launchBinary     string
 	models           []Model
 }
 
@@ -336,7 +360,7 @@ func NewService(homeDir, binary string, port int, deps Dependencies) *Service {
 	}
 	if deps.AgyModels == nil {
 		deps.AgyModels = func(ctx context.Context) ([]Model, error) {
-			path, err := deps.LookPath("agy")
+			path, err := agentbin.Resolve("agy", deps.AgentBinOverrides["agy"], os.Environ(), deps.LookPath)
 			if err != nil {
 				return nil, err
 			}
@@ -400,7 +424,7 @@ func (s *Service) availableAgentsSnapshot() ([]Agent, bool) {
 	s.modelsMu.RUnlock()
 	var out []Agent
 	for _, spec := range agentSpecs {
-		if _, err := s.deps.LookPath(spec.binary); err == nil {
+		if _, err := agentbin.Resolve(spec.id, s.deps.AgentBinOverrides[spec.id], os.Environ(), s.deps.LookPath); err == nil {
 			models := modelsByAgent[spec.id]
 			if len(models) == 0 {
 				models = fallbackModels(spec.id)
@@ -417,7 +441,7 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if !validServerRuntime(s.homeDir, s.port) {
 		return Started{}, errors.New("launch-failed")
 	}
-	_, model, selected, err := s.validateRequest(req)
+	spec, model, selected, err := s.validateRequest(req)
 	if err != nil {
 		return Started{}, err
 	}
@@ -445,7 +469,7 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if s.binary == "" {
 		return Started{}, errors.New("launch-failed")
 	}
-	data := launchFile{Agent: req.Agent, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CreatedAt: s.deps.Now().UTC()}
+	data := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CreatedAt: s.deps.Now().UTC()}
 	if err := writeLaunch(s.homeDir, id, data); err != nil {
 		return Started{}, errors.New("launch-failed")
 	}
