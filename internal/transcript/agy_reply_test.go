@@ -87,6 +87,29 @@ func TestAgyTurnStateUsesRealCompletionAndCancellationStatuses(t *testing.T) {
 	}
 }
 
+func TestAgyTurnStateAgesOutErrorMessagesAfterOneMinute(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name  string
+		age   time.Duration
+		want  string
+		known bool
+	}{
+		{name: "recent error remains unknown", age: 30 * time.Second, known: false},
+		{name: "old error becomes idle", age: 61 * time.Second, want: "idle", known: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			createdAt := now.Add(-tc.age).Format(time.RFC3339Nano)
+			path := writeAgyReplyFixture(t, home, `{"type":"ERROR_MESSAGE","created_at":"`+createdAt+`","content":"retrying"}`+"\n")
+			state, _, known := AgyTurnState(path, home, time.Time{})
+			if known != tc.known || state != tc.want {
+				t.Fatalf("state=(%q,%t), want (%q,%t)", state, known, tc.want, tc.known)
+			}
+		})
+	}
+}
+
 func TestAgyTurnStateIgnoresFreshMtimeForOldCreatedAt(t *testing.T) {
 	home := t.TempDir()
 	now := time.Now().UTC()

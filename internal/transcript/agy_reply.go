@@ -104,6 +104,9 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 	}
 	lastAnswerAt = lastAnswerAt.UTC().Truncate(time.Second)
 	if last.Type == "ERROR_MESSAGE" {
+		if time.Since(turnAt) > time.Minute {
+			return "idle", LastAgyReply(path, home), true
+		}
 		return "", "", false
 	}
 	answerAt := lastAnswerAt.UTC().Truncate(time.Second)
