@@ -112,7 +112,10 @@ func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time
 		}
 		for _, call := range last.ToolCalls {
 			if strings.EqualFold(call.Name, "ask_user") && strings.EqualFold(call.Status, "scheduled") {
-				return geminiWaiting, lastReply, true
+				if _, menu := parseGeminiScreenMenu(screen); menu || hasGeminiAskUserWindow(screen) || now.Sub(turnAt) > 5*time.Second {
+					return geminiWaiting, lastReply, true
+				}
+				return geminiBusy, lastReply, true
 			}
 			if geminiToolPending(call.Status) {
 				if _, menu := parseGeminiScreenMenu(screen); menu {
@@ -205,10 +208,17 @@ func resolveGeminiAskUserPrompt(path, screen string) (screenPrompt, bool) {
 	if p, ok := parseGeminiTrustMenu(screen); ok {
 		return p, true
 	}
+	if p, ok := parseGeminiMenu(screen); ok {
+		return p, true
+	}
 	callID, prompts, ok := geminiAskUserPrompts(path)
+	shown := screenPrompt{}
+	if hasGeminiAskUserWindow(screen) {
+		shown = parseGeminiAskUserScreen(screen, callID)
+	}
 	if ok && len(prompts) == 1 {
 		p := prompts[0]
-		if shown := parseGeminiAskUserScreen(screen, p.IDSource); len(shown.Options) > 0 {
+		if len(shown.Options) > 0 {
 			if shown.Selected >= 0 && shown.Selected < len(shown.Options) {
 				selectedNumber := shown.Options[shown.Selected].N
 				if selectedNumber > 0 && selectedNumber <= len(p.Options) {
@@ -219,15 +229,20 @@ func resolveGeminiAskUserPrompt(path, screen string) (screenPrompt, bool) {
 		return p, true
 	}
 	if ok && len(prompts) > 1 {
-		lower := strings.ToLower(strings.Join(strings.Fields(screen), " "))
+		if !hasGeminiAskUserWindow(screen) {
+			return screenPrompt{Question: "Answer Questions", Options: []WaitOption{}, Selected: -1, IDSource: callID}, true
+		}
 		match := -1
 		for i, p := range prompts {
-			question := strings.ToLower(strings.Join(strings.Fields(p.Question), " "))
-			matched := question != "" && strings.Contains(lower, question)
+			question := normalizeGeminiQuestion(p.Question)
+			matched := question != "" && question == normalizeGeminiQuestion(shown.Question)
 			if !matched {
 				for _, opt := range p.Options {
-					label := strings.ToLower(strings.TrimSpace(strings.SplitN(opt.Label, " — ", 2)[0]))
-					if label != "" && strings.Contains(lower, label) {
+					if opt.Text {
+						continue
+					}
+					label := normalizeGeminiQuestion(strings.SplitN(opt.Label, " — ", 2)[0])
+					if label != "" && geminiWindowHasOption(shown, label) {
 						matched = true
 						break
 					}
@@ -241,11 +256,12 @@ func resolveGeminiAskUserPrompt(path, screen string) (screenPrompt, bool) {
 			}
 		}
 		if match < 0 {
-			return screenPrompt{Question: trimBlankEdges(screen), Options: []WaitOption{}, Selected: -1, IDSource: callID}, true
+			shown.IDSource = callID
+			return shown, len(shown.Options) > 0
 		}
 		p := prompts[match]
 		p.IDSource = callID + "#" + strconv.Itoa(match)
-		if shown := parseGeminiAskUserScreen(screen, p.IDSource); shown.Selected >= 0 && shown.Selected < len(shown.Options) {
+		if shown.Selected >= 0 && shown.Selected < len(shown.Options) {
 			selectedNumber := shown.Options[shown.Selected].N
 			if selectedNumber > 0 && selectedNumber <= len(p.Options) {
 				p.Selected = selectedNumber - 1
@@ -253,8 +269,20 @@ func resolveGeminiAskUserPrompt(path, screen string) (screenPrompt, bool) {
 		}
 		return p, true
 	}
-	p := parseGeminiAskUserScreen(screen, "")
-	return p, len(p.Options) > 0
+	return shown, len(shown.Options) > 0
+}
+
+func normalizeGeminiQuestion(value string) string {
+	return strings.ToLower(strings.Join(strings.Fields(value), " "))
+}
+
+func geminiWindowHasOption(prompt screenPrompt, option string) bool {
+	for _, visible := range prompt.Options {
+		if normalizeGeminiQuestion(strings.SplitN(visible.Label, " — ", 2)[0]) == option {
+			return true
+		}
+	}
+	return false
 }
 
 func appendCustomValueOption(options *[]WaitOption) {
@@ -312,7 +340,7 @@ func clampGeminiReply(value string) string {
 }
 
 func geminiScreenState(screen string) geminiTurnState {
-	if _, ok := parseGeminiScreenMenu(screen); ok || parseGeminiAskUserScreen(screen, "").Options != nil {
+	if _, ok := parseGeminiScreenMenu(screen); ok || hasGeminiAskUserWindow(screen) {
 		return geminiWaiting
 	}
 	lower := strings.ToLower(screen)
@@ -346,7 +374,43 @@ func geminiScreenState(screen string) geminiTurnState {
 	return geminiBusy
 }
 
+func geminiAskUserWindow(screen string) (string, bool) {
+	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "╭") {
+			start = i
+		}
+	}
+	if start < 0 {
+		return "", false
+	}
+	end := -1
+	for i := start + 1; i < len(lines); i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "╰") {
+			end = i
+			break
+		}
+	}
+	if end < 0 {
+		return "", false
+	}
+	window := strings.Join(lines[start:end+1], "\n")
+	if !strings.Contains(strings.ToLower(window), "answer questions") {
+		return "", false
+	}
+	return window, true
+}
+
+func hasGeminiAskUserWindow(screen string) bool {
+	_, ok := geminiAskUserWindow(screen)
+	return ok && len(parseGeminiAskUserScreen(screen, "").Options) > 0
+}
+
 func parseGeminiAskUserScreen(screen, id string) screenPrompt {
+	if window, ok := geminiAskUserWindow(screen); ok {
+		screen = window
+	}
 	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
 	start := -1
 	for i, line := range lines {
@@ -358,10 +422,12 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 		return screenPrompt{}
 	}
 	p := screenPrompt{Selected: -1, IDSource: id}
-	var labels []string
+	var labels, questionLines []string
 	hasMoreOptions := false
-	for i := start; i < len(lines); i++ {
+	startedOptions := false
+	for i := start + 1; i < len(lines); i++ {
 		line := stripGeminiGutters(lines[i])
+		trim := strings.TrimSpace(line)
 		if strings.Contains(strings.ToLower(line), "enter to select") {
 			break
 		}
@@ -369,6 +435,7 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 			hasMoreOptions = true
 		}
 		if opt, selected, ok := parseGeminiOption(line); ok {
+			startedOptions = true
 			p.Options = append(p.Options, opt)
 			if selected {
 				p.Selected = len(p.Options) - 1
@@ -376,11 +443,12 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 			labels = append(labels, opt.Label)
 			continue
 		}
-		trim := strings.TrimSpace(line)
-		if trim != "" && i > start && p.Question == "" {
-			p.Question = trim
+		if startedOptions || trim == "" || trim == "▼" || strings.HasPrefix(trim, "←") || strings.HasPrefix(trim, "↑") || strings.HasPrefix(trim, "↓") {
+			continue
 		}
+		questionLines = append(questionLines, trim)
 	}
+	p.Question = strings.Join(questionLines, " ")
 	if len(p.Options) == 0 {
 		return screenPrompt{}
 	}

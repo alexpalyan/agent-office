@@ -115,8 +115,21 @@ func TestGeminiAskUserScheduledAndSettled(t *testing.T) {
 	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__call_7","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Choose","options":[{"label":"A","description":"first"},{"label":"B"}]}]}}]}` + "\n"
 	path := writeGeminiHireTranscript(t, home, rows)
 	state, _, ok := geminiTranscriptSnapshot(path, "", now, time.Time{})
+	if !ok || state != geminiBusy {
+		t.Fatalf("fresh scheduled call without window=(%q,%t), want busy", state, ok)
+	}
+	window := "╭─────────────╮\n│ Answer Questions │\n│ Choose │\n│ ● 1. A │\n│  2. B │\n╰─────────────╯"
+	state, _, ok = geminiTranscriptSnapshot(path, window, now, time.Time{})
 	if !ok || state != geminiWaiting {
-		t.Fatalf("state=(%q,%t)", state, ok)
+		t.Fatalf("scheduled call with window=(%q,%t), want waiting", state, ok)
+	}
+	old := now.Add(-6 * time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	state, _, ok = geminiTranscriptSnapshot(path, "", now, time.Time{})
+	if !ok || state != geminiWaiting {
+		t.Fatalf("stale scheduled call without window=(%q,%t), want waiting", state, ok)
 	}
 	prompt, ok := geminiAskUserPrompt(path)
 	if !ok || prompt.Question != "Choose" || len(prompt.Options) != 3 || prompt.Options[0].Label != "A — first" || !prompt.Options[2].Text || prompt.IDSource != "ask_user__call_7" {
@@ -133,7 +146,7 @@ func TestGeminiAskUserScheduledAndSettled(t *testing.T) {
 }
 
 func TestGeminiAskUserScreenAndSelection(t *testing.T) {
-	screen := "Answer Questions\nChoose one\n● 1. Alpha\n  2. Beta\n  Enter to select"
+	screen := geminiAskWindow("Choose one", "● 1. Alpha\n  2. Beta")
 	p := parseGeminiAskUserScreen(screen, "call-id")
 	if len(p.Options) != 3 || p.Selected != 0 || !p.Options[2].Text {
 		t.Fatalf("parsed=%+v", p)
@@ -167,14 +180,18 @@ func TestGeminiAskUserSelectsVisibleQuestionAndRejectsUnknown(t *testing.T) {
 	t.Setenv("HOME", home)
 	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__call_multi","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"First question?","options":[{"label":"Red"}]},{"question":"Second question?","options":[{"label":"Blue"},{"label":"Green"}]}]}}]}` + "\n"
 	path := writeGeminiHireTranscript(t, home, rows)
-	p, ok := resolveGeminiAskUserPrompt(path, "Answer Questions\nSecond question?\n● 1. Blue\n  2. Green\n  Enter to select")
+	p, ok := resolveGeminiAskUserPrompt(path, geminiAskWindow("Second question?", "● 1. Blue\n  2. Green"))
 	if !ok || p.Question != "Second question?" || len(p.Options) != 3 || p.IDSource != "ask_user__call_multi#1" {
 		t.Fatalf("second prompt=%+v ok=%t", p, ok)
 	}
-	unknown, ok := resolveGeminiAskUserPrompt(path, "Answer Questions\nUnrecognized question\n● 1. Unknown\n  Enter to select")
-	if !ok || len(unknown.Options) != 0 {
+	unknown, ok := resolveGeminiAskUserPrompt(path, geminiAskWindow("Unrecognized question", "● 1. Unknown"))
+	if !ok || unknown.Question != "Unrecognized question" || len(unknown.Options) < 1 || unknown.Options[0].Label != "Unknown" {
 		t.Fatalf("unknown prompt=%+v ok=%t", unknown, ok)
 	}
+}
+
+func geminiAskWindow(question, options string) string {
+	return "╭────────────────────────────╮\n│ Answer Questions           │\n│ ← □ First │ □ Second →     │\n│ " + question + "           │\n│ " + strings.ReplaceAll(options, "\n", "\n│ ") + " │\n│ Enter to select            │\n╰────────────────────────────╯"
 }
 
 func TestGeminiAskUserSelectionUsesNumberFromScrolledWindow(t *testing.T) {
@@ -192,7 +209,7 @@ func TestGeminiAskUserSelectionUsesNumberFromScrolledWindow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			names := []string{"", "", "", "D", "E"}
-			screen := "Answer Questions\nPick one?\n  3. C\n  4. D\n● " + strconv.Itoa(tc.selected) + ". " + names[tc.selected-1] + "\n  Enter to select"
+			screen := geminiAskWindow("Pick one?", "  3. C\n  4. D\n● "+strconv.Itoa(tc.selected)+". "+names[tc.selected-1]+"\n▼")
 			p, ok := resolveGeminiAskUserPrompt(path, screen)
 			if !ok || p.Selected != tc.want {
 				t.Fatalf("prompt selected=%d ok=%t, want selected=%d; prompt=%+v", p.Selected, ok, tc.want, p)

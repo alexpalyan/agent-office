@@ -1396,8 +1396,7 @@ func emitWait(emit func(WaitResult) error, ctx context.Context, pane string, p t
 		prompt, ok := screenPrompt{}, false
 		if normalizeAgent(p.Agent) == "gemini" {
 			prompt, ok = resolveGeminiAskUserPrompt(p.TranscriptPath, fullScreen)
-		}
-		if !ok {
+		} else {
 			prompt, ok = promptForScreen(p.Agent, fullScreen, true)
 		}
 		if ok {
@@ -1734,9 +1733,6 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 			return answerResult{}, meta, "gemini-composer", errors.New("agent-busy")
 		case geminiWaiting:
 			prompt, menu = resolveGeminiAskUserPrompt(p.TranscriptPath, screen)
-			if !menu {
-				prompt, menu = promptForScreen(agent, screen, true)
-			}
 			meta.menu = menu
 			if !menu {
 				return answerResult{}, meta, "gemini-waiting-no-menu", errors.New("agent-busy")
@@ -1847,8 +1843,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		current, ok := screenPrompt{}, false
 		if normalizeAgent(agent) == "gemini" {
 			current, ok = resolveGeminiAskUserPrompt(p.TranscriptPath, fresh)
-		}
-		if !ok {
+		} else {
 			current, ok = promptForScreen(agent, fresh, true)
 		}
 		meta.screen = fresh
@@ -1884,8 +1879,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	current, ok := screenPrompt{}, false
 	if normalizeAgent(agent) == "gemini" {
 		current, ok = resolveGeminiAskUserPrompt(p.TranscriptPath, fresh)
-	}
-	if !ok {
+	} else {
 		current, ok = promptForScreen(agent, fresh, true)
 	}
 	meta.screen = fresh
