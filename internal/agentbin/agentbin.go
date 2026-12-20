@@ -47,7 +47,7 @@ func Configured(agent string, env []string) (string, bool, bool, error) {
 	}
 	for _, item := range env {
 		key, value, ok := strings.Cut(item, "=")
-		if ok && key == variable {
+		if ok && key == variable && value != "" {
 			err := Validate(agent, value)
 			return value, true, err == nil, err
 		}
@@ -91,11 +91,14 @@ func Resolve(agent, override string, env []string, lookPath func(string) (string
 	}
 	if override != "" {
 		if err := Validate(agent, override); err != nil {
+			if invalid, ok := err.(*InvalidError); ok {
+				invalid.Variable = "--bin"
+			}
 			return "", err
 		}
 		return override, nil
 	}
-	if configured != "" || containsEnv(env, variable) {
+	if configured != "" {
 		if err := Validate(agent, configured); err != nil {
 			return "", err
 		}
@@ -105,14 +108,4 @@ func Resolve(agent, override string, env []string, lookPath func(string) (string
 		lookPath = exec.LookPath
 	}
 	return lookPath(strings.ToLower(strings.TrimSpace(agent)))
-}
-
-func containsEnv(env []string, variable string) bool {
-	for _, item := range env {
-		key, _, ok := strings.Cut(item, "=")
-		if ok && key == variable {
-			return true
-		}
-	}
-	return false
 }

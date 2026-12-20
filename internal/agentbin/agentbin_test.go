@@ -52,11 +52,26 @@ func TestResolveRejectsInvalidOverridesWithoutFallback(t *testing.T) {
 		lookups := 0
 		_, err := Resolve("codex", path, nil, func(string) (string, error) { lookups++; return "/fallback", nil })
 		var invalid *InvalidError
-		if !errors.As(err, &invalid) || !errors.Is(err, ErrInvalid) || invalid.Variable != "AGENT_OFFICE_CODEX_BIN" || invalid.Path != path || lookups != 0 {
+		if !errors.As(err, &invalid) || !errors.Is(err, ErrInvalid) || invalid.Variable != "--bin" || invalid.Path != path || lookups != 0 {
 			t.Errorf("path %q: err=%v lookups=%d", path, err, lookups)
 		}
-		if !strings.Contains(err.Error(), "invalid-agent-bin") || !strings.Contains(err.Error(), "AGENT_OFFICE_CODEX_BIN") {
+		if !strings.Contains(err.Error(), "invalid-agent-bin") || !strings.Contains(err.Error(), "--bin") {
 			t.Errorf("error omitted reason or variable: %v", err)
 		}
+	}
+}
+
+func TestEmptyEnvironmentOverrideIsUnset(t *testing.T) {
+	lookups := 0
+	got, err := Resolve("codex", "", []string{"AGENT_OFFICE_CODEX_BIN="}, func(name string) (string, error) {
+		lookups++
+		return "/path/codex", nil
+	})
+	if err != nil || got != "/path/codex" || lookups != 1 {
+		t.Fatalf("empty override resolved to (%q, %v), lookups=%d", got, err, lookups)
+	}
+	path, configured, valid, err := Configured("codex", []string{"AGENT_OFFICE_CODEX_BIN="})
+	if err != nil || configured || valid || path != "" {
+		t.Fatalf("empty configured value = (%q,%v,%v,%v)", path, configured, valid, err)
 	}
 }
