@@ -213,6 +213,9 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 		}
 	}
 	if agent == "agy" || agent == "antigravity" {
+		if p, ok := parseAgyTrustMenu(screen); ok {
+			return p, true
+		}
 		if m := control.ParseAgyMenu(trim); m != nil {
 			p := screenPrompt{Question: m.Question, Selected: -1}
 			for i, o := range m.Options {
@@ -300,6 +303,45 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	}
 	command := codexCommand(lines[start:])
 	return screenPrompt{Question: question, Command: command, Options: opts, Selected: selected}, true
+}
+
+func parseAgyTrustMenu(screen string) (screenPrompt, bool) {
+	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	question, yes, no, footer := false, false, false, false
+	selected := -1
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.EqualFold(line, "Do you trust the contents of this project?") {
+			question = true
+		}
+		marker := strings.HasPrefix(line, ">") || strings.HasPrefix(line, "❯") || strings.HasPrefix(line, "›") || strings.HasPrefix(line, "●")
+		label := strings.TrimSpace(strings.TrimLeft(line, ">❯›● "))
+		switch {
+		case strings.EqualFold(label, "Yes, I trust this folder"):
+			yes = true
+			if marker {
+				selected = 0
+			}
+		case strings.EqualFold(label, "No, exit"):
+			no = true
+			if marker {
+				selected = 1
+			}
+		}
+		if strings.EqualFold(line, "↑/↓ Navigate · enter Confirm") {
+			footer = true
+		}
+	}
+	if !question || !yes || !no || !footer {
+		return screenPrompt{}, false
+	}
+	p := screenPrompt{
+		Question: "Do you trust the contents of this project?",
+		Options:  []WaitOption{{N: 1, Label: "Yes, I trust this folder"}, {N: 2, Label: "No, exit"}},
+		Selected: selected,
+		IDSource: "agy-workspace-trust\x00Do you trust the contents of this project?\x00Yes, I trust this folder\x00No, exit",
+	}
+	return p, true
 }
 
 func parseClaudeTrustMenu(screen string) (screenPrompt, bool) {

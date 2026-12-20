@@ -76,6 +76,42 @@ func TestParseGeminiPermissionMenusAndStableIDs(t *testing.T) {
 	}
 }
 
+func TestParseAgyWorkspaceTrustMenu(t *testing.T) {
+	const menu = `Accessing workspace:
+
+/path/to/project
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm`
+
+	p, ok := parseScreen("agy", menu)
+	if !ok || p.Question != "Do you trust the contents of this project?" || len(p.Options) != 2 || p.Selected != 0 {
+		t.Fatalf("trust menu parsed=%#v ok=%t", p, ok)
+	}
+	if p.Options[0].N != 1 || p.Options[0].Label != "Yes, I trust this folder" || p.Options[1].N != 2 || p.Options[1].Label != "No, exit" {
+		t.Fatalf("trust options = %#v", p.Options)
+	}
+	if got := dismissalOption(p.Options); got != 2 {
+		t.Fatalf("dismissal option = %d, want 2", got)
+	}
+	for name, broken := range map[string]string{
+		"question": strings.Replace(menu, "Do you trust the contents of this project?", "Trust this project?", 1),
+		"yes":      strings.Replace(menu, "> Yes, I trust this folder", "> Yes", 1),
+		"no":       strings.Replace(menu, "  No, exit", "  Cancel", 1),
+		"footer":   strings.Replace(menu, "↑/↓ Navigate · enter Confirm", "Press enter", 1),
+	} {
+		if got, ok := parseScreen("agy", broken); ok {
+			t.Errorf("incomplete %s signal parsed as menu: %#v", name, got)
+		}
+	}
+}
+
 func TestParseGeminiMenuIgnoresShortcutQuestionBelowFrame(t *testing.T) {
 	withShortcutHint := geminiPermissionThreeOptions + "\n? for shortcuts"
 	got, ok := parseScreen("gemini", withShortcutHint)
