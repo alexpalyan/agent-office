@@ -516,71 +516,79 @@ func parseGeminiTrustMenu(screen string) (screenPrompt, bool) {
 	for i, line := range rawLines {
 		rows[i] = stripGeminiGutters(line)
 	}
-	for start := len(rows) - 1; start >= 0; start-- {
-		if !strings.HasPrefix(rows[start], "╭") {
-			continue
+	start := -1
+	for i := range rows {
+		if strings.HasPrefix(rows[i], "╭") {
+			start = i
 		}
-		end := -1
-		for i := start + 1; i < len(rows); i++ {
-			if strings.HasPrefix(rows[i], "╰") {
-				end = i
-				break
-			}
-		}
-		if end < 0 {
-			continue
-		}
-		question, trustFolder, trustParent, dontTrust := false, false, false, false
-		var options []WaitOption
-		selected := -1
-		idRows := make([]string, 0, end-start+1)
-		for i := start; i <= end; i++ {
-			line := strings.TrimSpace(rows[i])
-			if strings.EqualFold(line, "Do you trust the files in this folder?") {
-				question = true
-				options = nil
-				selected = -1
-				trustFolder, trustParent, dontTrust = false, false, false
-				continue
-			}
-			if !question {
-				idLine := strings.TrimRight(rawLines[i], " \t\r")
-				idRows = append(idRows, idLine)
-				continue
-			}
-			option, isSelected, ok := parseGeminiOption(rows[i])
-			if ok {
-				label := strings.TrimSpace(option.Label)
-				switch {
-				case strings.HasPrefix(strings.ToLower(label), "trust folder ("):
-					trustFolder = true
-				case strings.HasPrefix(strings.ToLower(label), "trust parent folder ("):
-					trustParent = true
-				case strings.EqualFold(label, "Don't trust"):
-					dontTrust = true
-				}
-				options = append(options, option)
-				if isSelected {
-					selected = len(options) - 1
-				}
-			}
-			idLine := strings.TrimRight(rawLines[i], " \t\r")
-			if ok && isSelected {
-				idLine = strings.Replace(idLine, "●", " ", 1)
-			}
-			idRows = append(idRows, idLine)
-		}
-		if !question || !trustFolder || !trustParent || !dontTrust || len(options) != 3 {
-			continue
-		}
-		return screenPrompt{
-			Question: "Do you trust the files in this folder?",
-			Options:  options,
-			Selected: selected,
-			IDSource: strings.Join(idRows, "\n"),
-		}, true
 	}
-	return screenPrompt{}, false
+	if start < 0 {
+		return screenPrompt{}, false
+	}
+	end := -1
+	for i := start + 1; i < len(rows); i++ {
+		if strings.HasPrefix(rows[i], "╰") {
+			end = i
+			break
+		}
+	}
+	if end < 0 {
+		return screenPrompt{}, false
+	}
+	for i := end + 1; i < len(rows); i++ {
+		if strings.TrimSpace(rows[i]) != "" {
+			return screenPrompt{}, false
+		}
+	}
+	question, trustFolder, trustParent, dontTrust := false, false, false, false
+	var options []WaitOption
+	selected := -1
+	idRows := make([]string, 0, end-start+1)
+	for i := start; i <= end; i++ {
+		line := strings.TrimSpace(rows[i])
+		if strings.EqualFold(line, "Do you trust the files in this folder?") {
+			question = true
+			options = nil
+			selected = -1
+			trustFolder, trustParent, dontTrust = false, false, false
+			continue
+		}
+		if !question {
+			idLine := strings.TrimRight(rawLines[i], " \t\r")
+			idRows = append(idRows, idLine)
+			continue
+		}
+		option, isSelected, ok := parseGeminiOption(rows[i])
+		if ok {
+			label := strings.TrimSpace(option.Label)
+			switch {
+			case strings.HasPrefix(strings.ToLower(label), "trust folder ("):
+				trustFolder = true
+			case strings.HasPrefix(strings.ToLower(label), "trust parent folder ("):
+				trustParent = true
+			case strings.EqualFold(label, "Don't trust"):
+				dontTrust = true
+			}
+			options = append(options, option)
+			if isSelected {
+				selected = len(options) - 1
+			}
+		}
+		idLine := strings.TrimRight(rawLines[i], " \t\r")
+		if ok && isSelected {
+			idLine = strings.Replace(idLine, "●", " ", 1)
+		}
+		idRows = append(idRows, idLine)
+	}
+	if !question || !trustFolder || !trustParent || !dontTrust || len(options) != 3 {
+		return screenPrompt{}, false
+	}
+	return screenPrompt{
+		Question: "Do you trust the files in this folder?",
+		Options:  options,
+		Selected: selected,
+		IDSource: strings.Join(idRows, "\n"),
+	}, true
 }
 
 func parseGeminiScreenMenu(screen string) (screenPrompt, bool) {

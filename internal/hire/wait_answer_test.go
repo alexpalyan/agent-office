@@ -46,19 +46,21 @@ const geminiPermissionWarningTwoOptions = `╭───────────�
 │   2. No, suggest changes (esc)                                                     │
 ╰────────────────────────────────────────────────────────────────────────────────────╯`
 
-const geminiTrustFolderMenu = `╭──────────────────────────────────────────────────────────────────────────╮
-│ Answer Questions                                                        │
-│ Which animal?                                                           │
-│ ● 1. Cat                                                                 │
-│   2. Dog                                                                 │
-│                                                                          │
-│ Do you trust the files in this folder?                                  │
-│ Trusting a folder allows Gemini CLI to load its local configurations.   │
-│                                                                          │
-│ ● 1. Trust folder (/tmp/project)                                        │
-│   2. Trust parent folder (/tmp)                                         │
-│   3. Don't trust                                                         │
-╰──────────────────────────────────────────────────────────────────────────╯`
+const geminiTrustFolderMenu = `╭─────────────────────────────────────────────╮
+│ Answer Questions                           │
+│ Which animal?                              │
+│ ● 1. Cat                                   │
+│   2. Dog                                   │
+╰─────────────────────────────────────────────╯
+ ╭────────────────────────────────────────────╮
+ │ Do you trust the files in this folder?     │
+ │                                            │
+ │ Trusting a folder allows Gemini CLI to load local configurations. │
+ │                                            │
+ │ ● 1. Trust folder (/tmp/project)           │
+ │   2. Trust parent folder (/tmp)            │
+ │   3. Don't trust                           │
+ ╰────────────────────────────────────────────╯`
 
 func TestParseGeminiPermissionMenusAndStableIDs(t *testing.T) {
 	first, ok := parseScreen("gemini", "old history A\n"+geminiPermissionThreeOptions)
@@ -90,7 +92,7 @@ func TestParseGeminiPermissionMenusAndStableIDs(t *testing.T) {
 	}
 }
 
-func TestGeminiTrustMenuOverridesAskUserInSameFrame(t *testing.T) {
+func TestGeminiTrustMenuOverridesAskUserInLastFrame(t *testing.T) {
 	p, ok := parseScreen("gemini", geminiTrustFolderMenu)
 	if !ok || p.Question != "Do you trust the files in this folder?" || len(p.Options) != 3 || p.Selected != 0 {
 		t.Fatalf("trust menu=%#v ok=%t", p, ok)
@@ -100,6 +102,14 @@ func TestGeminiTrustMenuOverridesAskUserInSameFrame(t *testing.T) {
 	}
 	if state := geminiScreenState(geminiTrustFolderMenu); state != geminiWaiting {
 		t.Fatalf("trust menu state=%q, want waiting", state)
+	}
+	for name, stale := range map[string]string{
+		"composer below menu":  geminiTrustFolderMenu + "\n> Type your message",
+		"newer ask user frame": geminiTrustFolderMenu + "\n╭──────────────╮\n│ Answer Questions │\n│ Next? │\n│ 1. Yes │\n╰──────────────╯",
+	} {
+		if got, ok := parseGeminiTrustMenu(stale); ok {
+			t.Errorf("stale trust frame remained active (%s): %#v", name, got)
+		}
 	}
 	for name, broken := range map[string]string{
 		"question": strings.Replace(geminiTrustFolderMenu, "Do you trust the files in this folder?", "Trust this project?", 1),
