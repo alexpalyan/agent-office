@@ -56,6 +56,66 @@ func TestGeminiCancelledIdleAnswerResetsNeedsInputOrUsesForceFallback(t *testing
 	}
 }
 
+func TestGeminiTrustMenuWaitAnswerPromptChangeAndDisappearance(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	t.Run("wait exposes trust menu over ask user", func(t *testing.T) {
+		cli, _ := k6GeminiAnswerCLI(t, geminiTrustFolderMenu, true)
+		var got WaitResult
+		err := RunWait(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, 40, time.Second, func(result WaitResult) error {
+			got = result
+			return nil
+		}, t.TempDir())
+		if err != nil || got.Event != "waiting" || got.Question != "Do you trust the files in this folder?" || len(got.Options) != 3 {
+			t.Fatalf("wait result=%#v err=%v", got, err)
+		}
+	})
+	t.Run("old ask user prompt is rejected without key presses", func(t *testing.T) {
+		cli, calls := k6GeminiAnswerCLI(t, geminiTrustFolderMenu, true)
+		if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "old-question-id", 1, "", true, true, t.TempDir()); err == nil || err.Error() != "prompt-changed" {
+			t.Fatalf("RunAnswer error=%v, want prompt-changed", err)
+		}
+		data, _ := os.ReadFile(calls)
+		if strings.Contains(string(data), "pane send-key") || strings.Contains(string(data), "pane send ") {
+			t.Fatalf("stale prompt generated input: %q", data)
+		}
+	})
+	t.Run("answer returns when trust menu disappears", func(t *testing.T) {
+		dir := t.TempDir()
+		cli, screenPath, calls := filepath.Join(dir, "zentty"), filepath.Join(dir, "screen"), filepath.Join(dir, "calls")
+		status := filepath.Join(dir, "status")
+		if err := os.WriteFile(status, []byte("needs-input"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(screenPath, []byte(geminiTrustFolderMenu), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Gemini","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") cat %q ;;
+  "pane send-key") echo "$*" >> %q; printf 'Gemini restarted after trust\n' > %q ;;
+  *) exit 0 ;;
+esac
+`, k6Pane, k6Worklane, k6Token, status, k6Pane, k6Worklane, screenPath, calls, screenPath)
+		if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		prompt, ok := parseGeminiTrustMenu(geminiTrustFolderMenu)
+		if !ok {
+			t.Fatal("trust fixture did not parse")
+		}
+		if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", promptID(prompt), 1, "", true, true, dir); err != nil {
+			t.Fatalf("RunAnswer after trust menu disappeared: %v", err)
+		}
+		data, err := os.ReadFile(calls)
+		if err != nil || !strings.Contains(string(data), "pane send-key --force") || !strings.HasSuffix(strings.TrimSpace(string(data)), " Enter") {
+			t.Fatalf("trust selection calls=%q err=%v", data, err)
+		}
+	})
+}
+
 func TestRunAnswerUsesRawNeedsInputAfterTranscriptResolvesGeminiIdle(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")

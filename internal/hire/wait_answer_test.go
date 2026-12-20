@@ -46,6 +46,20 @@ const geminiPermissionWarningTwoOptions = `╭───────────�
 │   2. No, suggest changes (esc)                                                     │
 ╰────────────────────────────────────────────────────────────────────────────────────╯`
 
+const geminiTrustFolderMenu = `╭──────────────────────────────────────────────────────────────────────────╮
+│ Answer Questions                                                        │
+│ Which animal?                                                           │
+│ ● 1. Cat                                                                 │
+│   2. Dog                                                                 │
+│                                                                          │
+│ Do you trust the files in this folder?                                  │
+│ Trusting a folder allows Gemini CLI to load its local configurations.   │
+│                                                                          │
+│ ● 1. Trust folder (/tmp/project)                                        │
+│   2. Trust parent folder (/tmp)                                         │
+│   3. Don't trust                                                         │
+╰──────────────────────────────────────────────────────────────────────────╯`
+
 func TestParseGeminiPermissionMenusAndStableIDs(t *testing.T) {
 	first, ok := parseScreen("gemini", "old history A\n"+geminiPermissionThreeOptions)
 	if !ok {
@@ -73,6 +87,29 @@ func TestParseGeminiPermissionMenusAndStableIDs(t *testing.T) {
 	third, ok := parseScreen("gemini", changedSelection)
 	if !ok || promptID(first) != promptID(third) || third.Selected != 1 {
 		t.Fatalf("selection changed stable prompt id: id1=%s id2=%s prompt=%#v", promptID(first), promptID(third), third)
+	}
+}
+
+func TestGeminiTrustMenuOverridesAskUserInSameFrame(t *testing.T) {
+	p, ok := parseScreen("gemini", geminiTrustFolderMenu)
+	if !ok || p.Question != "Do you trust the files in this folder?" || len(p.Options) != 3 || p.Selected != 0 {
+		t.Fatalf("trust menu=%#v ok=%t", p, ok)
+	}
+	if p.Options[0].N != 1 || p.Options[1].N != 2 || p.Options[2].N != 3 || !strings.HasPrefix(p.Options[0].Label, "Trust folder (") || p.Options[2].Label != "Don't trust" {
+		t.Fatalf("trust options=%#v", p.Options)
+	}
+	if state := geminiScreenState(geminiTrustFolderMenu); state != geminiWaiting {
+		t.Fatalf("trust menu state=%q, want waiting", state)
+	}
+	for name, broken := range map[string]string{
+		"question": strings.Replace(geminiTrustFolderMenu, "Do you trust the files in this folder?", "Trust this project?", 1),
+		"folder":   strings.Replace(geminiTrustFolderMenu, "Trust folder (/tmp/project)", "Trust this folder", 1),
+		"parent":   strings.Replace(geminiTrustFolderMenu, "Trust parent folder (/tmp)", "Trust parent", 1),
+		"refusal":  strings.Replace(geminiTrustFolderMenu, "Don't trust", "Cancel", 1),
+	} {
+		if got, ok := parseGeminiTrustMenu(broken); ok {
+			t.Errorf("incomplete %s signal parsed as trust menu: %#v", name, got)
+		}
 	}
 }
 

@@ -144,6 +144,24 @@ func TestGeminiAskUserScreenAndSelection(t *testing.T) {
 	}
 }
 
+func TestGeminiTrustMenuTakesPriorityAndAskUserReturnsAfterItCloses(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__call_trust","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Which animal?","options":[{"label":"Cat"},{"label":"Dog"}]}]}}]}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	if state, _, ok := geminiTranscriptSnapshot(path, geminiTrustFolderMenu, time.Now().UTC(), time.Time{}); !ok || state != geminiWaiting {
+		t.Fatalf("trust state=(%q,%t), want waiting", state, ok)
+	}
+	trust, ok := resolveGeminiAskUserPrompt(path, geminiTrustFolderMenu)
+	if !ok || trust.Question != "Do you trust the files in this folder?" || len(trust.Options) != 3 {
+		t.Fatalf("trust prompt=%#v ok=%t", trust, ok)
+	}
+	question, ok := resolveGeminiAskUserPrompt(path, "Answer Questions\nWhich animal?\n● 1. Cat\n  2. Dog\n  Enter to select")
+	if !ok || question.Question != "Which animal?" || len(question.Options) != 3 {
+		t.Fatalf("ask_user prompt after trust disappeared=%#v ok=%t", question, ok)
+	}
+}
+
 func TestGeminiAskUserSelectsVisibleQuestionAndRejectsUnknown(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

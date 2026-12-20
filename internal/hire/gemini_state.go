@@ -40,6 +40,9 @@ type foldedGeminiRow struct {
 }
 
 func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time.Time) (geminiTurnState, string, bool) {
+	if _, ok := parseGeminiTrustMenu(screen); ok {
+		return geminiWaiting, "", true
+	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", false
@@ -112,7 +115,7 @@ func geminiTranscriptSnapshot(path string, screen string, now, lastAnswerAt time
 				return geminiWaiting, lastReply, true
 			}
 			if geminiToolPending(call.Status) {
-				if _, menu := parseGeminiMenu(screen); menu {
+				if _, menu := parseGeminiScreenMenu(screen); menu {
 					return geminiWaiting, lastReply, true
 				}
 				return geminiBusy, lastReply, true
@@ -199,6 +202,9 @@ func geminiAskUserPrompts(path string) (string, []screenPrompt, bool) {
 }
 
 func resolveGeminiAskUserPrompt(path, screen string) (screenPrompt, bool) {
+	if p, ok := parseGeminiTrustMenu(screen); ok {
+		return p, true
+	}
 	callID, prompts, ok := geminiAskUserPrompts(path)
 	if ok && len(prompts) == 1 {
 		p := prompts[0]
@@ -306,7 +312,7 @@ func clampGeminiReply(value string) string {
 }
 
 func geminiScreenState(screen string) geminiTurnState {
-	if _, ok := parseGeminiMenu(screen); ok || parseGeminiAskUserScreen(screen, "").Options != nil {
+	if _, ok := parseGeminiScreenMenu(screen); ok || parseGeminiAskUserScreen(screen, "").Options != nil {
 		return geminiWaiting
 	}
 	lower := strings.ToLower(screen)

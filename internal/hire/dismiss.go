@@ -87,6 +87,18 @@ func runDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 	}
 	meta.hasScreen = true
 	meta.screen = screen
+	if agent == "gemini" {
+		if _, trustMenu := parseGeminiTrustMenu(screen); trustMenu {
+			if killErr := signalDismissedAgent(ctx, cli, socket, worklaneID, paneID, homeDir, marked.AgentPID); killErr == nil {
+				logAnswerOutcome(meta, "dismissed-trust-menu-sigterm", nil)
+				return nil
+			} else {
+				undoMark()
+				logAnswerOutcome(meta, killErr.Error(), killErr)
+				return killErr
+			}
+		}
+	}
 	if target.HiredRecord {
 		state := resolveHiredAgentState(&target, screen)
 		meta.stateSource = target.StateSource
