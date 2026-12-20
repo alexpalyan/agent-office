@@ -77,6 +77,8 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 		ToolsAlt  json.RawMessage `json:"toolCalls"`
 	}
 	var last row
+	var lastUserInput row
+	hasUserInput := false
 	found := false
 	for _, line := range strings.Split(string(raw), "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -88,6 +90,9 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 		}
 		if current.Type != "" {
 			last, found = current, true
+			if current.Type == "USER_INPUT" {
+				lastUserInput, hasUserInput = current, true
+			}
 		}
 	}
 	if !found {
@@ -101,11 +106,22 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 	if last.Type == "ERROR_MESSAGE" {
 		return "", "", false
 	}
-	if lastAnswerAt.IsZero() || turnAt.After(lastAnswerAt) {
-		reply = LastAgyReply(path, home)
+	answerAt := lastAnswerAt.UTC().Truncate(time.Second)
+	if !answerAt.IsZero() {
+		freshnessAt := turnAt
+		if hasUserInput {
+			if !lastUserInput.CreatedAt.IsZero() {
+				freshnessAt = lastUserInput.CreatedAt
+			} else if last.CreatedAt.IsZero() {
+				freshnessAt = info.ModTime()
+			}
+		}
+		if freshnessAt.Before(answerAt) {
+			return "running", "", true
+		}
 	}
-	if !lastAnswerAt.IsZero() && !turnAt.After(lastAnswerAt) {
-		return "running", "", true
+	if answerAt.IsZero() || !turnAt.Before(answerAt) {
+		reply = LastAgyReply(path, home)
 	}
 	if strings.EqualFold(last.Status, "CANCELED") {
 		return "idle", LastAgyReply(path, home), true

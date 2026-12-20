@@ -103,6 +103,44 @@ func TestAgyTurnStateIgnoresFreshMtimeForOldCreatedAt(t *testing.T) {
 	}
 }
 
+func TestAgyTurnStateHandlesFastSameSecondAnswer(t *testing.T) {
+	home := t.TempDir()
+	answerAt := time.Date(2026, 12, 20, 8, 22, 12, 60_000_000, time.UTC)
+	rows := `{"type":"USER_INPUT","created_at":"2026-12-20T08:22:12Z","content":"task"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-20T08:22:12Z","content":"finished"}` + "\n"
+	path := writeAgyReplyFixture(t, home, rows)
+	state, reply, known := AgyTurnState(path, home, answerAt)
+	if !known || state != "idle" || reply != "finished" {
+		t.Fatalf("same-second snapshot=(%q,%q,%t), want (idle,finished,true)", state, reply, known)
+	}
+}
+
+func TestAgyTurnStateKeepsOldCompletionRunningWithoutNewUserInput(t *testing.T) {
+	home := t.TempDir()
+	answerAt := time.Date(2026, 12, 20, 8, 22, 12, 600_000_000, time.UTC)
+	finishedAt := time.Date(2026, 12, 20, 8, 22, 10, 200_000_000, time.UTC)
+	rows := `{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + finishedAt.Format(time.RFC3339Nano) + `","content":"old reply"}` + "\n"
+	path := writeAgyReplyFixture(t, home, rows)
+	state, _, known := AgyTurnState(path, home, answerAt)
+	if !known || state != "running" {
+		t.Fatalf("stale completion=(%q,%t), want (running,true)", state, known)
+	}
+}
+
+func TestAgyTurnStateLongTurnCanCompleteWhenUserInputIsOutsideTail(t *testing.T) {
+	home := t.TempDir()
+	answerAt := time.Date(2026, 12, 20, 8, 22, 12, 60_000_000, time.UTC)
+	finishedAt := time.Date(2026, 12, 20, 8, 22, 30, 0, time.UTC)
+	rows := `{"type":"USER_INPUT","created_at":"2026-12-20T08:22:12Z","content":"task"}` + "\n" +
+		`{"type":"OTHER","content":"` + strings.Repeat("x", TailBytes+128) + `"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + finishedAt.Format(time.RFC3339Nano) + `","content":"finished"}` + "\n"
+	path := writeAgyReplyFixture(t, home, rows)
+	state, _, known := AgyTurnState(path, home, answerAt)
+	if !known || state != "idle" {
+		t.Fatalf("long-turn snapshot=(%q,%t), want (idle,true)", state, known)
+	}
+}
+
 func TestLastAgyReplyRejectsOtherJSONLName(t *testing.T) {
 	home := t.TempDir()
 	path := writeAgyReplyFixtureNamed(t, home, "other.jsonl", `{"type":"USER_INPUT","content":"prompt"}`+"\n"+
