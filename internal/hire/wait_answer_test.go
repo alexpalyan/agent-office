@@ -571,7 +571,7 @@ func TestCodexWorkingScreenOverridesStaleNeedsInputButKeepsMenus(t *testing.T) {
 		t.Fatalf("unknown screen state=%q; should remain waiting", unknown.Status)
 	}
 	quoted := targetPane{Agent: "codex", Status: "needs-input", RawAgentStatus: "needs-input"}
-	if resolveCodexRunningScreen(&quoted, "Earlier message: Working (2m · esc to interrupt)\n\n›") || quoted.Status != "needs-input" {
+	if resolveCodexRunningScreen(&quoted, "Earlier message said ‘esc to interrupt’ without a timer.\n\n›") || quoted.Status != "needs-input" {
 		t.Fatalf("quoted status text changed state to %q", quoted.Status)
 	}
 }

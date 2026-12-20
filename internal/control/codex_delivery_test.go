@@ -58,7 +58,7 @@ func TestParseCodexScreenFixtures(t *testing.T) {
 }
 
 func TestParseCodexScreenIgnoresQuotedWorkingStatus(t *testing.T) {
-	screen := "Earlier message: Working (2m · esc to interrupt)\n\n›"
+	screen := "Earlier message said ‘esc to interrupt’ without a timer.\n\n›"
 	if got := ParseCodexScreen(screen); got.Kind == CodexScreenRunning {
 		t.Fatalf("quoted status line parsed as running: %+v", got)
 	}
@@ -78,6 +78,18 @@ func TestParseCodexScreenRecognizesCodexRunningStatusShapes(t *testing.T) {
 	quoted := "The message said ‘esc to interrupt’ but no timer is shown.\n› Ask Codex to do anything\n›"
 	if got := ParseCodexScreen(quoted); got.Kind == CodexScreenRunning {
 		t.Fatalf("quoted phrase without timer parsed as running: %+v", got)
+	}
+}
+
+func TestParseCodexScreenAllowsBackgroundTerminalSuffix(t *testing.T) {
+	status := "Working (12s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close"
+	screen := status + "\n› Ask Codex to do anything\n›"
+	if got := ParseCodexScreen(screen); got.Kind != CodexScreenRunning {
+		t.Fatalf("background terminal suffix parsed as %+v, want running", got)
+	}
+	finished := "1 background terminal running · /ps to view · /stop to close\n› Ask Codex to do anything\n›"
+	if got := ParseCodexScreen(finished); got.Kind == CodexScreenRunning {
+		t.Fatalf("background terminal without active-turn marker parsed as running: %+v", got)
 	}
 }
 

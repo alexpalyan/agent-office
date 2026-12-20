@@ -39,7 +39,7 @@ type ScreenMenu struct {
 
 // Codex screens read by older control paths may omit the status bullet; only
 // the traditional Working title is accepted without a marker.
-var codexRunningStatusPattern = regexp.MustCompile(`^(?:[•◦●]\s+.+|working)\s*\(\s*(?:\d+h(?:\s+\d+m)?(?:\s+\d+s)?|\d+m(?:\s+\d+s)?|\d+s)\s*[•·]\s*esc to interrupt\s*\)\s*$`)
+var codexRunningStatusPattern = regexp.MustCompile(`^(?:[•◦●]\s*)?.+\(\s*(?:\d+h(?:\s+\d+m)?(?:\s+\d+s)?|\d+m(?:\s+\d+s)?|\d+s)\s*[•·]\s*esc to interrupt\s*\)(?:\s*[•·]\s+.+)?$`)
 
 // ParseCodexScreen recognizes only the Codex screen states safe for stage-one
 // prompt recovery. Unknown screens must never receive input.
