@@ -191,8 +191,11 @@ func resolveGeminiAskUserPrompt(path, screen string) (screenPrompt, bool) {
 	if ok && len(prompts) == 1 {
 		p := prompts[0]
 		if shown := parseGeminiAskUserScreen(screen, p.IDSource); len(shown.Options) > 0 {
-			if shown.Selected >= 0 && shown.Selected < len(p.Options) {
-				p.Selected = shown.Selected
+			if shown.Selected >= 0 && shown.Selected < len(shown.Options) {
+				selectedNumber := shown.Options[shown.Selected].N
+				if selectedNumber > 0 && selectedNumber <= len(p.Options) {
+					p.Selected = selectedNumber - 1
+				}
 			}
 		}
 		return p, true
@@ -224,8 +227,11 @@ func resolveGeminiAskUserPrompt(path, screen string) (screenPrompt, bool) {
 		}
 		p := prompts[match]
 		p.IDSource = callID + "#" + strconv.Itoa(match)
-		if shown := parseGeminiAskUserScreen(screen, p.IDSource); shown.Selected >= 0 && shown.Selected < len(p.Options) {
-			p.Selected = shown.Selected
+		if shown := parseGeminiAskUserScreen(screen, p.IDSource); shown.Selected >= 0 && shown.Selected < len(shown.Options) {
+			selectedNumber := shown.Options[shown.Selected].N
+			if selectedNumber > 0 && selectedNumber <= len(p.Options) {
+				p.Selected = selectedNumber - 1
+			}
 		}
 		return p, true
 	}
@@ -357,7 +363,9 @@ func parseGeminiAskUserScreen(screen, id string) screenPrompt {
 	if len(p.Options) == 0 {
 		return screenPrompt{}
 	}
-	appendCustomValueOption(&p.Options)
+	if !strings.Contains(screen, "▼") {
+		appendCustomValueOption(&p.Options)
+	}
 	if p.IDSource == "" {
 		p.IDSource = p.Question + "\x00" + strings.Join(labels, "\x00")
 	}

@@ -3,6 +3,7 @@ package hire
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,37 @@ func TestGeminiAskUserSelectsVisibleQuestionAndRejectsUnknown(t *testing.T) {
 	unknown, ok := resolveGeminiAskUserPrompt(path, "Answer Questions\nUnrecognized question\n● 1. Unknown\n  Enter to select")
 	if !ok || len(unknown.Options) != 0 {
 		t.Fatalf("unknown prompt=%+v ok=%t", unknown, ok)
+	}
+}
+
+func TestGeminiAskUserSelectionUsesNumberFromScrolledWindow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rows := `{"id":"g1","type":"gemini","toolCalls":[{"id":"ask_user__call_window","name":"ask_user","status":"scheduled","args":{"questions":[{"question":"Pick one?","options":[{"label":"A"},{"label":"B"},{"label":"C"},{"label":"D"},{"label":"E"}]}]}}]}` + "\n"
+	path := writeGeminiHireTranscript(t, home, rows)
+	for _, tc := range []struct {
+		name     string
+		selected int
+		want     int
+	}{
+		{name: "fourth option", selected: 4, want: 3},
+		{name: "fifth option", selected: 5, want: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			names := []string{"", "", "", "D", "E"}
+			screen := "Answer Questions\nPick one?\n  3. C\n  4. D\n● " + strconv.Itoa(tc.selected) + ". " + names[tc.selected-1] + "\n  Enter to select"
+			p, ok := resolveGeminiAskUserPrompt(path, screen)
+			if !ok || p.Selected != tc.want {
+				t.Fatalf("prompt selected=%d ok=%t, want selected=%d; prompt=%+v", p.Selected, ok, tc.want, p)
+			}
+		})
+	}
+}
+
+func TestGeminiAskUserScreenDoesNotInventCustomOptionForScrolledWindow(t *testing.T) {
+	p := parseGeminiAskUserScreen("Answer Questions\nPick one?\n  3. C\n  4. D\n● 5. E\n▼\n  Enter to select", "call")
+	if len(p.Options) != 3 || p.Options[0].N != 3 || p.Options[2].N != 5 {
+		t.Fatalf("scrolled options=%+v, want only visible options 3–5", p.Options)
 	}
 }
 
