@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,10 +18,63 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/control"
+	"github.com/alexpalyan/agent-office/internal/hire"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/install"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
+
+func TestInteractionErrorPayloadIncludesScreen(t *testing.T) {
+	payload := interactionErrorPayload(&hire.ScreenError{Reason: "agent-not-started", Screen: "Codex editor state"})
+	if payload["status"] != "error" || payload["reason"] != "agent-not-started" || payload["screen"] != "Codex editor state" {
+		t.Fatalf("interaction error payload = %#v", payload)
+	}
+}
+
+func TestWaitAndAnswerHelp(t *testing.T) {
+	waitOutput := captureStdout(t, func() { runWaitCLI([]string{"--help"}) })
+	answerOutput := captureStdout(t, func() { runAnswerCLI([]string{"--help"}) })
+	dismissOutput := captureStdout(t, func() { runDismissCLI([]string{"--help"}) })
+	for _, want := range []string{"Usage: agent-office wait", "--for STATES", "--timeout DURATION", "--tail LINES", `"event":"waiting"`, `"options":[]`, `"event":"timeout"`, "Exit codes: 0", "1 error", "2 timeout", "invalid-pane", "no-agent"} {
+		if !strings.Contains(waitOutput, want) {
+			t.Errorf("wait --help missing %q:\n%s", want, waitOutput)
+		}
+	}
+	for _, want := range []string{"Usage: agent-office answer", "--prompt <promptId>", "-- <text>", `"status":"answered"`, `"status":"error"`, "Exit codes: 0", "1 error", "2 timeout", "hired-cannot-answer", "composer-not-empty", "agent-not-started"} {
+		if !strings.Contains(answerOutput, want) {
+			t.Errorf("answer --help missing %q:\n%s", want, answerOutput)
+		}
+	}
+	if !strings.Contains(dismissOutput, "Usage: agent-office dismiss <paneId>") || !strings.Contains(dismissOutput, "hired-cannot-dismiss") {
+		t.Errorf("dismiss --help missing usage or error reason:\n%s", dismissOutput)
+	}
+	if !strings.Contains(hire.CLIHelp(), "agent-office hired") || !strings.Contains(hire.CLIHelp(), "full paneId") {
+		t.Error("hire --help does not direct users to the full pane ID from hired")
+	}
+	if !helpFlagRequested([]string{"pn_example", "--help"}) || helpFlagRequested([]string{"pn_example", "--", "--help"}) {
+		t.Fatal("help flag parsing did not stop at the text delimiter")
+	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	fn()
+	_ = w.Close()
+	os.Stdout = old
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
 
 func TestProcessAgyLogEntryChecksSurfacedScreenAndClearsResolvedMenu(t *testing.T) {
 	const sessionID = "antigravity:log-session"
@@ -484,5 +538,55 @@ func TestParseJoinArgsMatchesPairOutput(t *testing.T) {
 	opts, err = parseJoinArgs([]string{"--url=http://localhost:3334", "--code=abcdef012345", "--copy"})
 	if err != nil || opts.URL != "http://localhost:3334" || opts.Code != "abcdef012345" || !opts.ForceCopy {
 		t.Fatalf("explicit flags failed: (%+v, %v)", opts, err)
+	}
+}
+
+func TestShouldWaitForAgyModelsOnlyForInstalledAgyListOrConcreteModel(t *testing.T) {
+	tests := []struct {
+		name            string
+		parsed          hire.CLIOptions
+		available, want bool
+	}{
+		{name: "list waits when agy is installed", parsed: hire.CLIOptions{List: true}, available: true, want: true},
+		{name: "list skips wait when agy is absent", parsed: hire.CLIOptions{List: true}, want: false},
+		{name: "concrete agy model waits", parsed: hire.CLIOptions{Agent: "agy", Model: "gemini-helium"}, available: true, want: true},
+		{name: "agy default does not wait", parsed: hire.CLIOptions{Agent: "agy", Model: "default"}, available: true, want: false},
+		{name: "other agent does not wait", parsed: hire.CLIOptions{Agent: "claude", Model: "specific"}, available: true, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := shouldWaitForAgyModels(test.parsed, test.available); got != test.want {
+				t.Fatalf("shouldWaitForAgyModels=%t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPrepareWorklaneCatalogBeforeSessionRestore(t *testing.T) {
+	office := state.NewOffice(120, nil, nil, nil)
+	catalog := zentty.NewWorklaneCatalog(t.TempDir(), func(string) (string, error) { return "", errors.New("no CLI") })
+	restored := false
+	prepareWorklaneCatalog(context.Background(), office, catalog, func() {
+		restored = true
+		if office.WorklaneFor == nil {
+			t.Fatal("worklane lookup was not installed before restoring sessions")
+		}
+		if _, errText := office.IngestEvent(map[string]any{"type": "session_turn_end", "sessionId": "restored-session"}); errText != "" {
+			t.Fatal(errText)
+		}
+	})
+	if !restored {
+		t.Fatal("session restore did not run")
+	}
+	if len(office.SessionsList(false)) != 1 {
+		t.Fatalf("restored sessions = %#v", office.SessionsList(false))
+	}
+}
+
+func TestInteractionErrorPayloadIncludesFullPaneID(t *testing.T) {
+	fullID := "pn_01234567-89ab-cdef-0123-456789abcdef"
+	payload := interactionErrorPayload(&hire.PaneResolutionError{Reason: "pane-id-incomplete", FullPaneID: fullID})
+	if payload["reason"] != "pane-id-incomplete" || payload["paneId"] != fullID {
+		t.Fatalf("incomplete pane error payload=%#v", payload)
 	}
 }

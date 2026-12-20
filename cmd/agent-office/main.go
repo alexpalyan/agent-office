@@ -35,6 +35,19 @@ import (
 	"github.com/alexpalyan/agent-office/web"
 )
 
+// prepareWorklaneCatalog blocks on the initial probe and installs the lookup
+// before restore starts creating sessions.
+func prepareWorklaneCatalog(ctx context.Context, office *state.Office, catalog *zentty.WorklaneCatalog, restore func()) {
+	catalog.Refresh(ctx)
+	office.WorklaneFor = func(sessionID string) string {
+		return catalog.SessionAssociations()[sessionID]
+	}
+	office.SetSessionWorklaneIDs(catalog.SessionAssociations())
+	if restore != nil {
+		restore()
+	}
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -78,6 +91,16 @@ func main() {
 		runModPing(os.Args[2:])
 	case "hire-run":
 		runHireRunner(os.Args[2:])
+	case "hire":
+		runHireCLI(os.Args[2:])
+	case "wait":
+		runWaitCLI(os.Args[2:])
+	case "answer":
+		runAnswerCLI(os.Args[2:])
+	case "dismiss":
+		runDismissCLI(os.Args[2:])
+	case "hired":
+		runHiredCLI(os.Args[2:])
 	case "--version", "-v", "version":
 		fmt.Println(config.Version)
 	case "--help", "-h", "help":
@@ -101,6 +124,11 @@ func printUsage() {
 	fmt.Println("  agent-office status-line [--subagents]")
 	fmt.Println("  agent-office prompt-claim")
 	fmt.Println("  agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
+	fmt.Println("  agent-office hire [options] <task> | --list")
+	fmt.Println("  agent-office wait <paneId> [--for states] [--timeout duration] [--tail lines]")
+	fmt.Println("  agent-office answer <paneId> --prompt <id> <n> [text] | -- <text>")
+	fmt.Println("  agent-office dismiss <paneId>")
+	fmt.Println("  agent-office hired")
 	fmt.Println("  agent-office mod-ping")
 	fmt.Println("  agent-office --version")
 }
@@ -236,6 +264,13 @@ func runModPing(args []string) {
 }
 
 func runHireRunner(args []string) {
+	if home, id, err := hire.ParseLocalRunnerArgs(args); err == nil {
+		if err := hire.RunLocal(home, id); err != nil {
+			fmt.Fprintf(os.Stderr, "hire-run failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	homeDir, port, launchID, err := hire.ParseRunnerArgs(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Usage: agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
@@ -336,7 +371,15 @@ func runStart(args []string) {
 	if err := hire.Cleanup(rt.HomeDir, time.Now()); err != nil {
 		log.Printf("[hire] could not clean old temporary files")
 	}
-	hireService := hire.NewService(rt.HomeDir, binPath, rt.Port, hire.Dependencies{})
+	worklaneCatalog := zentty.NewWorklaneCatalog(rt.HomeDir, nil)
+	hireService := hire.NewService(rt.HomeDir, binPath, rt.Port, hire.Dependencies{
+		Target: func(ctx context.Context, worklaneID string) (hire.Focus, error) {
+			if !worklaneCatalog.Has(worklaneID) {
+				return hire.Focus{}, &hire.FocusError{Code: "worklane-closed"}
+			}
+			return hire.FindWorklane(ctx, rt.HomeDir, worklaneID, nil)
+		},
+	})
 
 	office.Health = state.NewHealth(
 		config.Version,
@@ -349,11 +392,17 @@ func runStart(args []string) {
 	)
 	defer office.Health.Stop()
 
+	var startRegistry func()
 	if claudeDir != "" {
 		regDir := filepath.Join(claudeDir, "sessions")
 		office.Registry = state.NewRegistryWatcher(regDir, office.ApplyRegistry)
-		office.Registry.Start(2 * time.Second)
+		startRegistry = func() { office.Registry.Start(2 * time.Second) }
+	}
+	prepareWorklaneCatalog(context.Background(), office, worklaneCatalog, startRegistry)
+	if startRegistry != nil {
 		defer office.Registry.Stop()
+	}
+	if claudeDir != "" {
 
 		tasksDir := os.Getenv("AGENT_OFFICE_TASKS_DIR")
 		if tasksDir == "" {
@@ -409,12 +458,14 @@ func runStart(args []string) {
 	}
 
 	srv := server.New(rt, uiFS, server.Options{
-		Tokens:  tokens,
-		Clients: clientStore,
-		Office:  office,
-		Hub:     hub,
-		Hire:    hireService,
+		Tokens:    tokens,
+		Clients:   clientStore,
+		Office:    office,
+		Hub:       hub,
+		Hire:      hireService,
+		Worklanes: worklaneCatalog,
 	})
+	office.SetSessionWorklaneIDs(worklaneCatalog.SessionAssociations())
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
 		srv.SetBoundPort(tcpAddr.Port)
 	}
@@ -437,6 +488,7 @@ func runStart(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go worklaneCatalog.Run(ctx)
 
 	go func() {
 		ticker := time.NewTicker(10 * time.Second)
@@ -465,7 +517,11 @@ func runStart(args []string) {
 				if session.Client == "antigravity" {
 					menu, result = control.InspectAgyMenu(ctx, session.ID)
 				} else {
-					menu, result = control.InspectCodexMenu(ctx, session.ID)
+					needsYouKind := ""
+					if session.Main.NeedsYou != nil {
+						needsYouKind = session.Main.NeedsYou.Kind
+					}
+					menu, result = control.InspectCodexMenu(ctx, session.ID, control.Request{SessionState: session.Main.State, NeedsYouKind: needsYouKind, LastTurnEndAt: session.Main.LastTurnEndAt})
 				}
 				if result.OK && menu != nil {
 					options := make([]state.ScreenMenuOption, 0, len(menu.Options))

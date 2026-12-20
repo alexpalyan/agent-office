@@ -30,6 +30,140 @@ func TestLastAgyReplyAcceptsTranscriptFull(t *testing.T) {
 	}
 }
 
+func TestAgyTurnStateUsesFinalValidatedTranscriptRow(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name    string
+		rows    string
+		age     time.Duration
+		answer  time.Duration
+		want    string
+		wantRep string
+	}{
+		{name: "planner response done completes", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE","content":"ready"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "idle", wantRep: "ready"},
+		{name: "tool call is running", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE","content":"working","tool_calls":[{"name":"Read"}]}` + "\n", age: time.Second, answer: 2 * time.Second, want: "running", wantRep: "working"},
+		{name: "user input is running", rows: `{"type":"USER_INPUT","content":"continue"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "running"},
+		{name: "stale completion is running", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE","content":"old reply"}` + "\n", age: 3 * time.Second, answer: time.Second, want: "running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeAgyReplyFixture(t, home, tc.rows)
+			modified := now.Add(-tc.age)
+			if err := os.Chtimes(path, modified, modified); err != nil {
+				t.Fatal(err)
+			}
+			state, reply, ok := AgyTurnState(path, home, now.Add(-tc.answer))
+			if !ok || state != tc.want || reply != tc.wantRep {
+				t.Fatalf("snapshot=(%q,%q,%t), want (%q,%q,true)", state, reply, ok, tc.want, tc.wantRep)
+			}
+		})
+	}
+}
+
+func TestAgyTurnStateUsesRealCompletionAndCancellationStatuses(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	oldCreatedAt := now.Add(-6 * time.Second).Format(time.RFC3339Nano)
+	recentCreatedAt := now.Add(-time.Second).Format(time.RFC3339Nano)
+	for _, tc := range []struct {
+		name  string
+		row   string
+		want  string
+		known bool
+	}{
+		{name: "empty done is idle after five seconds", row: `{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + oldCreatedAt + `","content":""}`, want: "idle", known: true},
+		{name: "empty done remains running before five seconds", row: `{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + recentCreatedAt + `","content":""}`, want: "running", known: true},
+		{name: "canceled status is idle", row: `{"type":"TOOL_RESULT","status":"CANCELED","created_at":"` + recentCreatedAt + `","content":""}`, want: "idle", known: true},
+		{name: "error message is unknown", row: `{"type":"ERROR_MESSAGE","status":"DONE","created_at":"` + recentCreatedAt + `","content":"retry"}`, want: "", known: false},
+		{name: "done is a status not a type", row: `{"type":"DONE","created_at":"` + recentCreatedAt + `","content":"finished"}`, want: "running", known: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeAgyReplyFixture(t, home, tc.row+"\n")
+			state, _, known := AgyTurnState(path, home, time.Time{})
+			if known != tc.known || state != tc.want {
+				t.Fatalf("state=(%q,%t), want (%q,%t)", state, known, tc.want, tc.known)
+			}
+		})
+	}
+}
+
+func TestAgyTurnStateAgesOutErrorMessagesAfterOneMinute(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name  string
+		age   time.Duration
+		want  string
+		known bool
+	}{
+		{name: "recent error remains unknown", age: 30 * time.Second, known: false},
+		{name: "old error becomes idle", age: 61 * time.Second, want: "idle", known: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			createdAt := now.Add(-tc.age).Format(time.RFC3339Nano)
+			path := writeAgyReplyFixture(t, home, `{"type":"ERROR_MESSAGE","created_at":"`+createdAt+`","content":"retrying"}`+"\n")
+			state, _, known := AgyTurnState(path, home, time.Time{})
+			if known != tc.known || state != tc.want {
+				t.Fatalf("state=(%q,%t), want (%q,%t)", state, known, tc.want, tc.known)
+			}
+		})
+	}
+}
+
+func TestAgyTurnStateIgnoresFreshMtimeForOldCreatedAt(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	createdAt := now.Add(-3 * time.Second).Format(time.RFC3339Nano)
+	path := writeAgyReplyFixture(t, home, `{"type":"USER_INPUT","content":"task"}`+"\n"+
+		`{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"`+createdAt+`","content":"old reply"}`+"\n"+
+		`{"$set":{"lastUpdated":"fresh metadata"}}`+"\n")
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
+	state, _, ok := AgyTurnState(path, home, now.Add(-time.Second))
+	if !ok || state != "running" {
+		t.Fatalf("old created_at plus fresh file mtime state=(%q,%t), want running", state, ok)
+	}
+}
+
+func TestAgyTurnStateHandlesFastSameSecondAnswer(t *testing.T) {
+	home := t.TempDir()
+	answerAt := time.Date(2026, 12, 20, 8, 22, 12, 60_000_000, time.UTC)
+	rows := `{"type":"USER_INPUT","created_at":"2026-12-20T08:22:12Z","content":"task"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-20T08:22:12Z","content":"finished"}` + "\n"
+	path := writeAgyReplyFixture(t, home, rows)
+	state, reply, known := AgyTurnState(path, home, answerAt)
+	if !known || state != "idle" || reply != "finished" {
+		t.Fatalf("same-second snapshot=(%q,%q,%t), want (idle,finished,true)", state, reply, known)
+	}
+}
+
+func TestAgyTurnStateKeepsOldCompletionRunningWithoutNewUserInput(t *testing.T) {
+	home := t.TempDir()
+	answerAt := time.Date(2026, 12, 20, 8, 22, 12, 600_000_000, time.UTC)
+	finishedAt := time.Date(2026, 12, 20, 8, 22, 10, 200_000_000, time.UTC)
+	rows := `{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + finishedAt.Format(time.RFC3339Nano) + `","content":"old reply"}` + "\n"
+	path := writeAgyReplyFixture(t, home, rows)
+	state, _, known := AgyTurnState(path, home, answerAt)
+	if !known || state != "running" {
+		t.Fatalf("stale completion=(%q,%t), want (running,true)", state, known)
+	}
+}
+
+func TestAgyTurnStateLongTurnCanCompleteWhenUserInputIsOutsideTail(t *testing.T) {
+	home := t.TempDir()
+	answerAt := time.Date(2026, 12, 20, 8, 22, 12, 60_000_000, time.UTC)
+	finishedAt := time.Date(2026, 12, 20, 8, 22, 30, 0, time.UTC)
+	rows := `{"type":"USER_INPUT","created_at":"2026-12-20T08:22:12Z","content":"task"}` + "\n" +
+		`{"type":"OTHER","content":"` + strings.Repeat("x", TailBytes+128) + `"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + finishedAt.Format(time.RFC3339Nano) + `","content":"finished"}` + "\n"
+	path := writeAgyReplyFixture(t, home, rows)
+	state, _, known := AgyTurnState(path, home, answerAt)
+	if !known || state != "idle" {
+		t.Fatalf("long-turn snapshot=(%q,%t), want (idle,true)", state, known)
+	}
+}
+
 func TestLastAgyReplyRejectsOtherJSONLName(t *testing.T) {
 	home := t.TempDir()
 	path := writeAgyReplyFixtureNamed(t, home, "other.jsonl", `{"type":"USER_INPUT","content":"prompt"}`+"\n"+

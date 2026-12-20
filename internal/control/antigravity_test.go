@@ -28,13 +28,13 @@ func TestDeliverAntigravitySendsOnlyForFreshIdlePane(t *testing.T) {
 	cli := fakeZentty(t, home, listJSON, sendArgs, listLog)
 	t.Setenv("LIST_ARGS", listArgs)
 	writeAgyPaneRecord(t, home, cli)
-	if err := os.WriteFile(listJSON, paneJSON(testAgyPane, "Antigravity", "idle"), 0o600); err != nil {
+	if err := os.WriteFile(listJSON, paneJSON(testAgyPane, "", ""), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENT_OFFICE_HOME", home)
 	t.Setenv("ZENTTY_PANE_TOKEN", "ambient-secret-must-not-leak")
 	text := "- prompt\nwith details"
-	result := Deliver(context.Background(), Request{SessionID: testAgySession, Tool: "antigravity", Text: text})
+	result := Deliver(context.Background(), Request{SessionID: testAgySession, Tool: "antigravity", Text: text, SessionState: "idle"})
 	if !result.OK {
 		t.Fatalf("Deliver() = %+v", result)
 	}
@@ -43,7 +43,7 @@ func TestDeliverAntigravitySendsOnlyForFreshIdlePane(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := splitNUL(rawArgs)
-	want := []string{"pane", "send", "--pane-id=" + testAgyPane, "--pane-token=" + testAgyToken, "--", text}
+	want := []string{"pane", "send", "--force", "--pane-id=" + testAgyPane, "--pane-token=" + testAgyToken, "--", text}
 	if !equalStrings(args, want) {
 		t.Fatalf("send args=%q, want %q", args, want)
 	}
@@ -62,13 +62,14 @@ func TestDeliverAntigravitySendsOnlyForFreshIdlePane(t *testing.T) {
 
 func TestDeliverAntigravityNeverSendsForNonIdleOrMissingPane(t *testing.T) {
 	tests := []struct {
-		name, tool, status string
-		present            bool
-		wantReason         string
+		name, tool, status, officeState string
+		present                         bool
+		wantReason                      string
 	}{
 		{name: "starting", tool: "Antigravity", status: "starting", present: true, wantReason: "not-idle"},
 		{name: "running", tool: "Antigravity", status: "running", present: true, wantReason: "not-idle"},
-		{name: "missing agentTool", status: "idle", present: true, wantReason: "not-idle"},
+		{name: "office says running", officeState: "working", present: true, wantReason: "not-idle"},
+		{name: "missing agentTool", status: "starting", present: true, wantReason: "not-idle"},
 		{name: "missing pane", present: false, wantReason: "not-in-zentty"},
 	}
 	for _, tc := range tests {
@@ -89,7 +90,7 @@ func TestDeliverAntigravityNeverSendsForNonIdleOrMissingPane(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("AGENT_OFFICE_HOME", home)
-			got := Deliver(context.Background(), Request{SessionID: testAgySession, Tool: "antigravity", Text: "do not send"})
+			got := Deliver(context.Background(), Request{SessionID: testAgySession, Tool: "antigravity", Text: "do not send", SessionState: tc.officeState})
 			if got.OK || got.Reason != tc.wantReason {
 				t.Fatalf("Deliver() = %+v, want reason %q", got, tc.wantReason)
 			}
@@ -115,9 +116,10 @@ func TestInterruptUsesFreshPaneAndOnlySendsEscapeWhenRunning(t *testing.T) {
 		wantSend                                  bool
 	}{
 		{name: "running", tool: "Codex", status: "running", agentTool: "Codex", present: true, wantSend: true},
+		{name: "office running fallback", tool: "Antigravity", status: "", agentTool: "", present: true, wantSend: true},
 		{name: "idle", tool: "Antigravity", status: "idle", agentTool: "Antigravity", present: true, wantReason: "already-idle"},
 		{name: "starting", tool: "Claude", status: "starting", agentTool: "Claude", present: true, wantReason: "not-running"},
-		{name: "missing tool", status: "running", present: true, wantReason: "not-in-zentty"},
+		{name: "office state fallback", status: "", present: true, wantSend: true},
 		{name: "foreign tool", tool: "Claude", status: "running", agentTool: "Codex", present: true, wantReason: "not-in-zentty"},
 		{name: "missing pane", present: false, wantReason: "not-in-zentty"},
 	}
@@ -156,7 +158,11 @@ func TestInterruptUsesFreshPaneAndOnlySendsEscapeWhenRunning(t *testing.T) {
 				}
 			}
 			t.Setenv("AGENT_OFFICE_HOME", home)
-			got := Interrupt(context.Background(), Request{SessionID: sid, Tool: tool})
+			req := Request{SessionID: sid, Tool: tool}
+			if tc.status == "" && tc.wantSend {
+				req.SessionState = "working"
+			}
+			got := Interrupt(context.Background(), req)
 			if got.OK != tc.wantSend && !(tc.wantReason == "already-idle" && got.OK) || got.Reason != tc.wantReason {
 				t.Fatalf("Interrupt() = %+v", got)
 			}

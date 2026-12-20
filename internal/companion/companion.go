@@ -329,6 +329,9 @@ func (r *Runner) handleServerMessage(data []byte) {
 		Tool           string `json:"tool"`
 		Text           string `json:"text"`
 		AfterInterrupt bool   `json:"afterInterrupt"`
+		SessionState   string `json:"sessionState"`
+		NeedsYouKind   string `json:"needsYouKind"`
+		LastTurnEndAt  int64  `json:"lastTurnEndAt"`
 		TranscriptPath string `json:"transcriptPath"`
 		SinceAtMs      int64  `json:"sinceAtMs"`
 	}
@@ -348,13 +351,13 @@ func (r *Runner) handleServerMessage(data []byte) {
 			} else if (msg.Type == "deliver_prompt" && msg.Tool != "codex" && msg.Tool != "antigravity") || (msg.Type == "steer_codex" && msg.Tool != "codex") {
 				result = control.Result{Reason: "unsupported-tool"}
 			} else {
-				request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text, AfterInterrupt: msg.AfterInterrupt}
+				request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text, AfterInterrupt: msg.AfterInterrupt, SessionState: msg.SessionState, NeedsYouKind: msg.NeedsYouKind, LastTurnEndAt: msg.LastTurnEndAt}
 				if msg.Type == "steer_codex" {
 					result = control.SteerCodexDuringTurn(context.Background(), msg.SessionID, msg.Text)
 				} else if msg.Type == "interrupt" {
 					result = control.Interrupt(context.Background(), request)
 				} else {
-					request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text, AfterInterrupt: msg.AfterInterrupt}
+					request := control.Request{SessionID: msg.SessionID, Tool: msg.Tool, Text: msg.Text, AfterInterrupt: msg.AfterInterrupt, SessionState: msg.SessionState, NeedsYouKind: msg.NeedsYouKind, LastTurnEndAt: msg.LastTurnEndAt}
 					result = control.Deliver(context.Background(), request)
 				}
 			}

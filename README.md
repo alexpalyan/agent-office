@@ -54,6 +54,12 @@ make build
 
 `install-hooks` registers hooks for Claude Code, Codex, Antigravity, and Gemini CLI. `start` launches the local office; `doctor` checks the setup. `uninstall-hooks` removes Agent Office hook entries and restores a matching backup when possible.
 
+From a Zentty Worklane, `agent-office hire -a <agent> <task>` starts an agent in a new pane. Use `agent-office wait <paneId>` and `agent-office answer <paneId> -- <text>` to monitor and message it. `agent-office dismiss <paneId>` exits an Agent Office hired agent in the current Worklane, cancelling an open permission menu first and escalating to SIGTERM if it does not exit.
+
+For diagnosing `wait`, `answer`, and `dismiss` (including `agent-busy` errors from the CLI or office UI), Agent Office appends JSON lines to `$AGENT_OFFICE_HOME/logs/control.log` (`~/.agent-office/logs/control.log` by default, mode `0600`, rotated at 1 MiB to `control.log.1`). The log records pane status, error reasons, and sanitized Zentty command failures; pane tokens, office auth/HMAC tokens, and prompt/answer text are never logged.
+
+The built-in `developer` role starts Gemini with `auto_edit` and Claude with `acceptEdits`; shell commands still ask for approval. Other roles use each agent's default permission mode.
+
 The Claude Code subagent meters use a plugin mod and require Claude Code **2.1.332 or newer**. `install-hooks` installs or updates the local Agent Office marketplace plugin and configures its binary path; run `install-hooks` again after updating Agent Office to update the mod. `uninstall-hooks` removes the plugin and its private marketplace. For older Claude Code versions, use Agent Office `v0.1.0`, which uses the legacy status-line integration.
 
 Agent Office stores its data in `~/.agent-office` by default. It adds hook entries to `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/settings.json`, and `~/.gemini/config/hooks.json`. For Claude Code it also sets `statusLine` in `~/.claude/settings.json`; `uninstall-hooks` removes the Agent Office status line and restores the previous value when available. Before changing an existing config, it creates a neighboring `.agent-office.bak` backup. Keep that file if you may need to restore the previous config manually. `AGENT_OFFICE_HOME` can point the app data to another directory.

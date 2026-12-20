@@ -11,6 +11,7 @@ export interface HireOptions {
   room?: string
   cwd?: string
   worklaneId?: string
+  modelsRefreshing?: boolean
   agents: HireAgent[]
   roles: HireRole[]
 }
@@ -23,16 +24,17 @@ function hireAuthHeaders(method: 'GET' | 'POST'): Record<string, string> {
   return officeAuthHeaders({ method })
 }
 
-export async function loadHireOptions(): Promise<HireOptions> {
-  const response = await fetch(`${officeHttpBase()}/hire/options`, {
+export async function loadHireOptions(worklaneId?: string, signal?: AbortSignal): Promise<HireOptions> {
+  const query = worklaneId ? `?worklaneId=${encodeURIComponent(worklaneId)}` : ''
+  const response = await fetch(`${officeHttpBase()}/hire/options${query}`, {
     headers: hireAuthHeaders('GET'),
-    signal: AbortSignal.timeout(4000),
+    signal: signal ? AbortSignal.any([AbortSignal.timeout(4000), signal]) : AbortSignal.timeout(4000),
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   return response.json() as Promise<HireOptions>
 }
 
-export async function hireAgent(request: { agent: string; model: string; effort: string; role: string; task: string }): Promise<HireStarted> {
+export async function hireAgent(request: { agent: string; model: string; effort: string; role: string; task: string; worklaneId: string }): Promise<HireStarted> {
   const response = await fetch(`${officeHttpBase()}/hire`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...hireAuthHeaders('POST') },

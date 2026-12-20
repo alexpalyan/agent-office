@@ -10,14 +10,14 @@
  * manager's nameplate door), which goes to `landmarks` and not `connections`.
  */
 
-import { ROOMS, HUB_ROOM, OFFICE_ROOM, type RoomId, type RoomLandmark } from './rooms'
+import { ROOMS, HUB_ROOM, OFFICE_ROOM, type StaticRoomId, type RoomLandmark } from './rooms'
 
 export type PlacementMode = 'furniture' | 'door' | 'spot' | 'entry' | 'floor' | 'waypoint'
 export type SpotType = 'desk' | 'meeting-seat' | 'lounge' | 'standing' | 'water' | 'coffee'
 export type SpriteFacingDir = 'front-left' | 'front-right' | 'rear-left' | 'rear-right'
 
 /** Where a door placed in the helper leads: a room, or one of the corridor's landmarks */
-export type DoorTarget = RoomId | RoomLandmark['kind']
+export type DoorTarget = StaticRoomId | RoomLandmark['kind']
 
 /** One thing placed on the room in the helper */
 export interface PlacedItem {
@@ -48,7 +48,7 @@ export interface EditableWaypoint {
  * findSpot), and the office keeps `spot-N` because its saved layouts and the
  * desk-screen table (src/screens.ts) name its desks that way.
  */
-export const SPOT_PREFIX: Record<RoomId, string> = {
+export const SPOT_PREFIX: Record<StaticRoomId, string> = {
   'main-office': 'spot',
   corridor: 'hall',
   'meeting-room': 'meet',
@@ -66,9 +66,9 @@ const LANDMARK_LABEL: Record<RoomLandmark['kind'], string> = {
  * @param search the page's query string (`?helper&room=server-room`)
  * @returns the room named by `room=`, or the office when it is missing or not a room
  */
-export function helperRoom(search: string): RoomId {
+export function helperRoom(search: string): StaticRoomId {
   const wanted = new URLSearchParams(search).get('room')
-  return wanted !== null && Object.prototype.hasOwnProperty.call(ROOMS, wanted) ? (wanted as RoomId) : OFFICE_ROOM
+  return wanted !== null && Object.prototype.hasOwnProperty.call(ROOMS, wanted) ? (wanted as StaticRoomId) : OFFICE_ROOM
 }
 
 /**
@@ -77,9 +77,9 @@ export function helperRoom(search: string): RoomId {
  * @returns the corridor alone for the office and the side rooms; in the
  *   corridor every other room and the two landmark kinds
  */
-export function doorTargets(room: RoomId): DoorTarget[] {
+export function doorTargets(room: StaticRoomId): DoorTarget[] {
   if (room !== HUB_ROOM) return [HUB_ROOM]
-  return [...(Object.keys(ROOMS) as RoomId[]).filter(id => id !== HUB_ROOM), 'front-door', 'decor-door']
+  return [...(Object.keys(ROOMS) as StaticRoomId[]).filter(id => id !== HUB_ROOM), 'front-door', 'decor-door']
 }
 
 /**
@@ -92,7 +92,7 @@ export function doorTargetLabel(target: DoorTarget): string {
 }
 
 /** The target a placed door really has: what was chosen when that is allowed here, else the room's first choice */
-function resolveDoor(room: RoomId, item: PlacedItem): DoorTarget {
+function resolveDoor(room: StaticRoomId, item: PlacedItem): DoorTarget {
   const allowed = doorTargets(room)
   return item.doorTarget && allowed.includes(item.doorTarget) ? item.doorTarget : allowed[0]
 }
@@ -107,7 +107,7 @@ const quote = (s: string) => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'
  * @param waypoints the route editor's waypoints
  * @returns the lines, or an empty string when nothing was placed
  */
-export function exportRoomLayout(room: RoomId, placed: readonly PlacedItem[], waypoints: readonly EditableWaypoint[] = []): string {
+export function exportRoomLayout(room: StaticRoomId, placed: readonly PlacedItem[], waypoints: readonly EditableWaypoint[] = []): string {
   const furniture = placed.filter(p => p.mode === 'furniture')
   const doors = placed.filter(p => p.mode === 'door').map(p => ({ p, target: resolveDoor(room, p) }))
   const connections = doors.filter(d => d.target !== 'front-door' && d.target !== 'decor-door')

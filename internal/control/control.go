@@ -23,6 +23,34 @@ type Request struct {
 	Tool           string
 	Text           string
 	AfterInterrupt bool
+	SessionState   string
+	NeedsYouKind   string
+	LastTurnEndAt  int64
+}
+
+func officeAgentStatus(req Request) string {
+	switch req.SessionState {
+	case "working":
+		return "running"
+	case "idle":
+		return "idle"
+	case "needs-you":
+		return "needs-input"
+	}
+	if req.NeedsYouKind != "" {
+		return "needs-input"
+	}
+	if req.LastTurnEndAt > 0 {
+		return "idle"
+	}
+	return ""
+}
+
+func effectiveAgentStatus(target *paneStatus, req Request) string {
+	if target.AgentStatus != "" {
+		return target.AgentStatus
+	}
+	return officeAgentStatus(req)
 }
 
 // Result reports whether delivery was accepted by the tool.
@@ -53,10 +81,10 @@ func Interrupt(parent context.Context, req Request) Result {
 	if wantTool == "" {
 		return Result{Reason: "unsupported-tool"}
 	}
-	if !matchesZenttyTool(target.AgentTool, wantTool) {
+	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, wantTool) {
 		return Result{Reason: "not-in-zentty"}
 	}
-	switch target.AgentStatus {
+	switch effectiveAgentStatus(target, req) {
 	case "idle":
 		return Result{OK: true, Reason: "already-idle"}
 	case "running":
@@ -415,15 +443,20 @@ func codexScreenFailure(parent context.Context, fallback string) Result {
 }
 
 // InspectCodexMenu checks Zentty's status and then reads the current screen.
-func InspectCodexMenu(parent context.Context, sessionID string) (*ScreenMenu, Result) {
-	record, target, cli, result := findZenttyPane(parent, Request{SessionID: sessionID, Tool: "codex"})
+func InspectCodexMenu(parent context.Context, sessionID string, office Request) (*ScreenMenu, Result) {
+	req := office
+	req.SessionID, req.Tool = sessionID, "codex"
+	record, target, cli, result := findZenttyPane(parent, req)
 	if !result.OK {
 		return nil, result
 	}
 	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Codex") {
 		return nil, Result{Reason: "not-in-zentty"}
 	}
-	if target.AgentStatus != "needs-input" {
+	if target.AgentStatus != "" && target.AgentStatus != "needs-input" {
+		return nil, Result{Reason: "not-needs-input"}
+	}
+	if target.AgentStatus == "" && officeAgentStatus(req) == "" {
 		return nil, Result{Reason: "not-needs-input"}
 	}
 	screen, err := readCodexScreen(parent, cli, record)
@@ -442,8 +475,10 @@ func InspectCodexMenu(parent context.Context, sessionID string) (*ScreenMenu, Re
 
 // AnswerCodexMenu re-reads the pane and only presses the captured key if the
 // exact question and displayed safe options are still present.
-func AnswerCodexMenu(parent context.Context, sessionID string, expected ScreenMenu, optionLabel string) Result {
-	record, target, cli, result := findZenttyPane(parent, Request{SessionID: sessionID, Tool: "codex"})
+func AnswerCodexMenu(parent context.Context, sessionID string, expected ScreenMenu, optionLabel string, office Request) Result {
+	req := office
+	req.SessionID, req.Tool = sessionID, "codex"
+	record, target, cli, result := findZenttyPane(parent, req)
 	if !result.OK {
 		return result
 	}
@@ -576,13 +611,18 @@ func deliverAntigravity(parent context.Context, req Request) Result {
 	if !result.OK {
 		return result
 	}
-	if !matchesZenttyTool(target.AgentTool, zenttyToolName(req.Tool)) || target.AgentStatus != "idle" {
+	if (target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, zenttyToolName(req.Tool))) || effectiveAgentStatus(target, req) != "idle" {
 		return Result{Reason: "not-idle"}
 	}
 
 	sendCtx, cancelSend := context.WithTimeout(parent, 3*time.Second)
 	defer cancelSend()
-	sendCmd := exec.CommandContext(sendCtx, cli, "pane", "send", "--pane-id="+record.PaneID, "--pane-token="+record.Token, "--", req.Text)
+	args := []string{"pane", "send"}
+	if target.AgentStatus == "" {
+		args = append(args, "--force")
+	}
+	args = append(args, "--pane-id="+record.PaneID, "--pane-token="+record.Token, "--", req.Text)
+	sendCmd := exec.CommandContext(sendCtx, cli, args...)
 	sendCmd.Env = zentty.CommandEnv(record.Socket)
 	if output, err := sendCmd.CombinedOutput(); err != nil {
 		if sendCtx.Err() != nil {

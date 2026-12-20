@@ -16,8 +16,12 @@ import (
 )
 
 const (
-	agyModelsTimeout = 10 * time.Second
-	modelCacheTTL    = 10 * time.Minute
+	agyModelsTimeout     = 10 * time.Second
+	agyWaitDelay         = time.Second
+	agyWaitMargin        = 250 * time.Millisecond
+	agyModelsWaitTimeout = agyModelsTimeout + agyWaitDelay + agyWaitMargin
+	modelCacheTTL        = 10 * time.Minute
+	agyRetryDelay        = 30 * time.Second
 )
 
 var modelIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -123,8 +127,13 @@ func readAgyModels(parent context.Context, program string) ([]Model, error) {
 func readAgyModelsWithTimeout(parent context.Context, program string, timeout time.Duration) ([]Model, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, program, "models").Output()
+	cmd := exec.CommandContext(ctx, program, "models")
+	cmd.WaitDelay = agyWaitDelay
+	output, err := cmd.Output()
 	if err != nil {
+		if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+			return parseAgyModels(string(output))
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(parent.Err(), context.DeadlineExceeded) {
 			return nil, errors.New("agy models timed out")
 		}
@@ -210,11 +219,16 @@ func (s *Service) refreshCodexModels() {
 func (s *Service) scheduleAgyRefresh(force bool) {
 	now := s.deps.Now()
 	s.modelsMu.Lock()
-	if s.agyRefreshing || (!force && now.Sub(s.agyRefreshAt) < modelCacheTTL) {
+	cooldown := modelCacheTTL
+	if s.agyRefreshFailed {
+		cooldown = agyRetryDelay
+	}
+	if s.agyRefreshing || (!force && !s.agyRefreshAt.IsZero() && now.Sub(s.agyRefreshAt) < cooldown) {
 		s.modelsMu.Unlock()
 		return
 	}
 	s.agyRefreshing = true
+	s.agyRefreshDone = make(chan struct{})
 	s.modelsMu.Unlock()
 	go s.refreshAgyModels()
 }
@@ -223,15 +237,62 @@ func (s *Service) refreshAgyModels() {
 	ctx, cancel := context.WithTimeout(context.Background(), agyModelsTimeout)
 	models, err := s.deps.AgyModels(ctx)
 	cancel()
-	if err != nil || len(models) < 2 {
-		s.agyWarn.Do(func() { log.Printf("[hire] agy models unavailable; using Default") })
-		models = fallbackModels("agy")
+	if err == nil && len(models) < 2 {
+		err = errors.New("agy models returned no models")
 	}
 	s.modelsMu.Lock()
-	s.models["agy"] = cloneModels(models)
+	logFailure := false
+	if err != nil {
+		s.agyRefreshFailed = true
+		s.agyRefreshErr = err
+		if !s.agyModelsLoaded {
+			s.models["agy"] = fallbackModels("agy")
+		}
+		if !s.agyFailureLogged {
+			s.agyFailureLogged = true
+			logFailure = true
+		}
+	} else {
+		s.models["agy"] = cloneModels(models)
+		s.agyModelsLoaded = true
+		s.agyRefreshFailed = false
+		s.agyRefreshErr = nil
+		s.agyFailureLogged = false
+	}
 	s.agyRefreshAt = s.deps.Now()
 	s.agyRefreshing = false
+	if logFailure {
+		log.Printf("[hire] agy models refresh failed; retaining cached models: %v", err)
+	}
+	if s.agyRefreshDone != nil {
+		close(s.agyRefreshDone)
+		s.agyRefreshDone = nil
+	}
 	s.modelsMu.Unlock()
+}
+
+// WaitForAgyModels waits for the refresh already scheduled by NewService.
+// It returns an error only when no last-known-good list is available.
+func (s *Service) WaitForAgyModels(ctx context.Context) error {
+	waitCtx, cancel := context.WithTimeout(ctx, agyModelsWaitTimeout)
+	defer cancel()
+	s.modelsMu.RLock()
+	done := s.agyRefreshDone
+	refreshing := s.agyRefreshing
+	s.modelsMu.RUnlock()
+	if refreshing && done != nil {
+		select {
+		case <-done:
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		}
+	}
+	s.modelsMu.RLock()
+	defer s.modelsMu.RUnlock()
+	if !s.agyModelsLoaded && s.agyRefreshErr != nil {
+		return s.agyRefreshErr
+	}
+	return nil
 }
 
 func (s *Service) modelsFor(agentID string) []Model {

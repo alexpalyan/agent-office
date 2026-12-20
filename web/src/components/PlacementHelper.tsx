@@ -22,7 +22,7 @@
 
 import React, { useState, useRef, useCallback } from 'react'
 import { ASSETS } from '../assets'
-import { ROOMS, ROOM_IDS, OFFICE_ROOM, HUB_ROOM, type RoomId } from '../rooms'
+import { ROOMS, ROOM_IDS, OFFICE_ROOM, HUB_ROOM, type StaticRoomId } from '../rooms'
 import { DRAWN_ROOMS } from '../roomAccess'
 import RoomBackdrop from './RoomBackdrop'
 import {
@@ -47,10 +47,10 @@ type Backdrop = 'day' | 'night' | 'placeholder'
 const SIZER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4800' height='3584'/%3E"
 
 /** The backdrop a room opens on: its art when it has some, the placeholder otherwise */
-const defaultBackdrop = (room: RoomId): Backdrop => (DRAWN_ROOMS.includes(room) ? 'day' : 'placeholder')
+const defaultBackdrop = (room: StaticRoomId): Backdrop => (DRAWN_ROOMS.includes(room) ? 'day' : 'placeholder')
 
 /** A room's waypoints as the route editor holds them (copies, so edits never touch rooms.ts's own) */
-const waypointsOf = (room: RoomId): EditableWaypoint[] =>
+const waypointsOf = (room: StaticRoomId): EditableWaypoint[] =>
   (ROOMS[room].waypoints ?? []).map(wp => ({ ...wp, connections: [...wp.connections] }))
 
 const AVAILABLE_SPRITES = Object.entries(ASSETS).filter(
@@ -68,7 +68,7 @@ const SPOT_COLORS: Record<SpotType, string> = {
 
 const PlacementHelper: React.FC = () => {
   // The room being placed: `?room=` picks it, the toolbar changes it
-  const [room, setRoom] = useState<RoomId>(() => helperRoom(window.location.search))
+  const [room, setRoom] = useState<StaticRoomId>(() => helperRoom(window.location.search))
   const [backdrop, setBackdrop] = useState<Backdrop>(() => defaultBackdrop(helperRoom(window.location.search)))
   // Why: a room's art can be asked for before its files are in public/rooms;
   // the placeholder stands in rather than a broken picture
@@ -234,7 +234,7 @@ const PlacementHelper: React.FC = () => {
 
   // Why everything is cleared: placed items, routes and facing overrides are
   // positions on one room's picture and mean nothing on another's
-  const changeRoom = (next: RoomId) => {
+  const changeRoom = (next: StaticRoomId) => {
     setRoom(next)
     setBackdrop(defaultBackdrop(next))
     setArtMissing(false)
@@ -296,7 +296,7 @@ const PlacementHelper: React.FC = () => {
           <span style={{ color: '#666' }}>Room:</span>
           <select
             value={room}
-            onChange={e => changeRoom(e.target.value as RoomId)}
+            onChange={e => changeRoom(e.target.value as StaticRoomId)}
             aria-label="Room to place"
             style={{ background: '#222', color: '#ddd', border: '1px solid #444', padding: '2px 4px', fontSize: 10 }}
           >

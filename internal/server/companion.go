@@ -67,13 +67,25 @@ func NewCompanionHub() *CompanionHub {
 }
 
 // DeliverPrompt asks the authenticated companion for origin to deliver text to a local session.
-func (h *CompanionHub) DeliverPrompt(ctx context.Context, origin, scopedSessionID, tool, text string, afterInterrupt bool) control.Result {
-	return h.requestControl(ctx, origin, scopedSessionID, tool, "deliver_prompt", map[string]any{"text": text, "afterInterrupt": afterInterrupt}, 20*time.Second)
+func (h *CompanionHub) DeliverPrompt(ctx context.Context, origin, scopedSessionID, tool, text string, afterInterrupt bool, main state.SessionMain) control.Result {
+	extra := map[string]any{"text": text, "afterInterrupt": afterInterrupt}
+	addOfficeState(extra, main)
+	return h.requestControl(ctx, origin, scopedSessionID, tool, "deliver_prompt", extra, 20*time.Second)
 }
 
 // InterruptSession asks the owning companion to send Escape to a local pane.
-func (h *CompanionHub) InterruptSession(ctx context.Context, origin, scopedSessionID, tool string) control.Result {
-	return h.requestControl(ctx, origin, scopedSessionID, tool, "interrupt", nil, 10*time.Second)
+func (h *CompanionHub) InterruptSession(ctx context.Context, origin, scopedSessionID, tool string, main state.SessionMain) control.Result {
+	extra := map[string]any{}
+	addOfficeState(extra, main)
+	return h.requestControl(ctx, origin, scopedSessionID, tool, "interrupt", extra, 10*time.Second)
+}
+
+func addOfficeState(extra map[string]any, main state.SessionMain) {
+	extra["sessionState"] = main.State
+	extra["lastTurnEndAt"] = main.LastTurnEndAt
+	if main.NeedsYou != nil {
+		extra["needsYouKind"] = main.NeedsYou.Kind
+	}
 }
 
 // SteerCodexDuringTurn asks the owning companion to perform screen-checked Codex steering.

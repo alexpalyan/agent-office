@@ -66,6 +66,101 @@ func TestClaudeHookRecordsAndRemovesZenttyPane(t *testing.T) {
 	}
 }
 
+func TestGeminiRelayStoresOnlyValidatedTranscriptForHiredPaneBeforeOfficeRunGate(t *testing.T) {
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	officeHome := filepath.Join(t.TempDir(), "office")
+	if err := os.MkdirAll(filepath.Join(officeHome, "hired"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pane := "pn_12345678-1234-1234-1234-123456789abc"
+	recordPath := filepath.Join(officeHome, "hired", pane+".json")
+	initial := `{"agent":"gemini","worklaneId":"wl_12345678-1234-1234-1234-123456789abc","pid":2,"agentPid":3,"bootTime":"2026-12-16T00:00:00Z","createdAt":"2026-12-16T00:00:00Z","transcriptPath":""}`
+	if err := os.WriteFile(recordPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(userHome, ".gemini", "tmp", "synthetic-project", "chats", "session-synthetic.jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcriptPath, []byte(`{"id":"synthetic","type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_HIRED", "1")
+	t.Setenv("AGENT_OFFICE_RUN", "1")
+	t.Setenv("ZENTTY_PANE_ID", pane)
+	c := &Client{HomeDir: officeHome}
+	var output bytes.Buffer
+	RunRelay(c, "gemini", "SessionStart", strings.NewReader(`{"transcript_path":`+quoteJSON(transcriptPath)+`}`), &output)
+	var got struct {
+		Agent          string `json:"agent"`
+		TranscriptPath string `json:"transcriptPath"`
+	}
+	data, err := os.ReadFile(recordPath)
+	if err != nil || json.Unmarshal(data, &got) != nil {
+		t.Fatalf("updated hired record: %v", err)
+	}
+	if got.Agent != "gemini" || got.TranscriptPath != transcriptPath {
+		t.Fatalf("updated record=%#v", got)
+	}
+
+	if err := os.WriteFile(recordPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	RunRelay(c, "gemini", "SessionStart", strings.NewReader(`{"transcript_path":`+quoteJSON(transcriptPath)+`}`), &output)
+	data, err = os.ReadFile(recordPath)
+	if err != nil || json.Unmarshal(data, &got) != nil || got.TranscriptPath != "" {
+		t.Fatalf("non-hired Gemini changed hired record: record=%#v err=%v", got, err)
+	}
+}
+
+func TestGeminiRelayIgnoresForeignOrSymlinkTranscriptPath(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("symlink fixture is Unix-only")
+	}
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	officeHome := filepath.Join(t.TempDir(), "office")
+	if err := os.MkdirAll(filepath.Join(officeHome, "hired"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pane := "pn_12345678-1234-1234-1234-123456789abc"
+	recordPath := filepath.Join(officeHome, "hired", pane+".json")
+	initial := `{"agent":"gemini","worklaneId":"wl_12345678-1234-1234-1234-123456789abc","pid":2,"agentPid":3,"bootTime":"2026-12-16T00:00:00Z","createdAt":"2026-12-16T00:00:00Z","transcriptPath":""}`
+	if err := os.WriteFile(recordPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "session-foreign.jsonl")
+	if err := os.WriteFile(outside, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(userHome, ".gemini", "tmp", "synthetic-project", "chats", "session-link.jsonl")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Setenv("AGENT_OFFICE_HIRED", "1")
+	t.Setenv("AGENT_OFFICE_RUN", "1")
+	t.Setenv("ZENTTY_PANE_ID", pane)
+	c := &Client{HomeDir: officeHome}
+	for _, transcriptPath := range []string{outside, link} {
+		payload, _ := json.Marshal(map[string]string{"transcript_path": transcriptPath})
+		RunRelay(c, "gemini", "SessionStart", strings.NewReader(string(payload)), &bytes.Buffer{})
+	}
+	data, err := os.ReadFile(recordPath)
+	if err != nil || strings.Contains(string(data), "session-") {
+		t.Fatalf("invalid transcript path was stored: %s, %v", data, err)
+	}
+}
+
+func quoteJSON(value string) string {
+	b, _ := json.Marshal(value)
+	return string(b)
+}
+
 func TestCodexRelayRecordsNamespacedSessionOnlyWithValidZenttyEnv(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENT_OFFICE_RUN", "")

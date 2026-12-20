@@ -44,12 +44,14 @@
  */
 
 import { Agent, AgentScene, type EffectKind, OfficeEvent, Position, SignalEvent, SnapshotAgent, ServerHealth, SessionInfo, SessionMain, MainState, NeedsYou, AGENT_CONFIGS } from './types'
-import { ROOMS, AgentSpot, HUB_ROOM, OFFICE_ROOM, getFreeSpot, type RoomId } from './rooms'
+import { ROOMS, AgentSpot, HUB_ROOM, OFFICE_ROOM, doorTo, getFreeSpot, type RoomId } from './rooms'
 import {
   beginTransfer, stepTransfer, settleTransfer, planRoomMoves, heldSpotIds, roomOf, inOffice,
   FRONT_DOOR, standInside, type Transfer,
 } from './roomTransfer'
 import { LUNCH_ROOM, SERVER_ROOM } from './roomRules'
+import type { RoomCatalog } from './roomCatalog'
+import { findSpotInRoom, getFreeSpotInRoom, getRoom, isOfficeLayoutRoom, worklaneRoomId } from './roomCatalog'
 import {
   mainId, isMainAgent, isFreeMain, isHardNeedsYou, needsYouLabel, agentStateFor,
   completionStats, summarise, projectFromCwd, countRunningTasks,
@@ -233,6 +235,8 @@ export interface OfficeEnv {
    * below asks this first.
    */
   openRooms?: ReadonlySet<RoomId>
+  /** Static rooms plus the active and draining Worklane room definitions. */
+  roomCatalog?: RoomCatalog
 }
 
 /** Internal actions the wiring schedules on the reducer's behalf */
@@ -243,6 +247,7 @@ export type OfficeAction =
   | { type: 'shout_over'; seq: number }
   /** The person picked a room on the stage (floor plan, door): the boss walks there (back to his desk for the office) */
   | { type: 'boss_go'; room: RoomId }
+  | { type: 'worklane_catalog'; worklaneIds: string[] }
   /**
    * session_ended's grace is over: that session's Claude clocks out. `endedAt`
    * is the end it was scheduled for (the timer is never cancelled), so the
@@ -273,7 +278,7 @@ export type OfficeEffect =
   | { kind: 'sfx'; sfx: SfxName }
   /** Window / title-bar prefix: '✋ ' while any session needs a person, '' once none does */
   | { kind: 'title'; prefix: string }
-  | { kind: 'furniture'; id: string; state: string }
+  | { kind: 'furniture'; id: string; state: string; room?: RoomId }
   /** Dispatch `action` again after `delayMs` (deferred departures, A2A visits) */
   | { kind: 'schedule'; action: OfficeAction; delayMs: number }
   | { kind: 'typing'; sender: string | null }
@@ -324,10 +329,64 @@ function occupiedSpotIds(agents: Agent[]): Set<string> {
 }
 
 /** The filing cabinet for browsing roles when it is free, otherwise the first free desk */
-export function pickSpot(agents: Agent[], role: string): AgentSpot | null {
-  const taken = occupiedSpotIds(agents)
-  if (FILING_ROLES.has(role) && FILING_SPOT !== null && !taken.has(FILING_SPOT.id)) return FILING_SPOT
-  return MAIN_ROOM.agentSpots.find(s => s.type === 'desk' && !taken.has(s.id)) ?? null
+export function pickSpot(agents: Agent[], role: string, worklaneId?: string, catalog?: RoomCatalog): AgentSpot | null {
+  return pickSpotInRoom(agents, role, worklaneId, catalog)
+}
+
+function pickSpotInRoom(agents: Agent[], role: string, worklaneId: string | undefined, catalog?: RoomCatalog): AgentSpot | null {
+  const roomId = worklaneId && catalog?.has(worklaneRoomId(worklaneId)) ? worklaneRoomId(worklaneId) : OFFICE_ROOM
+  const occupants = agents.filter(agent => agent.assignedRoom === roomId && agent.state !== 'completed')
+  const taken = new Set(occupants.map(agent => agent.assignedSpotId).filter((id): id is string => !!id))
+  // The boss's desk is reserved in every physical office room.
+  taken.add('spot-1')
+  const room = getRoom(roomId, catalog)
+  const filing = room.agentSpots.find(spot => spot.type === 'filing')
+  if (FILING_ROLES.has(role) && filing && !taken.has(filing.id)) return filing
+  return room.agentSpots.find(spot => spot.type === 'desk' && !taken.has(spot.id)) ?? null
+}
+
+function assignSessionWorklane(state: OfficeState, sessionId: string, worklaneId: string | undefined, env: OfficeEnv): OfficeState {
+  let cur = state
+  for (const agent of state.agents) {
+    if (agent.sessionId === sessionId && agent.id !== BOSS_ID) cur = assignAgentWorklane(cur, agent.id, worklaneId, env)
+  }
+  return cur
+}
+
+function assignAgentWorklane(state: OfficeState, agentId: string, worklaneId: string | undefined, env: OfficeEnv): OfficeState {
+  const agent = state.agents.find(candidate => candidate.id === agentId)
+  if (!agent || agent.id === BOSS_ID) return state
+  const roomId = worklaneId && env.roomCatalog?.has(worklaneRoomId(worklaneId)) ? worklaneRoomId(worklaneId) : OFFICE_ROOM
+  if (agent.worklaneId === worklaneId && agent.assignedRoom === roomId && findSpotInRoom(roomId, agent.assignedSpotId, env.roomCatalog)) return state
+  const spot = agent.assignedRoom === roomId
+    ? findSpotInRoom(roomId, agent.assignedSpotId, env.roomCatalog)?.spot
+    : pickSpotInRoom(state.agents.filter(other => other.id !== agent.id), agent.role, worklaneId, env.roomCatalog)
+  if (!spot) return state
+  const target = { x: spot.x, y: spot.y }
+  const updated: Agent = { ...agent, worklaneId, assignedRoom: roomId, assignedSpotId: spot.id, deskPosition: target, spriteFacing: spot.spriteFacing ?? agent.spriteFacing }
+  let next: Agent = updated
+  let nextMeta = state.meta[agent.id] ?? newMeta(env.now)
+  if (roomId !== agent.assignedRoom && isOfficeLayoutRoom(agent.room, env.roomCatalog)) {
+    const moving = beginTransfer(updated, roomId, target, 'return', env)
+    next = { ...moving.agent, state: 'changing-room', statusText: t('ui.office.backToMyDesk') }
+    nextMeta = { ...nextMeta, transfer: moving.transfer, sentTo: undefined }
+  }
+  return { ...state, agents: state.agents.map(current => current.id === agent.id ? next : current), meta: { ...state.meta, [agent.id]: nextMeta } }
+}
+
+function seatKnownWorklaneAgents(state: OfficeState, activeIds: ReadonlySet<string>, env: OfficeEnv): OfficeState {
+  let cur = state
+  const visitedSessions = new Set<string>()
+  for (const agent of state.agents) {
+    if (!agent.worklaneId || !activeIds.has(agent.worklaneId) || agent.id === BOSS_ID) continue
+    if (!env.roomCatalog?.has(worklaneRoomId(agent.worklaneId))) continue
+    if (agent.sessionId && !visitedSessions.has(agent.sessionId)) {
+      visitedSessions.add(agent.sessionId)
+      cur = assignSessionWorklane(cur, agent.sessionId, agent.worklaneId, env)
+    }
+    else if (agent.assignedRoom !== worklaneRoomId(agent.worklaneId)) cur = assignAgentWorklane(cur, agent.id, agent.worklaneId, env)
+  }
+  return cur
 }
 
 /**
@@ -494,6 +553,7 @@ interface SpawnFields {
   preferredSpotId?: string
   statusText?: string
   model?: string
+  worklaneId?: string
 }
 
 /**
@@ -523,10 +583,14 @@ function spawnAgent(state: OfficeState, raw: SpawnFields, env: OfficeEnv, announ
   const cfg = cfgFor(role)
   const effects: OfficeEffect[] = []
   const origin = originOf(raw.sessionId, raw.origin)
+  const worklaneId = raw.worklaneId ?? (raw.sessionId ? state.agents.find(a => a.id === mainId(raw.sessionId!))?.worklaneId : undefined)
+  const assignedRoom = worklaneId && env.roomCatalog?.has(worklaneRoomId(worklaneId)) ? worklaneRoomId(worklaneId) : OFFICE_ROOM
   const common = {
     sessionId: raw.sessionId,
     ...(origin ? { origin } : {}),
     project: raw.project,
+    worklaneId,
+    assignedRoom,
     unread: raw.unread || undefined,
     ...(raw.model ? { model: raw.model } : {}),
   }
@@ -535,14 +599,21 @@ function spawnAgent(state: OfficeState, raw: SpawnFields, env: OfficeEnv, announ
   let meta = newMeta(env.now)
   let lobby = state.lobby
 
+  const laneAgents = state.agents.filter(agent => agent.assignedRoom === assignedRoom)
   const preferred = raw.preferredSpotId
-    ? MAIN_ROOM.agentSpots.find(s => s.id === raw.preferredSpotId && !occupiedSpotIds(state.agents).has(s.id)) ?? null
+    ? getRoom(assignedRoom, env.roomCatalog).agentSpots.find(s => s.id === raw.preferredSpotId && !occupiedSpotIds(laneAgents).has(s.id)) ?? null
     : null
-  const spot = preferred ?? pickSpot(state.agents, role)
+  const spot = preferred ?? pickSpotInRoom(state.agents, role, worklaneId, env.roomCatalog)
   if (spot) {
     // hiredAt from the env clock, so the same event reduced twice gives the same agent
     const base = createAgent({ id, name, role, task, spot, hiredAt: env.now })
-    agent = { ...base, ...common, pathQueue: env.computePath(base.position, base.targetPosition) }
+    if (assignedRoom === OFFICE_ROOM) {
+      agent = { ...base, ...common, pathQueue: env.computePath(base.position, base.targetPosition, OFFICE_ROOM) }
+    } else {
+      const arriving = beginTransfer({ ...base, ...common, assignedRoom, room: HUB_ROOM, position: { ...FRONT_DOOR } }, assignedRoom, { x: spot.x, y: spot.y }, 'arrive', env)
+      agent = { ...arriving.agent, ...common, assignedRoom }
+      meta = { ...meta, transfer: arriving.transfer }
+    }
     if (raw.statusText) agent = { ...agent, statusText: raw.statusText }
     if (announce) {
       effects.push({ kind: 'msg', sender: name, role, color: cfg.color, text: task ? (env.live ? `📋 ${task}` : `starting: ${task}`) : spawnMessage() })
@@ -554,6 +625,7 @@ function spawnAgent(state: OfficeState, raw: SpawnFields, env: OfficeEnv, announ
     agent = {
       ...base,
       ...common,
+      room: assignedRoom,
       assignedSpotId: undefined,
       state: 'waiting',
       statusText: t('ui.office.waitingForDesk'),
@@ -605,7 +677,7 @@ function completeAgent(
     const boss = cfgFor(BOSS_ROLE)
     effects.push({ kind: 'msg', sender: boss.title, role: BOSS_ROLE, color: boss.color, text: bossReply(agent.name, env.random) })
   }
-  if (agent.assignedSpotId === 'spot-filing') effects.push({ kind: 'furniture', id: 'filing-1', state: 'closed' })
+  if (agent.assignedSpotId === 'spot-filing') effects.push({ kind: 'furniture', id: 'filing-1', state: 'closed', room: agent.room })
 
   let leaving: Agent = {
     ...agent,
@@ -840,6 +912,7 @@ interface SessionFields {
   model?: string
   origin?: string
   main?: SessionMain
+  worklaneId?: string
 }
 
 /**
@@ -874,7 +947,7 @@ function ensureClaude(state: OfficeState, sessionId: string, info: SessionFields
     id, name: tool ?? cfg.title, role: CLAUDE_ROLE,
     task: `${tool ?? 'Claude Code'}${project ? ` · ${project}` : ''}`,
     statusText: t('ui.office.clockedIn'),
-    sessionId, origin: originOf(sessionId, info.origin), project, model: info.model,
+    sessionId, origin: originOf(sessionId, info.origin), project, model: info.model, worklaneId: info.worklaneId,
     preferredSpotId: CLAUDE_HOME_SPOT,
   }, env, false)
   let next = r.state
@@ -1091,7 +1164,9 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
     // ── New agent spawned ──────────────────────────────────────────────────
     case 'agent_spawned': {
       const raw = action.agent ?? {}
-      return spawnAgent(state, { ...raw, sessionId: raw.sessionId ?? action.sessionId, project: raw.project ?? action.project }, env, !env.live)
+      const sessionId = raw.sessionId ?? action.sessionId
+      const main = sessionId ? state.agents.find(a => a.id === mainId(sessionId)) : undefined
+      return spawnAgent(state, { ...raw, sessionId, project: raw.project ?? action.project, worklaneId: raw.worklaneId ?? main?.worklaneId }, env, !env.live)
     }
 
     // ── Agent started working / status update ──────────────────────────────
@@ -1198,6 +1273,7 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
           task: e.task ?? a.task,
           sessionId: e.sessionId ?? a.sessionId,
           project: e.project ?? a.project,
+          worklaneId: e.sessionId ? action.sessions?.find(s => s.id === e.sessionId)?.worklaneId ?? a.worklaneId : a.worklaneId,
           unread: e.unread ?? a.unread,
         }
         if (e.status && e.state === 'working') {
@@ -1234,13 +1310,18 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
             continue
           }
           if (s.id in cur.endedSessions) cur = { ...cur, endedSessions: without(cur.endedSessions, s.id) }
-          const r = ensureClaude(cur, s.id, { project: s.project, cwd: s.cwd, model: s.model, main: s.main }, env)
+          const r = ensureClaude(cur, s.id, { project: s.project, cwd: s.cwd, model: s.model, main: s.main, worklaneId: s.worklaneId }, env)
           cur = r.state
           effects.push(...r.effects)
           if (!r.created) {
             const id = mainId(s.id)
             if (s.main) cur = applyMain(cur, id, fromServerMain(s.main), env)
-            cur = { ...cur, agents: cur.agents.map(a => (a.id === id ? { ...a, project: s.project ?? a.project, model: s.model ?? a.model } : a)) }
+          cur = { ...cur, agents: cur.agents.map(a => a.sessionId !== s.id ? a : {
+              ...a,
+              worklaneId: s.worklaneId,
+              ...(a.id === id ? { project: s.project ?? a.project, model: s.model ?? a.model } : {}),
+            }) }
+            cur = assignSessionWorklane(cur, s.id, s.worklaneId, env)
           }
         }
       }
@@ -1261,6 +1342,9 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
         const r = mcpCall(cur, e.server!, e.tool, e.sessionId, env)
         cur = r.state
         effects.push(...r.effects)
+      }
+      if (Array.isArray(action.worklanes)) {
+        cur = seatKnownWorklaneAgents(cur, new Set(action.worklanes.map(lane => lane.id)), env)
       }
       return { state: cur, effects }
     }
@@ -1400,15 +1484,26 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
       // flips it to hooked and the server sends this again with hooked: true.
       if (action.hooked === false) return none
       const base = sid in state.endedSessions ? { ...state, endedSessions: without(state.endedSessions, sid) } : state
-      const r = ensureClaude(base, sid, { project: action.project, cwd: action.cwd, model: action.model, origin: (action as { origin?: string }).origin, main: action.main }, env)
+      const r = ensureClaude(base, sid, { project: action.project, cwd: action.cwd, model: action.model, origin: (action as { origin?: string }).origin, main: action.main, worklaneId: action.worklaneId }, env)
       if (r.created) return r
       // Already here (a resume, or compaction's SessionStart): refresh what the server knows
       const id = mainId(sid)
       let cur = r.state
       if (action.main) cur = applyMain(cur, id, fromServerMain(action.main), env)
       const project = action.project ?? projectFromCwd(action.cwd)
-      cur = { ...cur, agents: cur.agents.map(a => (a.id === id ? { ...a, project: project ?? a.project, model: action.model ?? a.model } : a)) }
+      cur = { ...cur, agents: cur.agents.map(a => a.sessionId !== sid ? a : {
+        ...a,
+        worklaneId: action.worklaneId,
+        ...(a.id === id ? { project: project ?? a.project, model: action.model ?? a.model } : {}),
+      }) }
+      cur = assignSessionWorklane(cur, sid, action.worklaneId || undefined, env)
       return { state: cur, effects: r.effects }
+    }
+
+    case 'session_worklane': {
+      if (!action.sessionId) return none
+      const worklaneId = action.worklaneId || undefined
+      return { state: assignSessionWorklane(state, action.sessionId, worklaneId, env), effects: [] }
     }
 
     case 'session_ended': {
@@ -1417,12 +1512,26 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
       return endSession(state, sid, action.reason, env)
     }
 
-    // The session's registry entry changed (server/sessions.js): presence and
-    // status for the pill, which reads it from the session list — nothing for
-    // the office floor. A hooked session's Claude follows the hooks, and an
-    // unhooked session has none.
-    case 'session_registry':
-      return none
+    // A registry refresh may also carry a changed pane association. Update
+    // Worklane for every worker in the session, while model/project describe
+    // only its main thread.
+    case 'session_registry': {
+      const sid = action.sessionId
+      if (!sid) return none
+      const id = mainId(sid)
+      const project = action.project ?? projectFromCwd(action.cwd)
+      let changed = false
+      let agents = state.agents.map(a => {
+        if (a.sessionId !== sid) return a
+        const worklaneId = action.worklaneId || undefined
+        const mainFields = a.id === id ? { project: project ?? a.project, model: action.model ?? a.model } : null
+        if (a.worklaneId === worklaneId && (!mainFields || (mainFields.project === a.project && mainFields.model === a.model))) return a
+        changed = true
+        return { ...a, worklaneId, ...(mainFields ?? {}) }
+      })
+      if (!changed) return none
+      return { state: assignSessionWorklane({ ...state, agents }, sid, action.worklaneId || undefined, env), effects: [] }
+    }
 
     case 'session_claude_leave': {
       const sid = action.sessionId
@@ -1485,6 +1594,20 @@ function reduceEvent(state: OfficeState, action: OfficeAction, env: OfficeEnv): 
 
     case 'boss_go':
       return sendBoss(state, action.room, env)
+
+    case 'worklane_catalog':
+      {
+        const activeIds = new Set(action.worklaneIds)
+        const rehomed = rehomeClosedWorklanes(state, activeIds, env)
+        return { state: seatKnownWorklaneAgents(rehomed.state, activeIds, env), effects: rehomed.effects }
+      }
+
+    case 'worklanes': {
+      const activeIds = new Set((action.worklanes ?? []).map(lane => lane.id))
+      const rehomed = rehomeClosedWorklanes(state, activeIds, env)
+      return { state: seatKnownWorklaneAgents(rehomed.state, activeIds, env), effects: rehomed.effects }
+    }
+
 
     case 'session_thought': {
       const sid = action.sessionId
@@ -1736,7 +1859,7 @@ export function stepOffice(state: OfficeState, dt: number, env: OfficeEnv): Step
         changed = true
         return stepped.agent
       }
-      const settled = settleTransfer(stepped.agent, m.transfer.why, pendingStatus[agent.id], now)
+      const settled = settleTransfer(stepped.agent, m.transfer.why, pendingStatus[agent.id], now, env.roomCatalog)
       if (settled.usedPending) pendingStatus = without(pendingStatus, agent.id)
       setMeta(agent.id, { ...settled.meta, transfer: undefined })
       return settled.agent
@@ -1762,7 +1885,7 @@ export function stepOffice(state: OfficeState, dt: number, env: OfficeEnv): Step
         if (agent.state === 'new-hire' || agent.state === 'walking-to-desk') {
           if (isAtDesk || agent.state === 'new-hire') {
             setMeta(agent.id, { arrivedAtDeskAt: now, onBreak: false })
-            if (agent.assignedSpotId === 'spot-filing') effects.push({ kind: 'furniture', id: 'filing-1', state: 'open' })
+            if (agent.assignedSpotId === 'spot-filing') effects.push({ kind: 'furniture', id: 'filing-1', state: 'open', room: agent.room })
             // A worker's status that arrived while they were walking in applies now (C13)
             const pending = pendingStatus[agent.id]
             if (pending) pendingStatus = without(pendingStatus, agent.id)
@@ -1783,10 +1906,10 @@ export function stepOffice(state: OfficeState, dt: number, env: OfficeEnv): Step
           if (!m.onBreak) {
             setMeta(agent.id, { onBreak: true, breakStartedAt: now })
             if (COFFEE_SPOT !== null && agent.id !== BOSS_ID && Math.abs(position.x - COFFEE_SPOT.x) < 3 && Math.abs(position.y - COFFEE_SPOT.y) < 3) {
-              effects.push({ kind: 'furniture', id: 'coffee', state: 'on' })
+              effects.push({ kind: 'furniture', id: 'coffee', state: 'on', room: updated.room })
             }
             if (FILING_SPOT !== null && Math.abs(position.x - FILING_SPOT.x) < 3 && Math.abs(position.y - FILING_SPOT.y) < 3) {
-              effects.push({ kind: 'furniture', id: 'filing-1', state: 'open' })
+              effects.push({ kind: 'furniture', id: 'filing-1', state: 'open', room: updated.room })
             }
             updated = { ...agent, position }
           } else if (now - (m.breakStartedAt ?? now) >= BREAK_DURATION && agent.visitSpotId) {
@@ -1797,7 +1920,7 @@ export function stepOffice(state: OfficeState, dt: number, env: OfficeEnv): Step
             updated = { ...back.agent, state: 'changing-room', statusText: workMessage() }
           } else if (now - (m.breakStartedAt ?? now) >= BREAK_DURATION) {
             setMeta(agent.id, { onBreak: false, breakStartedAt: null, arrivedAtDeskAt: now })
-            effects.push({ kind: 'furniture', id: 'coffee', state: 'off' }, { kind: 'furniture', id: 'filing-1', state: 'closed' })
+            effects.push({ kind: 'furniture', id: 'coffee', state: 'off', room: agent.room }, { kind: 'furniture', id: 'filing-1', state: 'closed', room: agent.room })
             updated = walkTo({ ...agent, position }, agent.deskPosition, workMessage(), env)
             changed = true
           }
@@ -1887,28 +2010,32 @@ export function stepOffice(state: OfficeState, dt: number, env: OfficeEnv): Step
   }
 
   // Seat lobby waiters, oldest first, while desks are free (C29)
-  while (lobby.length > 0) {
-    const waiterId = lobby[0]
-    const idx = kept.findIndex(a => a.id === waiterId)
-    if (idx < 0 || kept[idx].state !== 'waiting') { lobby = lobby.slice(1); changed = true; continue }
-    // Still coming down the corridor: it is seated once it is in the office
-    if (meta[waiterId]?.transfer) break
-    const spot = pickSpot(kept, kept[idx].role)
-    if (!spot) break
-    const desk = { x: spot.x, y: spot.y }
-    kept[idx] = {
-      ...kept[idx],
-      state: 'walking-to-desk',
-      assignedSpotId: spot.id,
-      deskPosition: desk,
-      targetPosition: desk,
-      spriteFacing: spot.spriteFacing,
-      // A session's Claude keeps its main thread's line once it has one (a hand may have gone up while it waited)
-      statusText: isMainAgent(kept[idx]) && kept[idx].mainState !== undefined ? kept[idx].statusText : t('ui.office.foundDesk'),
-      pathQueue: env.computePath(kept[idx].position, desk),
+  if (lobby.length) {
+    const blockedRooms = new Set<RoomId>()
+    const waiting: string[] = []
+    for (const waiterId of lobby) {
+      const idx = kept.findIndex(a => a.id === waiterId)
+      if (idx < 0 || kept[idx].state !== 'waiting') { changed = true; continue }
+      const waiter = kept[idx]
+      const room = waiter.assignedRoom ?? OFFICE_ROOM
+      if (blockedRooms.has(room)) { waiting.push(waiterId); continue }
+      if (meta[waiterId]?.transfer) { blockedRooms.add(room); waiting.push(waiterId); continue }
+      const spot = pickSpot(kept, waiter.role, waiter.worklaneId, env.roomCatalog)
+      if (!spot) { blockedRooms.add(room); waiting.push(waiterId); continue }
+      const desk = { x: spot.x, y: spot.y }
+      kept[idx] = {
+        ...waiter,
+        state: 'walking-to-desk',
+        assignedSpotId: spot.id,
+        deskPosition: desk,
+        targetPosition: desk,
+        spriteFacing: spot.spriteFacing,
+        statusText: isMainAgent(waiter) && waiter.mainState !== undefined ? waiter.statusText : t('ui.office.foundDesk'),
+        pathQueue: env.computePath(waiter.position, desk, room),
+      }
+      changed = true
     }
-    lobby = lobby.slice(1)
-    changed = true
+    lobby = waiting
   }
 
   // Who belongs in which room (src/roomRules.ts); nothing to plan while the
@@ -1970,14 +2097,21 @@ export function sendBoss(state: OfficeState, room: RoomId, env: OfficeEnv): Offi
   const none: OfficeResult = { state, effects: [] }
   const boss = state.agents.find(a => a.id === BOSS_ID)
   if (!boss || boss.state === 'completed') return none
-  const home = room === OFFICE_ROOM
+  const home = isOfficeLayoutRoom(room, env.roomCatalog)
   if (!home && !env.openRooms?.has(room)) return none
   const m = state.meta[BOSS_ID] ?? newMeta(env.now, true)
-  if ((m.sentTo ?? OFFICE_ROOM) === room) return none
+  if (m.sentTo === room || m.transfer?.to === room || (!m.transfer && roomOf(boss) === room && boss.assignedRoom === room)) return none
 
-  const moving = home
-    ? beginTransfer(boss, OFFICE_ROOM, boss.deskPosition, 'return', env)
-    : beginTransfer(boss, room, standInside(room), 'drop-in', env)
+  let moving: { agent: Agent; transfer: Transfer }
+  if (home) {
+    const roomDef = getRoom(room, env.roomCatalog)
+    const bossSpot = roomDef.agentSpots.find(spot => spot.id === 'spot-1') ?? roomDef.agentSpots.find(spot => spot.type === 'desk')
+    const target = bossSpot ? { x: bossSpot.x, y: bossSpot.y } : boss.deskPosition
+    const atDesk = { ...boss, assignedRoom: room, assignedSpotId: bossSpot?.id ?? boss.assignedSpotId, deskPosition: target }
+    moving = beginTransfer(atDesk, room, target, 'return', env)
+  } else {
+    moving = beginTransfer(boss, room, standInside(room, env.roomCatalog), 'drop-in', env)
+  }
   const statusText = home ? t('ui.office.backToMyDesk') : offToRoom(room)
   // Why clear the break: a boss on his Red Bull run who is sent elsewhere drops it
   const meta: AgentMeta = { ...m, transfer: moving.transfer, sentTo: home ? undefined : room, wish: undefined, onBreak: false, breakStartedAt: null, arrivedAtDeskAt: null }
@@ -1989,6 +2123,34 @@ export function sendBoss(state: OfficeState, room: RoomId, env: OfficeEnv): Offi
     },
     effects: [],
   }
+}
+
+/** Send agents whose Worklane has closed back to independent Office desks. */
+function rehomeClosedWorklanes(state: OfficeState, activeIds: ReadonlySet<string>, env: OfficeEnv): OfficeResult {
+  let agents = state.agents
+  let meta = state.meta
+  let changed = false
+  for (const agent of state.agents) {
+    if (!agent.worklaneId || activeIds.has(agent.worklaneId) || agent.id === BOSS_ID) continue
+    const remaining = agents.filter(other => other.id !== agent.id)
+    const spot = pickSpotInRoom(remaining, agent.role, undefined, env.roomCatalog)
+    if (!spot) continue
+    const moving = beginTransfer({
+      ...agent,
+      worklaneId: undefined,
+      assignedRoom: OFFICE_ROOM,
+      assignedSpotId: spot.id,
+      deskPosition: { x: spot.x, y: spot.y },
+      spriteFacing: spot.spriteFacing ?? agent.spriteFacing,
+    }, OFFICE_ROOM, { x: spot.x, y: spot.y }, 'return', env)
+    agents = agents.map(current => current.id === agent.id
+      ? { ...moving.agent, state: 'changing-room' as const, statusText: t('ui.office.backToMyDesk') }
+      : current)
+    const previous = meta[agent.id] ?? newMeta(env.now)
+    meta = { ...meta, [agent.id]: { ...previous, transfer: moving.transfer, sentTo: undefined, onBreak: false, breakStartedAt: null } }
+    changed = true
+  }
+  return changed ? { state: { ...state, agents, meta }, effects: [] } : { state, effects: [] }
 }
 
 /**
@@ -2024,16 +2186,29 @@ export function bossErrandGate(state: OfficeState): 'go' | 'wait' | 'fetch' {
   const boss = state.agents.find(a => a.id === BOSS_ID)
   if (!boss) return 'fetch'
   const m = state.meta[BOSS_ID]
-  if (m?.transfer) return m.transfer.to === OFFICE_ROOM ? 'wait' : 'fetch'
-  return roomOf(boss) === OFFICE_ROOM && !m?.sentTo ? 'go' : 'fetch'
+  const officeLayout = (room: RoomId) => room === OFFICE_ROOM || room.startsWith('worklane:')
+  if (m?.transfer) return officeLayout(m.transfer.to) ? 'wait' : 'fetch'
+  return officeLayout(roomOf(boss)) && roomOf(boss) === boss.assignedRoom && !m?.sentTo ? 'go' : 'fetch'
 }
 
-/** After an event: those who went (and were not sent elsewhere since) walk back to their desks */
-export function returnAgentsFromEvent(agents: Agent[], movedIds: string[], env: OfficeEnv): Agent[] {
+/** After an event, return participants still at its target to their own desks. */
+export function returnAgentsFromEvent(
+  agents: Agent[],
+  movedIds: string[],
+  env: OfficeEnv,
+  eventTarget: Position,
+  meta: Readonly<Record<string, AgentMeta>> = {},
+): Agent[] {
   const moved = new Set(movedIds)
-  return agents.map(a => (moved.has(a.id) && a.state === 'walking-to-desk'
-    ? { ...walkTo(a, a.deskPosition, (isMainAgent(a) && a.statusText) || t('ui.office.backToWork'), env), effectKind: undefined }
-    : a))
+  return agents.map(a => {
+    if (!moved.has(a.id) || a.state === 'completed' || !inOffice(a)) return a
+    if (meta[a.id]?.transfer || meta[a.id]?.sentTo) return a
+    if (Math.abs(a.targetPosition.x - eventTarget.x) > 0.01 || Math.abs(a.targetPosition.y - eventTarget.y) > 0.01) return a
+    const keepWorking = a.state === 'working' && a.id !== BOSS_ID
+    const statusText = (isMainAgent(a) || keepWorking) && a.statusText ? a.statusText : t('ui.office.backToWork')
+    const returning = walkTo(a, a.deskPosition, statusText, env)
+    return { ...returning, state: keepWorking ? 'working' : returning.state, effectKind: undefined }
+  })
 }
 
 // ---------------------------------------------------------------------------

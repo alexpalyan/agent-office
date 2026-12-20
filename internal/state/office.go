@@ -111,6 +111,7 @@ type SessionMain struct {
 // Session represents one AI CLI session in the office.
 type Session struct {
 	ID                       string         `json:"id"`
+	WorklaneID               string         `json:"worklaneId,omitempty"`
 	Hooked                   bool           `json:"hooked"`
 	Project                  string         `json:"project,omitempty"`
 	CWD                      string         `json:"cwd,omitempty"`
@@ -214,6 +215,7 @@ type Office struct {
 	Transcript           transcript.Source
 	RemoteTranscript     func(origin, sessionID, client string) []transcript.Entry
 	RemoteAsyncQuestions func(origin, sessionID, client, transcriptPath string, sinceAtMs int64) []transcript.AsyncQuestion
+	WorklaneFor          func(sessionID string) string
 	companionBoards      map[string]TaskBoard
 	localControllable    map[string]bool
 	remoteControllable   map[string]map[string]bool
@@ -350,6 +352,7 @@ func (o *Office) IngestEvent(body map[string]any) (map[string]any, string) {
 				s.EndedAt = 0
 				s.Reason = ""
 				s.Hooked = true
+				s.WorklaneID = o.worklaneForSessionLocked(sid, body)
 				if src := clampStr(body["source"], 40); src != "" {
 					s.Source = src
 				}
@@ -1022,6 +1025,36 @@ func (o *Office) SetLocalControllableSessions(sessions map[string]string) {
 	}
 }
 
+// SetSessionWorklaneIDs refreshes session-to-worklane associations derived from
+// live Zentty panes. Missing associations are cleared (for example, after a
+// pane or its Worklane closes); remote companion sessions are never assigned.
+func (o *Office) SetSessionWorklaneIDs(worklanes map[string]string) {
+	if worklanes == nil {
+		worklanes = map[string]string{}
+	}
+	var events []map[string]any
+	nowMs := time.Now().UnixMilli()
+	o.mu.Lock()
+	for _, session := range o.sessions {
+		if session.Origin != "" {
+			continue
+		}
+		worklaneID := worklanes[session.ID]
+		if session.WorklaneID == worklaneID {
+			continue
+		}
+		session.WorklaneID = worklaneID
+		events = append(events, o.sessionEventLocked(session, "session_worklane", nowMs))
+	}
+	broadcast := o.broadcast
+	o.mu.Unlock()
+	if broadcast != nil {
+		for _, event := range events {
+			broadcast(event)
+		}
+	}
+}
+
 // SetScreenMenu updates the fallback terminal question without retaining screen contents.
 func (o *Office) SetScreenMenu(sessionID string, menu *ScreenMenu) {
 	o.mu.Lock()
@@ -1503,6 +1536,12 @@ func (o *Office) SettingsSnapshot() map[string]any {
 
 // BuildSnapshot constructs the initial WebSocket snapshot payload.
 func (o *Office) BuildSnapshot(trusted bool, uiToken string) map[string]any {
+	sessions := o.SessionsList(trusted)
+	if !trusted {
+		for i := range sessions {
+			sessions[i].WorklaneID = ""
+		}
+	}
 	var healthSnap HealthSnapshot
 	if o.Health != nil {
 		healthSnap = o.Health.Snapshot()
@@ -1543,7 +1582,7 @@ func (o *Office) BuildSnapshot(trusted bool, uiToken string) map[string]any {
 	snap := map[string]any{
 		"type":               "snapshot",
 		"activeAgents":       o.LiveAgents(),
-		"sessions":           o.SessionsList(trusted),
+		"sessions":           sessions,
 		"statuses":           o.Status.Summary(),
 		"health":             healthSnap,
 		"mcpServers":         []any{},
@@ -2411,6 +2450,7 @@ func (o *Office) touchSessionLocked(body map[string]any, nowMs int64) *Session {
 		s.EndedAt = 0
 		s.Reason = ""
 		s.Source = "resume"
+		s.WorklaneID = o.worklaneForSessionLocked(id, body)
 		s.Main = SessionMain{State: "idle", UpdatedAt: nowMs}
 		s.LastActivityAt = nowMs
 	}
@@ -2512,6 +2552,7 @@ func (o *Office) createSessionLocked(id string, body map[string]any, nowMs int64
 	}
 	s := &Session{
 		ID:             id,
+		WorklaneID:     o.worklaneForSessionLocked(id, body),
 		Hooked:         true,
 		Project:        projectName(clampStr(body["project"], 120), cwd),
 		CWD:            cwd,
@@ -2537,6 +2578,13 @@ func (o *Office) createSessionLocked(id string, body map[string]any, nowMs int64
 	o.sessions[id] = s
 	o.fillTranscriptModelLocked(s)
 	return s
+}
+
+func (o *Office) worklaneForSessionLocked(id string, body map[string]any) string {
+	if clampStr(body["origin"], 40) != "" || o.WorklaneFor == nil {
+		return ""
+	}
+	return clampStr(o.WorklaneFor(id), 80)
 }
 
 func (o *Office) fillTranscriptModelLocked(s *Session) {
@@ -2685,6 +2733,7 @@ func (o *Office) sessionEventLocked(s *Session, typ string, nowMs int64) map[str
 	return map[string]any{
 		"type":           typ,
 		"sessionId":      s.ID,
+		"worklaneId":     s.WorklaneID,
 		"hooked":         s.Hooked,
 		"project":        s.Project,
 		"cwd":            s.CWD,

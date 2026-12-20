@@ -19,7 +19,9 @@
  * not drawn shows a placeholder drawn in code (src/components/RoomBackdrop.tsx).
  */
 
-import { ROOMS, ROOM_IDS, HUB_ROOM, OFFICE_ROOM, type RoomId } from './rooms'
+import { ROOM_IDS, HUB_ROOM, OFFICE_ROOM, type RoomId } from './rooms'
+import type { RoomCatalog } from './roomCatalog'
+import { getRoom, isOfficeLayoutRoom } from './roomCatalog'
 
 /**
  * The rooms whose day and night backgrounds are in public/rooms. Add a room's
@@ -58,14 +60,14 @@ export function openRoomSet(drawn: readonly RoomId[] = DRAWN_ROOMS, previewAll =
  * @param id the room (not the office: its pictures are chosen in src/officeArt.ts)
  * @returns the four paths under public/, or an empty list for the office
  */
-export function roomArtFiles(id: RoomId): string[] {
-  if (id === OFFICE_ROOM) return []
-  const room = ROOMS[id]
+export function roomArtFiles(id: RoomId, catalog?: RoomCatalog): string[] {
+  if (isOfficeLayoutRoom(id, catalog)) return []
+  const room = getRoom(id, catalog)
   return [room.background.day, room.background.night]
 }
 
 /** The day and night pictures to show for a room other than the office. */
-export function roomArt(id: RoomId, drawn: readonly RoomId[] = DRAWN_ROOMS): { day: string; night: string } | null {
-  if (id === OFFICE_ROOM || !drawn.includes(id)) return null
-  return ROOMS[id].background
+export function roomArt(id: RoomId, drawn: readonly RoomId[] = DRAWN_ROOMS, catalog?: RoomCatalog): { day: string; night: string } | null {
+  if (isOfficeLayoutRoom(id, catalog) || !drawn.includes(id)) return null
+  return getRoom(id, catalog).background
 }
