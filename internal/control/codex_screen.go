@@ -37,8 +37,8 @@ type ScreenMenu struct {
 	Options  []ScreenOption `json:"options"`
 }
 
-// Codex screens read by older control paths may omit the status bullet; only
-// the traditional Working title is accepted without a marker.
+// Codex running status lines have an optional bullet, arbitrary title, and a
+// timer with the interrupt hint; a background-terminal suffix may follow.
 var codexRunningStatusPattern = regexp.MustCompile(`^(?:[•◦●]\s*)?.+\(\s*(?:\d+h(?:\s+\d+m)?(?:\s+\d+s)?|\d+m(?:\s+\d+s)?|\d+s)\s*[•·]\s*esc to interrupt\s*\)(?:\s*[•·]\s+.+)?$`)
 
 // ParseCodexScreen recognizes only the Codex screen states safe for stage-one
