@@ -1349,6 +1349,18 @@ func lastReply(p targetPane, screen string) string {
 		_, reply, _ := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC(), p.LastAnswerAt)
 		return reply
 	}
+	if normalizeAgent(p.Agent) == "agy" {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			sessionID := p.SessionID
+			if sessionID == "" {
+				sessionID = sessionForPane(p.ID)
+			}
+			if path := agyTranscriptPath(sessionID, home); path != "" {
+				return transcript.LastAgyReply(path, home)
+			}
+		}
+	}
 	if p.SessionID != "" {
 		home, err := os.UserHomeDir()
 		if err == nil {
@@ -1366,40 +1378,9 @@ func lastReply(p targetPane, screen string) string {
 					}
 					return nil
 				})
-			case "agy":
-				conversation := strings.TrimPrefix(p.SessionID, "antigravity:")
-				root := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
-				seen := 0
-				_ = filepath.WalkDir(root, func(path string, d os.DirEntry, e error) error {
-					if e != nil {
-						return nil
-					}
-					seen++
-					if seen > 20000 {
-						return filepath.SkipAll
-					}
-					if d.IsDir() {
-						return nil
-					}
-					name := d.Name()
-					if name != "transcript.jsonl" && name != "transcript_full.jsonl" {
-						return nil
-					}
-					rel, _ := filepath.Rel(root, path)
-					if conversation != "" && (strings.Contains(rel, conversation) || strings.HasSuffix(filepath.Dir(path), conversation)) {
-						paths = append(paths, path)
-					}
-					return nil
-				})
 			}
 			sort.Strings(paths)
 			for i := len(paths) - 1; i >= 0; i-- {
-				if normalizeAgent(p.Agent) == "agy" {
-					if reply := transcript.LastAgyReply(paths[i], home); reply != "" {
-						return reply
-					}
-					continue
-				}
 				entries := transcriptRead(paths[i], home, p.Agent)
 				if entries != "" {
 					return entries
@@ -1696,7 +1677,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 		codex := strings.EqualFold(agent, "codex")
 		force := p.RawAgentStatus == "" && (p.HiredRecord || strings.EqualFold(agent, "claude") && p.StateSource == "transcript" && p.Status == "idle")
-		if p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini")) {
+		if p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
 			at := time.Now().UTC()
 			if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, at) {
 				return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")

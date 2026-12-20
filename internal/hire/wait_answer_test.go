@@ -450,6 +450,93 @@ func TestHiredGeminiResolverUsesTranscriptBeforeZentty(t *testing.T) {
 	}
 }
 
+func TestHiredAgyResolverUsesSessionTranscriptAndScreenMenu(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sessionID := "antigravity:synthetic-conversation"
+	path := agyTranscriptPath(sessionID, home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"USER_INPUT","content":"task"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"finished"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-3 * time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	p := targetPane{ID: testHiredPane, Agent: "Antigravity", SessionID: sessionID, AgentPID: os.Getpid(), HiredRecord: true, Status: "running", RawAgentStatus: "running"}
+	if got := resolveHiredAgentState(&p, "plain"); got != "idle" || p.StateSource != "transcript" {
+		t.Fatalf("state=%q source=%q, want idle from transcript", got, p.StateSource)
+	}
+	if got := lastReply(p, "plain"); got != "finished" {
+		t.Fatalf("lastReply=%q, want transcript reply", got)
+	}
+	menu := "Tool\ntool:update_steps\n\nGrant requested permission?\n> 1. Yes, grant permission\n  2. No, deny permission\n\n↑/↓ Navigate · tab Amend\nesc to cancel"
+	if got := resolveHiredAgentState(&p, menu); got != "needs-input" || p.StateSource != "screen" {
+		t.Fatalf("menu state=%q source=%q, want needs-input from screen", got, p.StateSource)
+	}
+}
+
+func TestRunAnswerPersistsLastAnswerAtForAgy(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sessionID := "antigravity:synthetic-conversation"
+	path := agyTranscriptPath(sessionID, home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"USER_INPUT","content":"old task"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"old reply"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-3 * time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneRecord(home, testHiredPane, hiredPaneRecord{
+		Agent: "agy", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(),
+		BootTime: boot, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "zentty")
+	status := filepath.Join(dir, "status")
+	calls := filepath.Join(dir, "calls")
+	if err := os.WriteFile(status, []byte("idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Antigravity","agentStatus":"%%s","sessionId":"%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") printf 'Antigravity ready\n' ;;
+  "pane send") echo sent >> %q; printf running > %q ;;
+  *) exit 0 ;;
+esac
+`, testHiredPane, testHiredWL, k6Token, sessionID, status, testHiredPane, testHiredWL, calls, status)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, "agy", "", 0, "continue", false, false, home); err != nil {
+		t.Fatalf("RunAnswer: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), testHiredPane+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record hiredPaneRecord
+	if json.Unmarshal(data, &record) != nil || record.LastAnswerAt.IsZero() {
+		t.Fatalf("AGY LastAnswerAt was not persisted: %+v", record)
+	}
+}
+
 func TestCodexTranscriptPathStripsSessionPrefixAndIgnoresOldCompletion(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

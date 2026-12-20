@@ -30,6 +30,37 @@ func TestLastAgyReplyAcceptsTranscriptFull(t *testing.T) {
 	}
 }
 
+func TestAgyTurnStateUsesFinalValidatedTranscriptRow(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name    string
+		rows    string
+		age     time.Duration
+		answer  time.Duration
+		want    string
+		wantRep string
+	}{
+		{name: "planner response completes", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","content":"ready"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "idle", wantRep: "ready"},
+		{name: "done completes", rows: `{"type":"DONE","content":"ready"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "idle"},
+		{name: "tool call is running", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","content":"working","tool_calls":[{"name":"Read"}]}` + "\n", age: time.Second, answer: 2 * time.Second, want: "running", wantRep: "working"},
+		{name: "user input is running", rows: `{"type":"USER_INPUT","content":"continue"}` + "\n", age: time.Second, answer: 2 * time.Second, want: "running"},
+		{name: "stale completion is running", rows: `{"type":"USER_INPUT","content":"task"}` + "\n" + `{"type":"PLANNER_RESPONSE","content":"old reply"}` + "\n", age: 3 * time.Second, answer: time.Second, want: "running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeAgyReplyFixture(t, home, tc.rows)
+			modified := now.Add(-tc.age)
+			if err := os.Chtimes(path, modified, modified); err != nil {
+				t.Fatal(err)
+			}
+			state, reply, ok := AgyTurnState(path, home, now.Add(-tc.answer))
+			if !ok || state != tc.want || reply != tc.wantRep {
+				t.Fatalf("snapshot=(%q,%q,%t), want (%q,%q,true)", state, reply, ok, tc.want, tc.wantRep)
+			}
+		})
+	}
+}
+
 func TestLastAgyReplyRejectsOtherJSONLName(t *testing.T) {
 	home := t.TempDir()
 	path := writeAgyReplyFixtureNamed(t, home, "other.jsonl", `{"type":"USER_INPUT","content":"prompt"}`+"\n"+

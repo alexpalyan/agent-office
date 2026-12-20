@@ -87,6 +87,18 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 					return p.Status
 				}
 			}
+		case "agy":
+			if p.SessionID == "" {
+				p.SessionID = sessionForPane(p.ID)
+			}
+			if home, err := os.UserHomeDir(); err == nil {
+				if path := agyTranscriptPath(p.SessionID, home); path != "" {
+					if state, _, known := transcript.AgyTurnState(path, home, p.LastAnswerAt); known {
+						p.StateSource, p.Status = "transcript", state
+						return p.Status
+					}
+				}
+			}
 		}
 	}
 	if p.RawAgentStatus != "" {
@@ -99,6 +111,14 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 	}
 	p.StateSource = "zentty"
 	return p.Status
+}
+
+func agyTranscriptPath(sessionID, home string) string {
+	conversation := strings.TrimPrefix(sessionID, "antigravity:")
+	if home == "" || conversation == "" || conversation == "." || conversation == ".." || filepath.Base(conversation) != conversation {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "brain", conversation, ".system_generated", "logs", "transcript.jsonl")
 }
 
 func hiredScreenTurnState(agent, screen string) string {
