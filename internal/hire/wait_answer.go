@@ -830,6 +830,9 @@ func readTargetWithHired(ctx context.Context, cli, socket, wl, pane, homeDir str
 		return target, err
 	}
 	target.AgentPID = record.AgentPID
+	if target.SessionID == "" {
+		target.SessionID = record.SessionID
+	}
 	target.TranscriptPath = record.TranscriptPath
 	target.LastAnswerAt = record.LastAnswerAt
 	target.TranscriptRoot = homeDir
@@ -844,8 +847,17 @@ func readTargetWithHired(ctx context.Context, cli, socket, wl, pane, homeDir str
 }
 
 func knownPaneRecord(homeDir, pane, worklaneID string) bool {
-	if homeDir == "" || pane == "" || worklaneID == "" {
+	if homeDir == "" || !paneIDRE.MatchString(pane) || !worklaneRE.MatchString(worklaneID) {
 		return false
+	}
+	client, err := hiredStateClient(homeDir)
+	if err == nil {
+		if stored, getErr := client.GetHired(pane); getErr == nil {
+			record := hiredFromState(stored)
+			if record.WorklaneID == worklaneID && validHiredRecordFields(pane, record, time.Now().UTC()) {
+				return true
+			}
+		}
 	}
 	records, err := zentty.ReadPaneRecords(filepath.Join(homeDir, zentty.DirName))
 	if err != nil {
@@ -856,22 +868,7 @@ func knownPaneRecord(homeDir, pane, worklaneID string) bool {
 			return true
 		}
 	}
-	if !paneIDRE.MatchString(pane) {
-		return false
-	}
-	client, err := hiredStateClient(homeDir)
-	if err != nil {
-		return false
-	}
-	stored, err := client.GetHired(pane)
-	if err != nil {
-		return false
-	}
-	record := hiredFromState(stored)
-	if record.WorklaneID != worklaneID {
-		return false
-	}
-	return validHiredRecordFields(pane, record, time.Now().UTC())
+	return false
 }
 
 func sessionForPane(pane string) string {

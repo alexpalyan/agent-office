@@ -178,7 +178,7 @@ func TestRunAnswerEmptyAgentStatusLogsEmptyFieldsAndReturnsAgentBusy(t *testing.
 	for i := 1; i <= 15; i++ {
 		screenLines = append(screenLines, fmt.Sprintf("history line %d %s", i, strings.Repeat("a", 220)))
 	}
-	screenLines = append(screenLines, "› Ask Codex to do anything", "  GPT-5.6 · esc to interrupt")
+	screenLines = append(screenLines, "• Working (3s · esc to interrupt)", "› Ask Codex to do anything", "  GPT-5.6 · esc to interrupt")
 	if err := os.WriteFile(screenFile, []byte(strings.Join(screenLines, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +521,7 @@ func TestRunDismissAndRunWaitControlLog(t *testing.T) {
 case "$1 $2" in
   "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Codex","agentStatus":"running"}]\n' ;;
   "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
-  "pane read") printf '  Working (esc to interrupt)\n› Ask Codex to do anything\n  GPT-5.6\n' ;;
+  "pane read") printf '• Working (3s · esc to interrupt)\n› Ask Codex to do anything\n  GPT-5.6\n' ;;
   *) exit 0 ;;
 esac
 `, testLogPane, testLogWorklane, testLogToken, testLogPane, testLogWorklane)

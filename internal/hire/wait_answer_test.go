@@ -1229,6 +1229,63 @@ esac
 	}
 }
 
+func TestHiredCodexWithoutPaneRecordUsesEmptyScreenForWaitAnswerAndHired(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	const pane = "pn_44444444-4444-4444-4444-444444444444"
+	const worklane = "wl_44444444-4444-4444-4444-444444444444"
+	home := t.TempDir()
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneForTest(t, home, pane, hiredPaneRecord{Agent: "codex", WorklaneID: worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	marker := filepath.Join(tmp, "submitted")
+	calls := filepath.Join(tmp, "calls")
+	emptyScreen := filepath.Join("..", "control", "testdata", "codex-empty-input.txt")
+	runningScreen := filepath.Join("..", "control", "testdata", "codex-running.txt")
+	cli := filepath.Join(tmp, "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+status=''; [ -f %q ] && status=running
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","title":"Rehired Codex","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"%%s"}]\n' "$status" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") if [ -f %q ]; then cat %q; else cat %q; fi ;;
+  "pane send") printf 'send\n' >> %q ;;
+  "pane send-key") touch %q; printf 'enter\n' >> %q ;;
+  "events --json") exec sleep 5 ;;
+  *) exit 0 ;;
+esac
+`, marker, pane, worklane, pane, worklane, marker, runningScreen, emptyScreen, calls, marker, calls)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var waited WaitResult
+	if err := RunWait(context.Background(), cli, "/tmp/zentty.sock", worklane, pane, 40, time.Second, func(result WaitResult) error {
+		waited = result
+		return nil
+	}, home); err != nil || waited.Event != "idle" {
+		t.Fatalf("wait result=%+v err=%v, want idle", waited, err)
+	}
+	listed, err := ListHiredAgents(context.Background(), home, cli, "/tmp/zentty.sock", worklane, "")
+	if err != nil || len(listed) != 1 || listed[0].State != "idle" {
+		t.Fatalf("hired output=%+v err=%v, want idle", listed, err)
+	}
+	result, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", worklane, pane, "", "", 0, "Continue the conversation", false, false, home)
+	if err != nil || result.Status != "answered" {
+		logData, _ := os.ReadFile(filepath.Join(home, "logs", "control.log"))
+		t.Fatalf("answer result=%+v err=%v, want answered; control log=%s", result, err, logData)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil || !strings.Contains(string(data), "send\n") || !strings.Contains(string(data), "enter\n") {
+		t.Fatalf("Codex input was not sent: calls=%q err=%v", data, err)
+	}
+}
+
 func TestRunAnswerReportsSuccessWhenCodexClosesPanel(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")

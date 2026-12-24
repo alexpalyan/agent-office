@@ -39,6 +39,10 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 	if resolveCodexRunningScreen(p, screen) {
 		return p.Status
 	}
+	if p.HiredRecord && normalizeAgent(p.Agent) == "codex" && control.ParseCodexScreen(screen).Kind == control.CodexScreenEmptyInput {
+		p.StateSource, p.Status = "screen", "idle"
+		return p.Status
+	}
 	if normalizeAgent(p.Agent) == "gemini" && parseGeminiAskUserScreen(screen, "").Options != nil {
 		p.StateSource, p.Status = "screen", "needs-input"
 		return p.Status
