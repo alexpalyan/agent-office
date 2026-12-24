@@ -1,0 +1,95 @@
+package stateclient
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/hook"
+	"github.com/alexpalyan/agent-office/internal/statedb"
+)
+
+const DefaultTimeout = 2 * time.Second
+
+var ErrServerUnavailable = errors.New("server-unavailable: start the Agent Office server with `agent-office start`")
+
+type APIError struct {
+	Status int
+	Reason string
+}
+
+func (e *APIError) Error() string {
+	if e.Reason != "" {
+		return e.Reason
+	}
+	return fmt.Sprintf("server returned HTTP %d", e.Status)
+}
+
+// Client wraps the hook HTTP/signing client for the state API.
+type Client struct {
+	hookClient *hook.Client
+	Timeout    time.Duration
+}
+
+// New uses the configured server port and the same credentials as hook clients.
+func New(homeDir string, timeout time.Duration) (*Client, error) {
+	rt := config.LoadRuntime()
+	if homeDir == "" {
+		homeDir = rt.HomeDir
+	}
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	return &Client{hookClient: hook.NewClient(homeDir, rt.Port), Timeout: timeout}, nil
+}
+
+func (c *Client) do(method, route string, body []byte, out any) error {
+	if c == nil || c.hookClient == nil {
+		return ErrServerUnavailable
+	}
+	timeout := c.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	status, raw, err := c.hookClient.DoSigned(method, route, body, timeout)
+	if err != nil {
+		return ErrServerUnavailable
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		var response struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal(raw, &response)
+		return &APIError{Status: status, Reason: response.Reason}
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Client) PutPane(p statedb.Pane) error {
+	body, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return c.do(http.MethodPost, "/state/panes", body, nil)
+}
+
+func (c *Client) DeletePane(sessionID string) error {
+	return c.do(http.MethodDelete, "/state/panes/"+url.PathEscape(sessionID), nil, nil)
+}
+
+func (c *Client) GetPane(sessionID string) (*statedb.Pane, error) {
+	var pane statedb.Pane
+	if err := c.do(http.MethodGet, "/state/panes/"+url.PathEscape(sessionID), nil, &pane); err != nil {
+		return nil, err
+	}
+	return &pane, nil
+}

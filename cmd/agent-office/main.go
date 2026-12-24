@@ -31,6 +31,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/server"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/alexpalyan/agent-office/web"
 )
@@ -321,6 +322,12 @@ func runStart(args []string) {
 	}
 	defer chatDB.Close()
 
+	stateDB, err := statedb.Open(rt.HomeDir)
+	if err != nil {
+		log.Fatalf("Failed to open state.db: %v", err)
+	}
+	defer stateDB.Close()
+
 	recap, err := state.NewRecap(chatDB.Raw())
 	if err != nil {
 		log.Fatalf("Failed to initialize recap: %v", err)
@@ -468,6 +475,7 @@ func runStart(args []string) {
 		Hub:       hub,
 		Hire:      hireService,
 		Worklanes: worklaneCatalog,
+		StateDB:   stateDB,
 	})
 	office.SetSessionWorklaneIDs(worklaneCatalog.SessionAssociations())
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
