@@ -33,8 +33,13 @@ func (s *Server) handlePutPane(w http.ResponseWriter, r *http.Request, body []by
 	// Origin comes solely from the verified signing key; caller-provided values are ignored.
 	pane.Origin = authFromRequest(r).clientName
 	pane.UpdatedAt = 0
-	if err := s.stateDB.PutPane(pane); err != nil {
+	resumeFailed, err := s.stateDB.PutPaneWithResumeStatus(pane)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "state-write-failed"})
+		return
+	}
+	if resumeFailed {
+		writeJSON(w, http.StatusOK, map[string]string{"reason": "resume-failed"})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
@@ -619,6 +620,19 @@ func TestCodexWorkingScreenOverridesStaleNeedsInputButKeepsMenus(t *testing.T) {
 	}
 }
 
+func TestHiredCodexRunningHookStatusOverridesEmptyComposer(t *testing.T) {
+	screen := "  Worked for 2s • 21:54\n⚠ Heads up, you have less than 50% of your 5h limit left. Run /status for a breakdown.\n                         ⚠ 5h limit: 48% left · resets at 22:51 · /status\n› Ask Codex to do anything\n  GPT-6 Luna medium · /tmp/project · Check agent-office rehire\n  ← for agents · ? for shortcuts                                    ⚠ 4 warnings · f2 to view\n"
+	p := targetPane{Agent: "codex", AgentPID: os.Getpid(), HiredRecord: true, Status: "running", RawAgentStatus: "running"}
+	if got := resolveHiredAgentState(&p, screen); got != "running" || p.StateSource != "zentty" {
+		t.Fatalf("hired Codex state=%q source=%q, want running from zentty", got, p.StateSource)
+	}
+
+	unknown := targetPane{Agent: "codex", AgentPID: os.Getpid(), HiredRecord: true, Status: "", RawAgentStatus: ""}
+	if got := resolveHiredAgentState(&unknown, "Sign in to continue"); got != "" || unknown.StateSource != "zentty" {
+		t.Fatalf("unknown Codex screen state=%q source=%q, want unresolved zentty state", got, unknown.StateSource)
+	}
+}
+
 func TestHiredGeminiResolverUsesTranscriptBeforeZentty(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -1051,6 +1065,19 @@ func TestPaneResolutionReportsAmbiguousPrefix(t *testing.T) {
 	}
 }
 
+func TestAnswerAndInterruptReportUnknownPaneWithoutRegistration(t *testing.T) {
+	const pane = "pn_77777777-7777-7777-7777-777777777777"
+	rows := `[{"id":"` + pane + `","worklaneID":"` + testHiredWL + `","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Claude","agentStatus":"idle"}]`
+	cli := fakePaneResolutionCLI(t, rows, rows)
+	home := t.TempDir()
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, pane, "", "", 0, "hello", false, false, home); err == nil || err.Error() != "unknown-pane" {
+		t.Fatalf("unregistered answer error=%v, want unknown-pane", err)
+	}
+	if _, err := RunInterrupt(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, pane, time.Second, home); err == nil || err.Error() != "unknown-pane" {
+		t.Fatalf("unregistered interrupt error=%v, want unknown-pane", err)
+	}
+}
+
 func TestWaitDismissedTreatsMissingPaneAsDismissedWhileAgentAlive(t *testing.T) {
 	cli := fakePaneResolutionCLI(t, "[]", "[]")
 	if !waitDismissed(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, os.Getpid(), 300*time.Millisecond) {
@@ -1213,6 +1240,104 @@ esac
 	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
 		t.Fatalf("CLI sent input despite non-empty composer; log stat error=%v", err)
+	}
+}
+
+func TestResumedCodexUsesLaunchReadyUntilFirstPaneEvent(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	const pane = "pn_44444444-4444-4444-4444-444444444444"
+	const worklane = "wl_44444444-4444-4444-4444-444444444444"
+	home := t.TempDir()
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const launchID = "launch-resume-pending-test"
+	launch := launchFile{Agent: "codex", ResumeSessionID: "codex:01234567-89ab-cdef-0123-456789abcdef", CreatedAt: time.Now().UTC()}
+	if err := writePaneLaunchForTest(t, home, launchID, launch, worklane); err != nil {
+		t.Fatal(err)
+	}
+	db := hireTestDB(home)
+	if _, err := db.ClaimLaunch("test", launchID, time.Now().UTC(), 2*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.TransitionLaunchForOrigin("test", launchID, "ready", pane); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneForTest(t, home, pane, hiredPaneRecord{LaunchID: launchID, Agent: "codex", WorklaneID: worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	marker := filepath.Join(tmp, "submitted")
+	calls := filepath.Join(tmp, "calls")
+	emptyScreen := filepath.Join(tmp, "codex-live-idle.txt")
+	runningScreen := filepath.Join("..", "control", "testdata", "codex-running.txt")
+	if err := os.WriteFile(emptyScreen, []byte("  Worked for 2s • 21:54\n⚠ Heads up, you have less than 50% of your 5h limit left. Run /status for a breakdown.\n                         ⚠ 5h limit: 48% left · resets at 22:51 · /status\n› Ask Codex to do anything\n  GPT-6 Luna medium · /tmp/project · Check agent-office rehire\n  ← for agents · ? for shortcuts                                    ⚠ 4 warnings · f2 to view\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(tmp, "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+status=''; [ -f %q ] && status=running
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","title":"Rehired Codex","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentStatus":"%%s"}]\n' "$status" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") if [ -f %q ]; then cat %q; else cat %q; fi ;;
+  "pane send") printf 'send\n' >> %q ;;
+  "pane send-key") touch %q; printf 'enter\n' >> %q ;;
+  "events --json") exec sleep 5 ;;
+  *) exit 0 ;;
+esac
+`, marker, pane, worklane, pane, worklane, marker, runningScreen, emptyScreen, calls, marker, calls)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var waited WaitResult
+	if err := RunWait(context.Background(), cli, "/tmp/zentty.sock", worklane, pane, 40, time.Second, func(result WaitResult) error {
+		waited = result
+		return nil
+	}, home); err != nil || waited.Event != "idle" {
+		t.Fatalf("wait result=%+v err=%v, want idle", waited, err)
+	}
+	listed, err := ListHiredAgents(context.Background(), home, cli, "/tmp/zentty.sock", worklane, "")
+	if err != nil || len(listed) != 1 || listed[0].State != "idle" {
+		t.Fatalf("hired output=%+v err=%v, want idle", listed, err)
+	}
+	result, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", worklane, pane, "", "", 0, "Continue the conversation", false, false, home)
+	if err != nil || result.Status != "answered" {
+		logData, _ := os.ReadFile(filepath.Join(home, "logs", "control.log"))
+		t.Fatalf("answer result=%+v err=%v, want answered; control log=%s", result, err, logData)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil || !strings.Contains(string(data), "send\n") || !strings.Contains(string(data), "enter\n") {
+		t.Fatalf("Codex input was not sent: calls=%q err=%v", data, err)
+	}
+	client, err := hiredStateClient(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutPane(statedb.Pane{SessionID: "codex:01234567-89ab-cdef-0123-456789abcdef", Tool: "codex", PaneID: pane, WorklaneID: worklane}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", worklane, pane, "codex", "", 0, "Should not be sent while working", false, false, home); err == nil || err.Error() != "agent-busy" {
+		t.Fatalf("answer after first running hook event err=%v, want agent-busy", err)
+	}
+	menuBytes, err := os.ReadFile(filepath.Join("..", "control", "testdata", "codex-permission-menu.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompt, ok := parseScreen("codex", string(menuBytes)); !ok || len(prompt.Options) != 3 {
+		t.Fatalf("resumed Codex menu prompt=%+v ok=%t, want recognized options", prompt, ok)
+	}
+	menuTarget := targetPane{Agent: "codex", AgentPID: os.Getpid(), HiredRecord: true, ResumePending: true}
+	if got := resolveHiredAgentState(&menuTarget, string(menuBytes)); got != "needs-input" {
+		t.Fatalf("resumed Codex menu state=%q, want needs-input", got)
+	}
+	trustScreen := "Quick safety check: Is this a project you created or one you trust?\n\n❯ No, exit\n  Yes, I trust this folder\n\nenter to confirm · esc to cancel"
+	trustTarget := targetPane{Agent: "claude", AgentPID: os.Getpid(), HiredRecord: true, ResumePending: true}
+	if got := resolveHiredAgentState(&trustTarget, trustScreen); got != "needs-input" {
+		t.Fatalf("resumed Claude trust state=%q, want needs-input", got)
 	}
 }
 

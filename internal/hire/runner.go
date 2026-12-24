@@ -412,6 +412,15 @@ func buildCommand(launch launchFile, rolePath, program string) ([]string, map[st
 	}
 	var args []string
 	env := map[string]string{}
+	resume := launch.ResumeLatest || launch.ResumeSessionID != ""
+	if launch.Agent == "codex" && resume {
+		args = append(args, "resume")
+		if launch.ResumeLatest {
+			args = append(args, "--last")
+		} else {
+			args = append(args, strings.TrimPrefix(launch.ResumeSessionID, "codex:"))
+		}
+	}
 	if launch.Model != "default" {
 		args = append(args, "--model", launch.Model)
 	}
@@ -422,6 +431,11 @@ func buildCommand(launch launchFile, rolePath, program string) ([]string, map[st
 			return nil, nil, errors.New("missing Claude role file")
 		}
 		args = append(args, "--append-system-prompt-file", rolePath)
+		if launch.ResumeLatest {
+			args = append(args, "--continue")
+		} else if launch.ResumeSessionID != "" {
+			args = append(args, "--resume", strings.TrimPrefix(launch.ResumeSessionID, "claude:"))
+		}
 		if launch.Effort != "" && launch.Effort != "default" {
 			args = append(args, "--effort", launch.Effort)
 		}
@@ -445,11 +459,18 @@ func buildCommand(launch launchFile, rolePath, program string) ([]string, map[st
 			args = append(args, "--prompt-interactive", "Role:\n"+launch.Role+"\n\nTask:\n"+launch.Task)
 		}
 	case "agy":
-		// AGY has no supported system-prompt file/config flag here. Keep the role
-		// in its first interactive message; with no task, send no message and the
-		// role therefore remains unknown to AGY (documented launch exception).
+		resuming := launch.ResumeLatest || launch.ResumeSessionID != ""
+		if launch.ResumeLatest {
+			args = append(args, "--continue")
+		} else if launch.ResumeSessionID != "" {
+			args = append(args, "--conversation", strings.TrimPrefix(launch.ResumeSessionID, "antigravity:"))
+		}
 		if launch.Task != "" {
-			args = append(args, "--prompt-interactive", "Role:\n"+launch.Role+"\n\nTask:\n"+launch.Task)
+			prompt := launch.Task
+			if !resuming {
+				prompt = "Role:\n" + launch.Role + "\n\nTask:\n" + launch.Task
+			}
+			args = append(args, "--prompt-interactive", prompt)
 		}
 	default:
 		return nil, nil, errors.New("unsupported agent")

@@ -67,6 +67,8 @@ type Request struct {
 	CWD             string `json:"cwd,omitempty"`
 	Title           string `json:"title,omitempty"`
 	RequesterPaneID string `json:"requesterPaneId,omitempty"`
+	ResumeLatest    bool   `json:"resumeLatest,omitempty"`
+	ResumeSessionID string `json:"resumeSessionId,omitempty"`
 }
 
 type Started struct {
@@ -118,21 +120,23 @@ type Service struct {
 }
 
 type launchFile struct {
-	Agent      string    `json:"agent"`
-	BinaryPath string    `json:"binaryPath,omitempty"`
-	Model      string    `json:"model"`
-	Effort     string    `json:"effort,omitempty"`
-	Role       string    `json:"role"`
-	AgentArgs  []string  `json:"agentArgs,omitempty"`
-	Task       string    `json:"task"`
-	CWD        string    `json:"cwd,omitempty"`
-	Title      string    `json:"title,omitempty"`
-	CreatedAt  time.Time `json:"createdAt"`
+	Agent           string    `json:"agent"`
+	BinaryPath      string    `json:"binaryPath,omitempty"`
+	Model           string    `json:"model"`
+	Effort          string    `json:"effort,omitempty"`
+	Role            string    `json:"role"`
+	AgentArgs       []string  `json:"agentArgs,omitempty"`
+	Task            string    `json:"task"`
+	CWD             string    `json:"cwd,omitempty"`
+	Title           string    `json:"title,omitempty"`
+	ResumeSessionID string    `json:"resumeSessionId,omitempty"`
+	ResumeLatest    bool      `json:"resumeLatest,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 func launchToState(id string, value launchFile, worklaneID string) statedb.Launch {
 	args, _ := json.Marshal(value.AgentArgs)
-	return statedb.Launch{LaunchID: id, Agent: value.Agent, Model: value.Model, Effort: value.Effort, RolePrompt: value.Role, AgentArgsJSON: string(args), Task: value.Task, BinPath: value.BinaryPath, WorklaneID: worklaneID, CreatedAt: value.CreatedAt.UTC().UnixMilli(), State: "pending", CWD: value.CWD, Title: value.Title}
+	return statedb.Launch{LaunchID: id, Agent: value.Agent, Model: value.Model, Effort: value.Effort, RolePrompt: value.Role, AgentArgsJSON: string(args), Task: value.Task, BinPath: value.BinaryPath, WorklaneID: worklaneID, CreatedAt: value.CreatedAt.UTC().UnixMilli(), State: "pending", CWD: value.CWD, Title: value.Title, ResumeSessionID: value.ResumeSessionID, ResumeLatest: value.ResumeLatest}
 }
 
 func launchFromState(value *statedb.Launch) (launchFile, error) {
@@ -140,7 +144,7 @@ func launchFromState(value *statedb.Launch) (launchFile, error) {
 	if err := json.Unmarshal([]byte(value.AgentArgsJSON), &args); err != nil {
 		return launchFile{}, errors.New("invalid launch arguments")
 	}
-	return launchFile{Agent: value.Agent, BinaryPath: value.BinPath, Model: value.Model, Effort: value.Effort, Role: value.RolePrompt, AgentArgs: args, Task: value.Task, CWD: value.CWD, Title: value.Title, CreatedAt: time.UnixMilli(value.CreatedAt).UTC()}, nil
+	return launchFile{Agent: value.Agent, BinaryPath: value.BinPath, Model: value.Model, Effort: value.Effort, Role: value.RolePrompt, AgentArgs: args, Task: value.Task, CWD: value.CWD, Title: value.Title, ResumeSessionID: value.ResumeSessionID, ResumeLatest: value.ResumeLatest, CreatedAt: time.UnixMilli(value.CreatedAt).UTC()}, nil
 }
 
 func (s *Service) validateRequest(req Request) (agentSpec, Model, Role, error) {
@@ -235,15 +239,23 @@ func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string
 		}
 	}
 	_ = CleanupHiredRecords(s.homeDir, cli, socket)
-	id, err := newLaunchID()
-	if err != nil {
-		return Started{}, errors.New("launch-failed")
-	}
-	launch := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: cwd, Title: title, CreatedAt: s.deps.Now().UTC()}
+	launch := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: cwd, Title: title, ResumeSessionID: req.ResumeSessionID, ResumeLatest: req.ResumeLatest, CreatedAt: s.deps.Now().UTC()}
 	client, err := stateclient.NewWithPort(s.homeDir, s.port, 0)
 	if err != nil {
 		return Started{}, err
 	}
+	return s.startLocalLaunch(ctx, client, launch, paneID, paneToken, worklaneID, socket, cli)
+}
+
+func (s *Service) startLocalLaunch(ctx context.Context, client *stateclient.Client, launch launchFile, paneID, paneToken, worklaneID, socket, cli string) (Started, error) {
+	if s.binary == "" || client == nil {
+		return Started{}, errors.New("launch-failed")
+	}
+	id, err := newLaunchID()
+	if err != nil {
+		return Started{}, errors.New("launch-failed")
+	}
+	launch.CreatedAt = s.deps.Now().UTC()
 	stateLaunch := launchToState(id, launch, worklaneID)
 	stateLaunch.RequestedBy = paneID
 	if err = client.CreateLaunch(stateLaunch); err != nil {
@@ -255,6 +267,77 @@ func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string
 		return Started{}, errors.New("split-failed")
 	}
 	return waitForLaunchReady(ctx, client, id, worklaneID, readyTimeout)
+}
+
+// RehireLocal creates a fresh pane using the last retained launch tuple and
+// conversation for a previously hired pane.
+func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []string) (Started, error) {
+	if envValue(env, "AGENT_OFFICE_HIRED") == "1" {
+		return Started{}, errors.New("hired-cannot-hire")
+	}
+	paneID, paneToken, worklaneID, socket := envValue(env, "ZENTTY_PANE_ID"), envValue(env, "ZENTTY_PANE_TOKEN"), envValue(env, "ZENTTY_WORKLANE_ID"), envValue(env, "ZENTTY_INSTANCE_SOCKET")
+	if err := ValidateLocalIdentity(paneID, paneToken, worklaneID, socket); err != nil {
+		return Started{}, err
+	}
+	cli := envValue(env, "ZENTTY_CLI_BIN")
+	if cli == "" {
+		var err error
+		cli, err = s.deps.LookPath("zentty")
+		if err != nil {
+			return Started{}, errors.New("zentty-unavailable")
+		}
+	}
+	client, err := stateclient.NewWithPort(s.homeDir, s.port, 0)
+	if err != nil {
+		return Started{}, err
+	}
+	state, err := client.GetHiredForRehire(sourcePaneID)
+	if err != nil {
+		if api, ok := err.(*stateclient.APIError); ok && api.Status == 404 {
+			return Started{}, errors.New("unknown-pane")
+		}
+		return Started{}, err
+	}
+	bootTime, bootErr := systemBootTime()
+	if state.Hired.EndedAt == nil {
+		if bootErr != nil || state.Hired.BootTime <= 0 {
+			return Started{}, errors.New("already-running")
+		}
+		if state.Hired.BootTime == bootTime.Unix() && !processConfirmedDead(state.Hired.AgentPID) {
+			return Started{}, errors.New("already-running")
+		}
+		if err := client.DeleteHired(sourcePaneID); err != nil {
+			return Started{}, err
+		}
+	}
+	if state.Hired.SessionID == "" {
+		return Started{}, errors.New("unknown-session")
+	}
+	agent, sessionID, err := ParseResumeSession(state.Launch.Agent, false, state.Hired.SessionID)
+	if err != nil || agent != state.Launch.Agent {
+		return Started{}, errors.New("unknown-session")
+	}
+	launch, err := launchFromState(&state.Launch)
+	if err != nil {
+		return Started{}, err
+	}
+	launch.Task = ""
+	launch.ResumeLatest = false
+	launch.ResumeSessionID = sessionID
+	if launch.CWD == "" {
+		launch.CWD, err = ResolveResumeSession(launch.Agent, sessionID)
+		if err != nil {
+			return Started{}, errors.New("unknown-session")
+		}
+	}
+	launch.CWD, err = ValidateWorkingDirectory(launch.CWD, "")
+	if err != nil {
+		return Started{}, errors.New("unknown-session")
+	}
+	if launch.Title, err = ValidateTitle(launch.Title); err != nil {
+		return Started{}, errors.New("invalid-title")
+	}
+	return s.startLocalLaunch(ctx, client, launch, paneID, paneToken, worklaneID, socket, cli)
 }
 
 func waitForLaunchReady(ctx context.Context, client *stateclient.Client, id, worklaneID string, timeout time.Duration) (Started, error) {

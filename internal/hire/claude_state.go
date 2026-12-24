@@ -36,6 +36,10 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 		p.StateSource, p.Status = "screen", "needs-input"
 		return p.Status
 	}
+	if p.HiredRecord && p.ResumePending {
+		p.StateSource, p.Status = "launch", "idle"
+		return p.Status
+	}
 	if resolveCodexRunningScreen(p, screen) {
 		return p.Status
 	}

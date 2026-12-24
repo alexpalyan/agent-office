@@ -14,7 +14,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
+const EndedHiredRetention = 24 * time.Hour
 
 var ErrConflict = errors.New("state conflict")
 var ErrNotFound = errors.New("state record not found")
@@ -96,6 +97,13 @@ ALTER TABLE launches ADD COLUMN claimed_at INTEGER;
 ALTER TABLE launches ADD COLUMN cwd TEXT NOT NULL DEFAULT '';
 ALTER TABLE launches ADD COLUMN title TEXT NOT NULL DEFAULT '';
 UPDATE schema_version SET version=2;
+`, `
+ALTER TABLE hired ADD COLUMN session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE hired ADD COLUMN ended_at INTEGER;
+ALTER TABLE launches ADD COLUMN resume_session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE launches ADD COLUMN resume_latest INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hired ADD COLUMN resume_failed INTEGER NOT NULL DEFAULT 0;
+UPDATE schema_version SET version=3;
 `}
 
 func migrate(db *sql.DB) error {

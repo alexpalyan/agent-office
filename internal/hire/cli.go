@@ -4,13 +4,18 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"regexp"
 	"strings"
 )
 
 type CLIOptions struct {
 	Agent, Model, Effort, Role, Directory, Title, Task, Bin string
-	List, Help                                              bool
+	ResumeSession                                           string
+	Resume, AgentExplicit, List, Help                       bool
 }
+
+var cliResumeIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
+var cliUUIDResumeIDRE = regexp.MustCompile(`^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$`)
 
 func ParseCLIArgs(args []string, stdin io.Reader) (CLIOptions, error) {
 	var out CLIOptions
@@ -20,6 +25,12 @@ func ParseCLIArgs(args []string, stdin io.Reader) (CLIOptions, error) {
 			return out, nil
 		}
 	}
+	args, resume, resumeSession, err := extractResumeArgs(args)
+	if err != nil {
+		return out, err
+	}
+	out.Resume, out.ResumeSession = resume, resumeSession
+	out.AgentExplicit = hasAgentFlag(args)
 	fs := flag.NewFlagSet("hire", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&out.Agent, "a", "claude", "")
@@ -58,10 +69,71 @@ func ParseCLIArgs(args []string, stdin io.Reader) (CLIOptions, error) {
 	} else {
 		out.Task = strings.Join(parts, " ")
 	}
-	if len(parts) == 0 {
+	if len(parts) == 0 && !out.Resume {
 		return out, errors.New("task is required")
 	}
+	if out.ResumeSession != "" {
+		agent, nativeID, err := ParseResumeSession(out.Agent, out.AgentExplicit, out.ResumeSession)
+		if err != nil {
+			return out, err
+		}
+		out.Agent, out.ResumeSession = agent, nativeID
+	}
+	if out.Resume && out.Agent != "claude" && out.Agent != "codex" && out.Agent != "agy" {
+		return out, errors.New("resume-unsupported")
+	}
 	return out, nil
+}
+
+func ParseRehireArgs(args []string) (string, error) {
+	if len(args) != 1 || !paneIDRE.MatchString(args[0]) {
+		return "", errors.New("bad-request")
+	}
+	return args[0], nil
+}
+
+func extractResumeArgs(args []string) ([]string, bool, string, error) {
+	filtered := make([]string, 0, len(args))
+	resume, session := false, ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--resume" || strings.HasPrefix(arg, "--resume=") {
+			if resume {
+				return nil, false, "", errors.New("duplicate --resume")
+			}
+			resume = true
+			if strings.HasPrefix(arg, "--resume=") {
+				session = strings.TrimPrefix(arg, "--resume=")
+				if session == "" {
+					return nil, false, "", errors.New("invalid-session-id")
+				}
+				continue
+			}
+			if i+1 < len(args) && resumeSessionToken(args[i+1]) {
+				i++
+				session = args[i]
+			}
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+	return filtered, resume, session, nil
+}
+
+func resumeSessionToken(value string) bool {
+	if strings.HasPrefix(value, "claude:") || strings.HasPrefix(value, "codex:") || strings.HasPrefix(value, "antigravity:") {
+		return true
+	}
+	return cliUUIDResumeIDRE.MatchString(value)
+}
+
+func hasAgentFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "-a" || arg == "--agent" || strings.HasPrefix(arg, "-a=") || strings.HasPrefix(arg, "--agent=") {
+			return true
+		}
+	}
+	return false
 }
 
 func CLIHelp() string {
@@ -74,6 +146,7 @@ func CLIHelp() string {
 		"  -r, --role ID                 Built-in role (default: developer)\n" +
 		"  -d, --working-directory PATH  Absolute working directory (default: current directory)\n" +
 		"  -t, --title TITLE             New pane title\n" +
+		"      --resume[=SESSION]        Resume the latest or named agent conversation\n" +
 		"      --bin PATH                Agent executable for this hire (overrides AGENT_OFFICE_<AGENT>_BIN)\n" +
 		"      --list                    Print available agents, models, efforts, and roles as JSON\n" +
 		"  -h, --help                    Show this help\n\n" +

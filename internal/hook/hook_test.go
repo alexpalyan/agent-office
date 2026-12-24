@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,6 +38,27 @@ func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *http
 	c := NewClient(home, 3334)
 	c.BaseURL = ts.URL
 	return c, home, ts
+}
+
+func TestResumeMismatchFromPaneStateIsLogged(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"reason":"resume-failed"}`))
+	}))
+	defer ts.Close()
+	t.Setenv("ZENTTY_PANE_ID", "pn_01234567-89ab-cdef-0123-456789abcdef")
+	t.Setenv("ZENTTY_PANE_TOKEN", strings.Repeat("a", 64))
+	t.Setenv("ZENTTY_WORKLANE_ID", "wl_01234567-89ab-cdef-0123-456789abcdef")
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", "/tmp/zentty.sock")
+	c := &Client{BaseURL: ts.URL, Token: strings.Repeat("b", 64), HTTP: ts.Client(), Now: time.Now}
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	updateZenttyPane(c, "claude:opened-a-new-session", "claude", false)
+	if !strings.Contains(output.String(), "[hire-run] resume-failed") {
+		t.Fatalf("resume mismatch was not logged: %q", output.String())
+	}
 }
 
 func TestClaudeHookRecordsAndRemovesZenttyPane(t *testing.T) {

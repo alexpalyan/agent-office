@@ -167,6 +167,9 @@ func TestRunAnswerEmptyAgentStatusLogsEmptyFieldsAndReturnsAgentBusy(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeTestPaneSource(home, zentty.PaneRecord{SessionID: "test-session-" + testLogPane, Tool: "codex", PaneID: testLogPane, WorklaneID: testLogWorklane, Token: testLogToken, Socket: "/tmp/zentty.sock", CLI: "/tmp/zentty"}); err != nil {
+		t.Fatal(err)
+	}
 
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "zentty")
@@ -175,7 +178,7 @@ func TestRunAnswerEmptyAgentStatusLogsEmptyFieldsAndReturnsAgentBusy(t *testing.
 	for i := 1; i <= 15; i++ {
 		screenLines = append(screenLines, fmt.Sprintf("history line %d %s", i, strings.Repeat("a", 220)))
 	}
-	screenLines = append(screenLines, "› Ask Codex to do anything", "  GPT-5.6 · esc to interrupt")
+	screenLines = append(screenLines, "• Working (3s · esc to interrupt)", "› Ask Codex to do anything", "  GPT-5.6 · esc to interrupt")
 	if err := os.WriteFile(screenFile, []byte(strings.Join(screenLines, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +246,16 @@ func TestRunAnswerZenttyRefusedAndSuccessScrubsSecrets(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_TOKEN", testLogToken)
 
 	home := t.TempDir()
+	boot := time.Unix(1_700_000_000, 0).UTC()
+	oldBoot := systemBootTime
+	systemBootTime = func() (time.Time, error) { return boot, nil }
+	t.Cleanup(func() { systemBootTime = oldBoot })
+	if err := writeHiredPaneForTest(t, home, testLogPane, hiredPaneRecord{Agent: "claude", WorklaneID: testLogWorklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTestPaneSource(home, zentty.PaneRecord{SessionID: "test-session-" + testLogPane, Tool: "claude", PaneID: testLogPane, WorklaneID: testLogWorklane, Token: testLogToken, Socket: "/tmp/zentty.sock", CLI: "/tmp/zentty"}); err != nil {
+		t.Fatal(err)
+	}
 	// Plant an auth-token in office home to ensure nothing reads or logs it.
 	secretAuthToken := "AUTH_TOKEN_SUPER_SECRET_999"
 	if err := os.WriteFile(filepath.Join(home, "auth-token"), []byte(secretAuthToken), 0o600); err != nil {
@@ -508,7 +521,7 @@ func TestRunDismissAndRunWaitControlLog(t *testing.T) {
 case "$1 $2" in
   "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Codex","agentStatus":"running"}]\n' ;;
   "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
-  "pane read") printf '  Working (esc to interrupt)\n› Ask Codex to do anything\n  GPT-5.6\n' ;;
+  "pane read") printf '• Working (3s · esc to interrupt)\n› Ask Codex to do anything\n  GPT-5.6\n' ;;
   *) exit 0 ;;
 esac
 `, testLogPane, testLogWorklane, testLogToken, testLogPane, testLogWorklane)

@@ -82,6 +82,33 @@ func TestBuildCommandPassesSourceModelIDsAsSeparateArguments(t *testing.T) {
 	}
 }
 
+func TestBuildCommandResumesEachSupportedAgent(t *testing.T) {
+	cases := []struct {
+		agent  string
+		launch launchFile
+		want   []string
+	}{
+		{agent: "claude", launch: launchFile{Agent: "claude", Model: "default", Role: "role", ResumeLatest: true}, want: []string{"--append-system-prompt-file", "/role.md", "--continue"}},
+		{agent: "claude", launch: launchFile{Agent: "claude", Model: "default", Role: "role", ResumeSessionID: "claude:01234567-89ab-cdef-0123-456789abcdef"}, want: []string{"--append-system-prompt-file", "/role.md", "--resume", "01234567-89ab-cdef-0123-456789abcdef"}},
+		{agent: "claude", launch: launchFile{Agent: "claude", Model: "default", Role: "role", ResumeSessionID: "claude:01234567-89ab-cdef-0123-456789abcdef", Task: "Continue with this task"}, want: []string{"--append-system-prompt-file", "/role.md", "--resume", "01234567-89ab-cdef-0123-456789abcdef", "--", "Continue with this task"}},
+		{agent: "codex", launch: launchFile{Agent: "codex", Model: "default", Role: "role", ResumeLatest: true}, want: []string{"resume", "--last", "-c", `developer_instructions="role"`}},
+		{agent: "codex", launch: launchFile{Agent: "codex", Model: "default", Role: "role", ResumeSessionID: "codex:01234567-89ab-cdef-0123-456789abcdef"}, want: []string{"resume", "01234567-89ab-cdef-0123-456789abcdef", "-c", `developer_instructions="role"`}},
+		{agent: "codex", launch: launchFile{Agent: "codex", Model: "default", Role: "role", ResumeSessionID: "codex:01234567-89ab-cdef-0123-456789abcdef", Task: "Continue with this task"}, want: []string{"resume", "01234567-89ab-cdef-0123-456789abcdef", "-c", `developer_instructions="role"`, "--", "Continue with this task"}},
+		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeLatest: true}, want: []string{"--continue"}},
+		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeSessionID: "antigravity:01234567-89ab-cdef-0123-456789abcdef"}, want: []string{"--conversation", "01234567-89ab-cdef-0123-456789abcdef"}},
+		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeLatest: true, Task: "Continue with this task"}, want: []string{"--continue", "--prompt-interactive", "Continue with this task"}},
+		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeSessionID: "antigravity:01234567-89ab-cdef-0123-456789abcdef", Task: "Continue with this task"}, want: []string{"--conversation", "01234567-89ab-cdef-0123-456789abcdef", "--prompt-interactive", "Continue with this task"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.agent+"/"+tc.want[len(tc.want)-1], func(t *testing.T) {
+			args, _, err := buildCommand(tc.launch, "/role.md", "/bin/agent")
+			if err != nil || !reflect.DeepEqual(args, tc.want) {
+				t.Fatalf("args=%q err=%v, want %q", args, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestStartAllowsOnlyLaunchTupleAfterSplitSeparator(t *testing.T) {
 	home := t.TempDir()
 	setupHireTestState(t, home)

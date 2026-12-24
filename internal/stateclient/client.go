@@ -193,8 +193,10 @@ func (c *Client) DeleteLaunch(id string) error {
 }
 
 type LaunchStatus struct {
-	State       string `json:"state"`
-	ReadyPaneID string `json:"readyPaneId"`
+	State           string `json:"state"`
+	ReadyPaneID     string `json:"readyPaneId"`
+	ResumeSessionID string `json:"resumeSessionId"`
+	ResumeLatest    bool   `json:"resumeLatest"`
 }
 
 func (c *Client) GetLaunchStatus(id string) (*LaunchStatus, error) {
@@ -219,6 +221,19 @@ func (c *Client) GetHired(paneID string) (*statedb.Hired, error) {
 		return nil, err
 	}
 	return &h, nil
+}
+
+type RehireState struct {
+	Hired  statedb.Hired  `json:"hired"`
+	Launch statedb.Launch `json:"launch"`
+}
+
+func (c *Client) GetHiredForRehire(paneID string) (*RehireState, error) {
+	var value RehireState
+	if err := c.do(http.MethodGet, "/state/hired/"+url.PathEscape(paneID)+"/rehire", nil, &value); err != nil {
+		return nil, err
+	}
+	return &value, nil
 }
 
 func (c *Client) ListHired(worklaneID string) ([]statedb.Hired, error) {

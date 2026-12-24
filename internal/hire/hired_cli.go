@@ -8,11 +8,12 @@ import (
 
 // HiredAgent is the stable, machine-readable summary returned by `hired`.
 type HiredAgent struct {
-	PaneID    string    `json:"paneId"`
-	Agent     string    `json:"agent"`
-	Title     string    `json:"title"`
-	State     string    `json:"state"`
-	StartedAt time.Time `json:"startedAt"`
+	PaneID       string    `json:"paneId"`
+	Agent        string    `json:"agent"`
+	Title        string    `json:"title"`
+	State        string    `json:"state"`
+	StartedAt    time.Time `json:"startedAt"`
+	ResumeFailed bool      `json:"resumeFailed"`
 }
 
 // ListHiredAgents returns valid hired panes in the current Worklane.
@@ -53,7 +54,7 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 		}
 		screen, _ := readScreen(ctx, cli, socket, worklaneID, paneID, pane.Token, 80)
 		state := resolveHiredAgentState(&pane, screen)
-		result = append(result, HiredAgent{PaneID: paneID, Agent: record.Agent, Title: pane.Title, State: state, StartedAt: record.CreatedAt.UTC()})
+		result = append(result, HiredAgent{PaneID: paneID, Agent: record.Agent, Title: pane.Title, State: state, StartedAt: record.CreatedAt.UTC(), ResumeFailed: record.ResumeFailed})
 	}
 	return result, nil
 }

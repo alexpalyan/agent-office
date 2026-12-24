@@ -20,6 +20,17 @@ var hireTestServers sync.Map
 
 const hireTestKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+func hireTestDB(home string) *statedb.DB {
+	value, ok := hireTestServers.Load(home)
+	if !ok {
+		return nil
+	}
+	return value.(struct {
+		server *httptest.Server
+		db     *statedb.DB
+	}).db
+}
+
 func setupHireTestState(t *testing.T, home string) {
 	t.Helper()
 	if _, ok := hireTestServers.Load(home); ok {
@@ -80,7 +91,7 @@ func setupHireTestState(t *testing.T, home string) {
 				if e != nil {
 					writeTestStateErr(w, e)
 				} else {
-					writeTestStateJSON(w, map[string]any{"state": l.State, "readyPaneId": l.ReadyPaneID})
+					writeTestStateJSON(w, map[string]any{"state": l.State, "readyPaneId": l.ReadyPaneID, "resumeSessionId": l.ResumeSessionID, "resumeLatest": l.ResumeLatest})
 				}
 				return
 			}
@@ -93,6 +104,17 @@ func setupHireTestState(t *testing.T, home string) {
 				}
 				return
 			}
+		}
+		if r.URL.Path == "/state/panes" && r.Method == http.MethodPost {
+			var p statedb.Pane
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			p.Origin = origin
+			if _, e := db.PutPaneWithResumeStatus(p); e != nil {
+				writeTestStateErr(w, e)
+			} else {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
 		}
 		if r.URL.Path == "/state/hired" && r.Method == http.MethodPost {
 			var h statedb.Hired
@@ -115,7 +137,24 @@ func setupHireTestState(t *testing.T, home string) {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/state/hired/") {
-			pane, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/state/hired/"))
+			path := strings.TrimPrefix(r.URL.Path, "/state/hired/")
+			if r.Method == http.MethodGet && strings.HasSuffix(path, "/rehire") {
+				pane, _ := url.PathUnescape(strings.TrimSuffix(path, "/rehire"))
+				hired, e := db.GetRetainedHiredForOrigin(origin, pane)
+				if e != nil {
+					writeTestStateErr(w, e)
+					return
+				}
+				launch, e := db.GetLaunchForOrigin(origin, hired.LaunchID)
+				if e != nil {
+					writeTestStateErr(w, e)
+					return
+				}
+				launch.Task = ""
+				writeTestStateJSON(w, map[string]any{"hired": hired, "launch": launch})
+				return
+			}
+			pane, _ := url.PathUnescape(path)
 			switch r.Method {
 			case http.MethodGet:
 				h, e := db.GetHiredForOrigin(origin, pane)
