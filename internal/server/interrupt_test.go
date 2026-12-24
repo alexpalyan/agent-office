@@ -156,7 +156,7 @@ func TestInterruptEndpointUpdatesStateOnlyAfterEscape(t *testing.T) {
 	const paneID = "pn_12345678-1234-1234-1234-123456789abc"
 	const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	const worklane = "wl_12345678-1234-1234-1234-123456789abc"
-	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: sessionID, Tool: "codex", PaneID: paneID, Token: token, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: worklane, CLI: cli}); err != nil {
+	if err := writeTestPaneSource(home, zentty.PaneRecord{SessionID: sessionID, Tool: "codex", PaneID: paneID, Token: token, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: worklane, CLI: cli}); err != nil {
 		t.Fatal(err)
 	}
 	writeStatus := func(status string) {

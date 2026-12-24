@@ -22,6 +22,7 @@ func TestRoomCaptionUsesWorklaneTitleThenFocusedPaneTitle(t *testing.T) {
 }
 
 func TestFindWorklaneUsesPaneFromExplicitUnfocusedWorklane(t *testing.T) {
+	defer zentty.SetPaneSource(nil)
 	const lane = "wl_01234567-89ab-cdef-0123-456789abcdef"
 	const pane = "pn_01234567-89ab-cdef-0123-456789abcdef"
 	home := t.TempDir()
@@ -42,7 +43,7 @@ func TestFindWorklaneUsesPaneFromExplicitUnfocusedWorklane(t *testing.T) {
 	if err := os.WriteFile(cli, []byte(output), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "session-1", Tool: "claude", PaneID: pane, Token: strings.Repeat("a", 64), Socket: socket.Addr().String(), WorklaneID: lane, CLI: cli}); err != nil {
+	if err := writeTestPaneSource(home, zentty.PaneRecord{SessionID: "session-1", Tool: "claude", PaneID: pane, Token: strings.Repeat("a", 64), Socket: socket.Addr().String(), WorklaneID: lane, CLI: cli}); err != nil {
 		t.Fatal(err)
 	}
 

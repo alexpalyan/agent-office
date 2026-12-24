@@ -41,7 +41,7 @@ func TestHookSessionStartedGetsExistingWorklaneAssociation(t *testing.T) {
 		{SessionID: "hook-session", Tool: "claude", PaneID: paneClaude, Token: strings.Repeat("a", 64), Socket: socketPath, WorklaneID: laneID, CLI: cli},
 		{SessionID: "codex:thread-id", Tool: "codex", PaneID: paneCodex, Token: strings.Repeat("b", 64), Socket: socketPath, WorklaneID: laneID, CLI: cli},
 	} {
-		if err := zentty.WritePane(home, record); err != nil {
+		if err := writeTestPaneSource(home, record); err != nil {
 			t.Fatal(err)
 		}
 	}

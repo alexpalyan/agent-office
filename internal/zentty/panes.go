@@ -27,10 +27,11 @@ const (
 )
 
 var (
-	paneIDPattern   = regexp.MustCompile(`^pn_[0-9a-f-]{36}$`)
-	tokenPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	worklanePattern = regexp.MustCompile(`^wl_[0-9a-f-]{36}$`)
-	sessionPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_-]{0,199}$`)
+	ErrPaneStoreUnavailable = errors.New("pane store unavailable")
+	paneIDPattern           = regexp.MustCompile(`^pn_[0-9a-f-]{36}$`)
+	tokenPattern            = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	worklanePattern         = regexp.MustCompile(`^wl_[0-9a-f-]{36}$`)
+	sessionPattern          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_-]{0,199}$`)
 )
 
 // PaneSource supplies pane metadata from the server database or signed API.
@@ -82,70 +83,28 @@ func SessionFileName(sessionID string) (string, error) {
 	return name + ".json", nil
 }
 
-// WritePane writes a validated pane record privately and atomically. If the
-// pane mapping is unchanged, it preserves the file and its modification time.
+// WritePane writes a validated pane record to the configured server-backed store.
 func WritePane(officeHome string, record PaneRecord) error {
+	source := currentPaneSource()
+	if source == nil || source.Put == nil {
+		return ErrPaneStoreUnavailable
+	}
 	if err := validateRecord(record); err != nil {
 		return err
 	}
-	if source := currentPaneSource(); source != nil {
-		if source.Put == nil {
-			return errors.New("pane store unavailable")
-		}
-		return source.Put(record)
-	}
-	name, err := SessionFileName(record.SessionID)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(officeHome, DirName)
-	if err := rejectSymlink(officeHome); err != nil {
-		return err
-	}
-	if err := ensurePrivateDir(dir); err != nil {
-		return err
-	}
-	path := filepath.Join(dir, name)
-	if old, err := readPane(path); err == nil && sameMapping(old, record) {
-		return nil
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	record.UpdatedAt = time.Now().UTC()
-	data, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	return writePrivateAtomic(path, data)
+	return source.Put(record)
 }
 
 // RemovePane deletes one session's record, ignoring a record that is already gone.
 func RemovePane(officeHome, sessionID string) error {
-	if source := currentPaneSource(); source != nil {
-		if source.Delete == nil {
-			return errors.New("pane store unavailable")
-		}
-		return source.Delete(sessionID)
+	source := currentPaneSource()
+	if source == nil || source.Delete == nil {
+		return ErrPaneStoreUnavailable
 	}
-	name, err := SessionFileName(sessionID)
-	if err != nil {
+	if _, err := SessionFileName(sessionID); err != nil {
 		return err
 	}
-	dir := filepath.Join(officeHome, DirName)
-	if err := rejectSymlink(officeHome); err != nil {
-		return err
-	}
-	if err := rejectSymlink(dir); err != nil {
-		return err
-	}
-	path := filepath.Join(dir, name)
-	if err := rejectSymlink(path); err != nil {
-		return err
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return source.Delete(sessionID)
 }
 
 // RecordFromEnv validates Zentty hook metadata and saves it. All environment,
@@ -166,54 +125,34 @@ func RecordFromEnv(officeHome, sessionID, tool string) error {
 	return WritePane(officeHome, record)
 }
 
-// FindPaneRecord returns validated private metadata for the named local session.
-func FindPaneRecord(officeHome, sessionID string) (PaneRecord, bool) {
-	record, ok, _ := LookupPaneRecord(officeHome, sessionID)
-	return record, ok
+// FindPaneRecord reads private metadata from the configured server-backed store.
+func FindPaneRecord(officeHome, sessionID string) (PaneRecord, bool, error) {
+	if _, err := SessionFileName(sessionID); err != nil {
+		return PaneRecord{}, false, err
+	}
+	source := currentPaneSource()
+	if source == nil || source.Get == nil {
+		return PaneRecord{}, false, ErrPaneStoreUnavailable
+	}
+	return source.Get(sessionID)
 }
 
-// LookupPaneRecord preserves API errors for command paths.
+// LookupPaneRecord is an alias kept for callers that want the lookup error explicitly.
 func LookupPaneRecord(officeHome, sessionID string) (PaneRecord, bool, error) {
-	if source := currentPaneSource(); source != nil {
-		if source.Get == nil {
-			return PaneRecord{}, false, errors.New("pane store unavailable")
-		}
-		return source.Get(sessionID)
-	}
-	name, err := SessionFileName(sessionID)
-	if err != nil || rejectSymlink(officeHome) != nil {
-		return PaneRecord{}, false, nil
-	}
-	dir := filepath.Join(officeHome, DirName)
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return PaneRecord{}, false, nil
-	}
-	if runtime.GOOS != "windows" {
-		if sys, ok := info.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
-			return PaneRecord{}, false, nil
-		}
-	}
-	record, err := readPane(filepath.Join(dir, name))
-	if err != nil || record.SessionID != sessionID || validateRecord(record) != nil {
-		return PaneRecord{}, false, nil
-	}
-	return record, true, nil
+	return FindPaneRecord(officeHome, sessionID)
 }
 
-// ReadPaneRecords returns validated private pane records for local instance discovery.
-// Callers must keep control tokens in memory and must not expose or log them.
-func ReadPaneRecords(panesDir string) []PaneRecord {
-	if source := currentPaneSource(); source != nil {
-		if source.List == nil {
-			return nil
-		}
-		records, err := source.List()
-		if err != nil {
-			return nil
-		}
-		return records
+// ReadPaneRecords reads pane records only from the configured store.
+func ReadPaneRecords(panesDir string) ([]PaneRecord, error) {
+	source := currentPaneSource()
+	if source == nil || source.List == nil {
+		return nil, ErrPaneStoreUnavailable
 	}
+	return source.List()
+}
+
+// ReadLegacyPaneRecords is reserved for the explicit S6 state migration.
+func ReadLegacyPaneRecords(panesDir string) []PaneRecord {
 	if rejectSymlink(panesDir) != nil {
 		return nil
 	}
@@ -253,7 +192,11 @@ func ReadPaneRecords(panesDir string) []PaneRecord {
 // LivePanes returns local sessions whose recorded pane is still present. Each
 // distinct socket is probed once with an argv-based command and a short timeout.
 func LivePanes(ctx context.Context, panesDir string) map[string]string {
-	return livePanesFromRecords(ctx, ReadPaneRecords(panesDir), filepath.Dir(panesDir))
+	records, err := ReadPaneRecords(panesDir)
+	if err != nil {
+		return map[string]string{}
+	}
+	return LivePanesFromRecords(ctx, records)
 }
 
 // LivePanesFromRecords verifies database/API pane records against live Zentty panes.

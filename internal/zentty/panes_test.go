@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -35,7 +36,7 @@ func TestPaneSourceSuppliesDataAndLookupErrors(t *testing.T) {
 	if _, ok, err = LookupPaneRecord(t.TempDir(), "missing"); ok || !errors.Is(err, lookupFailure) {
 		t.Fatalf("missing lookup ok=%v err=%v", ok, err)
 	}
-	if rows := ReadPaneRecords(filepath.Join(t.TempDir(), DirName)); len(rows) != 1 || rows[0].SessionID != record.SessionID {
+	if rows, err := ReadPaneRecords(filepath.Join(t.TempDir(), DirName)); err != nil || len(rows) != 1 || rows[0].SessionID != record.SessionID {
 		t.Fatalf("records=%+v", rows)
 	}
 	if err := WritePane(t.TempDir(), record); err != nil || !put {
@@ -43,6 +44,68 @@ func TestPaneSourceSuppliesDataAndLookupErrors(t *testing.T) {
 	}
 	if err := RemovePane(t.TempDir(), record.SessionID); err != nil || !deleted {
 		t.Fatalf("delete called source=%v err=%v", deleted, err)
+	}
+}
+
+type memoryPaneStore struct {
+	mu   sync.Mutex
+	rows map[string]PaneRecord
+}
+
+func newMemoryPaneStore() *memoryPaneStore {
+	return &memoryPaneStore{rows: make(map[string]PaneRecord)}
+}
+func (s *memoryPaneStore) source() *PaneSource {
+	return &PaneSource{
+		Get: func(id string) (PaneRecord, bool, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			p, ok := s.rows[id]
+			return p, ok, nil
+		},
+		List: func() ([]PaneRecord, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			out := make([]PaneRecord, 0, len(s.rows))
+			for _, p := range s.rows {
+				out = append(out, p)
+			}
+			return out, nil
+		},
+		Put:    func(p PaneRecord) error { s.mu.Lock(); defer s.mu.Unlock(); s.rows[p.SessionID] = p; return nil },
+		Delete: func(id string) error { s.mu.Lock(); defer s.mu.Unlock(); delete(s.rows, id); return nil },
+	}
+}
+
+func TestPaneHelpersWithoutSourceNeverReadLegacyFiles(t *testing.T) {
+	SetPaneSource(nil)
+	home := t.TempDir()
+	record := testRecord("legacy-session", testPane1, filepath.Join(home, "ipc", "zentty.sock"), "")
+	path := filepath.Join(home, DirName, mustSessionFileName(t, record.SessionID))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := FindPaneRecord(home, record.SessionID); ok || !errors.Is(err, ErrPaneStoreUnavailable) {
+		t.Fatalf("Find: ok=%v err=%v", ok, err)
+	}
+	if _, err := ReadPaneRecords(filepath.Dir(path)); !errors.Is(err, ErrPaneStoreUnavailable) {
+		t.Fatalf("Read: %v", err)
+	}
+	if err := WritePane(home, record); !errors.Is(err, ErrPaneStoreUnavailable) {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := RemovePane(home, record.SessionID); !errors.Is(err, ErrPaneStoreUnavailable) {
+		t.Fatalf("Remove: %v", err)
+	}
+	if legacy := ReadLegacyPaneRecords(filepath.Dir(path)); len(legacy) != 1 {
+		t.Fatalf("explicit legacy read=%+v", legacy)
 	}
 }
 
@@ -64,36 +127,17 @@ func TestSessionFileNameRejectsUnsafeIDsAndEscapesSeparators(t *testing.T) {
 	}
 }
 
-func TestWritePaneIsPrivateAndDoesNotRewriteUnchangedRecord(t *testing.T) {
-	home := t.TempDir()
-	record := testRecord("codex:thread_1", testPane1, filepath.Join(home, "ipc", "zentty.sock"), filepath.Join(home, "zentty"))
-	if err := WritePane(home, record); err != nil {
+func TestWritePaneUsesConfiguredSource(t *testing.T) {
+	store := newMemoryPaneStore()
+	SetPaneSource(store.source())
+	t.Cleanup(func() { SetPaneSource(nil) })
+	record := testRecord("codex:thread_1", testPane1, filepath.Join(t.TempDir(), "ipc", "zentty.sock"), "")
+	if err := WritePane("", record); err != nil {
 		t.Fatal(err)
 	}
-	name, _ := SessionFileName(record.SessionID)
-	path := filepath.Join(home, DirName, name)
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dirInfo, err := os.Stat(filepath.Dir(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 || dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("permissions: file=%o dir=%o", info.Mode().Perm(), dirInfo.Mode().Perm())
-	}
-	before := info.ModTime()
-	time.Sleep(15 * time.Millisecond)
-	if err := WritePane(home, record); err != nil {
-		t.Fatal(err)
-	}
-	info, err = os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.ModTime().Equal(before) {
-		t.Fatalf("unchanged pane record was rewritten: %s -> %s", before, info.ModTime())
+	got, ok, err := FindPaneRecord("", record.SessionID)
+	if err != nil || !ok || !sameMapping(got, record) {
+		t.Fatalf("record=%+v ok=%v err=%v", got, ok, err)
 	}
 }
 
@@ -104,17 +148,15 @@ func TestRecordFromEnvValidatesRequiredMetadata(t *testing.T) {
 	t.Setenv("ZENTTY_INSTANCE_SOCKET", filepath.Join(home, "ipc", "zentty.sock"))
 	t.Setenv("ZENTTY_CLI_BIN", filepath.Join(home, "zentty"))
 	t.Setenv("ZENTTY_WORKLANE_ID", "wl_12345678-1234-1234-1234-123456789abc")
+	store := newMemoryPaneStore()
+	SetPaneSource(store.source())
+	t.Cleanup(func() { SetPaneSource(nil) })
 	if err := RecordFromEnv(home, "claude-session", "claude"); err != nil {
 		t.Fatal(err)
 	}
-	name, _ := SessionFileName("claude-session")
-	path := filepath.Join(home, DirName, name)
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal(err)
-	}
-	stored, err := readPane(path)
-	if err != nil || stored.WorklaneID != "wl_12345678-1234-1234-1234-123456789abc" {
-		t.Fatalf("stored worklane ID=%q err=%v", stored.WorklaneID, err)
+	stored, ok, err := FindPaneRecord(home, "claude-session")
+	if err != nil || !ok || stored.WorklaneID != "wl_12345678-1234-1234-1234-123456789abc" {
+		t.Fatalf("stored worklane ID=%q ok=%v err=%v", stored.WorklaneID, ok, err)
 	}
 
 	for _, tc := range []struct {
@@ -132,9 +174,6 @@ func TestRecordFromEnvValidatesRequiredMetadata(t *testing.T) {
 			if err := RecordFromEnv(badHome, "claude-session", "claude"); err == nil {
 				t.Fatal("expected invalid environment to be rejected")
 			}
-			if _, err := os.Stat(filepath.Join(badHome, DirName)); !os.IsNotExist(err) {
-				t.Fatalf("invalid metadata wrote a pane record: %v", err)
-			}
 		})
 	}
 	missingHome := t.TempDir()
@@ -142,37 +181,14 @@ func TestRecordFromEnvValidatesRequiredMetadata(t *testing.T) {
 	if err := RecordFromEnv(missingHome, "claude-session", "claude"); err == nil {
 		t.Fatal("missing required pane token was accepted")
 	}
-	if _, err := os.Stat(filepath.Join(missingHome, DirName)); !os.IsNotExist(err) {
-		t.Fatalf("missing token wrote a pane record: %v", err)
-	}
 }
 
-func TestWritePaneRejectsSymlinkedDirectoryAndFile(t *testing.T) {
+func TestWritePaneWithoutSourceDoesNotUseFiles(t *testing.T) {
+	SetPaneSource(nil)
 	home := t.TempDir()
 	record := testRecord("claude-session", testPane1, filepath.Join(home, "ipc", "zentty.sock"), "")
-	outside := filepath.Join(home, "outside")
-	if err := os.Mkdir(outside, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(home, DirName)); err != nil {
-		t.Fatal(err)
-	}
-	if err := WritePane(home, record); err == nil {
-		t.Fatal("symlinked panes directory was accepted")
-	}
-	if err := os.Remove(filepath.Join(home, DirName)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(home, DirName), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	name, _ := SessionFileName(record.SessionID)
-	link := filepath.Join(home, DirName, name)
-	if err := os.Symlink(filepath.Join(outside, "sentinel"), link); err != nil {
-		t.Fatal(err)
-	}
-	if err := WritePane(home, record); err == nil {
-		t.Fatal("symlinked pane file was accepted")
+	if err := WritePane(home, record); !errors.Is(err, ErrPaneStoreUnavailable) {
+		t.Fatalf("write err=%v", err)
 	}
 }
 
@@ -197,6 +213,9 @@ func TestLivePanesGroupsSocketAndCleansOldMissingPane(t *testing.T) {
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	store := newMemoryPaneStore()
+	SetPaneSource(store.source())
+	t.Cleanup(func() { SetPaneSource(nil) })
 	writeTestPane(t, panesDir, testRecord("claude-session", testPane1, socket, cli))
 	old := testRecord("codex:old-thread", testPane2, socket, cli)
 	old.UpdatedAt = time.Now().Add(-25 * time.Hour)
@@ -206,8 +225,8 @@ func TestLivePanesGroupsSocketAndCleansOldMissingPane(t *testing.T) {
 	if len(live) != 1 || live["claude-session"] != testPane1 {
 		t.Fatalf("live panes=%v", live)
 	}
-	if _, err := os.Stat(filepath.Join(panesDir, mustSessionFileName(t, old.SessionID))); !os.IsNotExist(err) {
-		t.Fatalf("old missing pane record was not cleaned up: %v", err)
+	if _, ok, err := FindPaneRecord(home, old.SessionID); err != nil || ok {
+		t.Fatalf("old missing pane record remains: ok=%v err=%v", ok, err)
 	}
 	calls, err := os.ReadFile(callLog)
 	if err != nil || strings.TrimSpace(string(calls)) != "token=unset pane=unset socket="+socket {
@@ -228,12 +247,15 @@ func TestLivePanesCleansStaleRecordWhenSocketIsMissing(t *testing.T) {
 	}
 	old := testRecord("antigravity:old-session", testPane1, filepath.Join(home, "gone", "zentty.sock"), cli)
 	old.UpdatedAt = time.Now().Add(-25 * time.Hour)
+	store := newMemoryPaneStore()
+	SetPaneSource(store.source())
+	t.Cleanup(func() { SetPaneSource(nil) })
 	writeTestPane(t, panesDir, old)
 	if got := LivePanes(context.Background(), panesDir); len(got) != 0 {
 		t.Fatalf("missing socket returned sessions: %v", got)
 	}
-	if _, err := os.Stat(filepath.Join(panesDir, mustSessionFileName(t, old.SessionID))); !os.IsNotExist(err) {
-		t.Fatalf("stale missing-socket record was not removed: %v", err)
+	if _, ok, err := FindPaneRecord(home, old.SessionID); err != nil || ok {
+		t.Fatalf("stale pane record remains: ok=%v err=%v", ok, err)
 	}
 	if _, err := os.Stat(callLog); !os.IsNotExist(err) {
 		t.Fatalf("CLI was called despite missing socket: %v", err)
@@ -247,6 +269,9 @@ func TestLivePanesFailureAndTimeoutReturnNoSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli := filepath.Join(home, "zentty")
+	store := newMemoryPaneStore()
+	SetPaneSource(store.source())
+	t.Cleanup(func() { SetPaneSource(nil) })
 	for _, script := range []string{"#!/bin/sh\nexit 1\n", "#!/bin/sh\nexec /bin/sleep 5\n"} {
 		if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
@@ -273,15 +298,10 @@ func testRecord(sessionID, paneID, socket, cli string) PaneRecord {
 
 func writeTestPane(t *testing.T, panesDir string, record PaneRecord) {
 	t.Helper()
-	name, err := SessionFileName(record.SessionID)
-	if err != nil {
-		t.Fatal(err)
+	if currentPaneSource() == nil {
+		t.Fatal("test pane source not configured")
 	}
-	data, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(panesDir, name), data, 0o600); err != nil {
+	if err := WritePane(filepath.Dir(panesDir), record); err != nil {
 		t.Fatal(err)
 	}
 }

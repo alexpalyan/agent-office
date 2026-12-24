@@ -17,6 +17,8 @@ const testLanePane1 = "pn_01234567-89ab-cdef-0123-456789abcdef"
 const testLanePane2 = "pn_11234567-89ab-cdef-0123-456789abcdef"
 
 func TestWorklaneCatalogMultipleSocketsOrderNamesAndMove(t *testing.T) {
+	SetPaneSource(newMemoryPaneStore().source())
+	t.Cleanup(func() { SetPaneSource(nil) })
 	home := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	baseA := shortTestDir(t)
@@ -57,6 +59,8 @@ func TestWorklaneCatalogMultipleSocketsOrderNamesAndMove(t *testing.T) {
 }
 
 func TestWorklaneCatalogUnavailableSocketDropsRoomsAndAssociation(t *testing.T) {
+	SetPaneSource(newMemoryPaneStore().source())
+	t.Cleanup(func() { SetPaneSource(nil) })
 	home := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	listener := listenTestSocket(t, filepath.Join(shortTestDir(t), "zentty.sock"))
