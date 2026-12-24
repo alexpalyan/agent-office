@@ -84,20 +84,19 @@ func ResolveResumeSession(agent, canonicalID string) (string, error) {
 		if agent != "codex" {
 			return "", errors.New("resume-agent-mismatch")
 		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", errUnknownSession
+		codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+		if codexHome == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", errUnknownSession
+			}
+			codexHome = filepath.Join(home, ".codex")
 		}
-		root := filepath.Join(home, ".codex", "sessions")
+		root := filepath.Join(codexHome, "sessions")
 		roots = []string{root}
-		visited := 0
 		_ = filepath.WalkDir(root, func(candidate string, entry os.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return nil
-			}
-			visited++
-			if visited > 20000 {
-				return filepath.SkipAll
 			}
 			if !entry.IsDir() && strings.HasPrefix(entry.Name(), "rollout-") && strings.HasSuffix(entry.Name(), "-"+nativeID+".jsonl") && transcript.Exists(candidate, roots) {
 				path = candidate

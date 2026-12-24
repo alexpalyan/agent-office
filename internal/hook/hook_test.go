@@ -42,7 +42,7 @@ func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *http
 
 func TestResumeMismatchFromPaneStateIsLogged(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusConflict)
+		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"reason":"resume-failed"}`))
 	}))
 	defer ts.Close()

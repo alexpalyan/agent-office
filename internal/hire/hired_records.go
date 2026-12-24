@@ -37,6 +37,7 @@ type hiredPaneRecord struct {
 	Dismissing     bool      `json:"dismissing,omitempty"`
 	SessionID      string    `json:"sessionId,omitempty"`
 	EndedAt        time.Time `json:"endedAt,omitempty"`
+	ResumeFailed   bool      `json:"resumeFailed,omitempty"`
 }
 
 func hiredStateClient(homeDir string) (*stateclient.Client, error) {
@@ -44,7 +45,7 @@ func hiredStateClient(homeDir string) (*stateclient.Client, error) {
 }
 
 func hiredToState(paneID string, r hiredPaneRecord) statedb.Hired {
-	h := statedb.Hired{PaneID: paneID, LaunchID: r.LaunchID, Agent: r.Agent, WorklaneID: r.WorklaneID, PID: r.PID, AgentPID: r.AgentPID, BootTime: r.BootTime.Unix(), CreatedAt: r.CreatedAt.UTC().UnixMilli(), TranscriptPath: r.TranscriptPath, SessionID: r.SessionID}
+	h := statedb.Hired{PaneID: paneID, LaunchID: r.LaunchID, Agent: r.Agent, WorklaneID: r.WorklaneID, PID: r.PID, AgentPID: r.AgentPID, BootTime: r.BootTime.Unix(), CreatedAt: r.CreatedAt.UTC().UnixMilli(), TranscriptPath: r.TranscriptPath, SessionID: r.SessionID, ResumeFailed: r.ResumeFailed}
 	if !r.EndedAt.IsZero() {
 		v := r.EndedAt.UTC().UnixMilli()
 		h.EndedAt = &v
@@ -61,7 +62,7 @@ func hiredToState(paneID string, r hiredPaneRecord) statedb.Hired {
 }
 
 func hiredFromState(h *statedb.Hired) hiredPaneRecord {
-	r := hiredPaneRecord{LaunchID: h.LaunchID, Agent: h.Agent, WorklaneID: h.WorklaneID, PID: h.PID, AgentPID: h.AgentPID, BootTime: time.Unix(h.BootTime, 0).UTC(), CreatedAt: time.UnixMilli(h.CreatedAt).UTC(), TranscriptPath: h.TranscriptPath, Dismissing: h.DismissingAt != nil, SessionID: h.SessionID}
+	r := hiredPaneRecord{LaunchID: h.LaunchID, Agent: h.Agent, WorklaneID: h.WorklaneID, PID: h.PID, AgentPID: h.AgentPID, BootTime: time.Unix(h.BootTime, 0).UTC(), CreatedAt: time.UnixMilli(h.CreatedAt).UTC(), TranscriptPath: h.TranscriptPath, Dismissing: h.DismissingAt != nil, SessionID: h.SessionID, ResumeFailed: h.ResumeFailed}
 	if h.EndedAt != nil {
 		r.EndedAt = time.UnixMilli(*h.EndedAt).UTC()
 	}

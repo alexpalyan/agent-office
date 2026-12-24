@@ -29,7 +29,7 @@ func updateZenttyPane(c *Client, sessionID, tool string, ended bool) {
 		return
 	}
 	status, response, err := c.DoSigned(http.MethodPost, "/state/panes", body, c.requestTimeout())
-	if err == nil && status == http.StatusConflict {
+	if err == nil && (status == http.StatusOK || status == http.StatusConflict) {
 		var result struct {
 			Reason string `json:"reason"`
 		}

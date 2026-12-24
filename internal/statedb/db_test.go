@@ -59,7 +59,7 @@ func TestOpenMigrationsModesAndNewerSchema(t *testing.T) {
 	}
 }
 
-func TestOpenMigratesVersionTwoToThree(t *testing.T) {
+func TestOpenMigratesVersionTwoToCurrent(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, "state.db")
 	raw, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)")
@@ -80,14 +80,73 @@ func TestOpenMigratesVersionTwoToThree(t *testing.T) {
 	}
 	defer db.Close()
 	var version int
-	if err := db.Raw().QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != 3 {
+	if err := db.Raw().QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatalf("schema version=%d err=%v", version, err)
 	}
-	for _, column := range []string{"session_id", "ended_at"} {
+	for _, column := range []string{"session_id", "ended_at", "resume_failed"} {
 		var found int
 		if err := db.Raw().QueryRow(`SELECT count(*) FROM pragma_table_info('hired') WHERE name=?`, column).Scan(&found); err != nil || found != 1 {
 			t.Fatalf("hired.%s found=%d err=%v", column, found, err)
 		}
+	}
+}
+
+func TestPutPaneRecordsResumeFailureOnceAndKeepsSessionUpdated(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	launchID := strings.Repeat("b", 32)
+	if err := db.PutLaunch(Launch{LaunchID: launchID, Origin: "client", Agent: "claude", Model: "default", ResumeSessionID: "claude:expected-session"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutHired(Hired{PaneID: "pane-1", LaunchID: launchID, Origin: "client", Agent: "claude", AgentPID: 42, CreatedAt: nowMS()}); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := db.PutPaneWithResumeStatus(Pane{Origin: "client", SessionID: "claude:new-session", PaneID: "pane-1"})
+	if err != nil || !failed {
+		t.Fatalf("first mismatched binding failed=%v err=%v", failed, err)
+	}
+	stored, err := db.GetHiredForOrigin("client", "pane-1")
+	if err != nil || !stored.ResumeFailed || stored.SessionID != "claude:new-session" {
+		t.Fatalf("failed resume record=%+v err=%v", stored, err)
+	}
+	failed, err = db.PutPaneWithResumeStatus(Pane{Origin: "client", SessionID: "claude:after-clear", PaneID: "pane-1"})
+	if err != nil || failed {
+		t.Fatalf("later session event failed=%v err=%v", failed, err)
+	}
+	stored, err = db.GetHiredForOrigin("client", "pane-1")
+	if err != nil || !stored.ResumeFailed || stored.SessionID != "claude:after-clear" {
+		t.Fatalf("session update record=%+v err=%v", stored, err)
+	}
+}
+
+func TestSuccessfulResumeThenClearKeepsHiredActive(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	launchID := strings.Repeat("c", 32)
+	if err := db.PutLaunch(Launch{LaunchID: launchID, Origin: "client", Agent: "claude", Model: "default", ResumeSessionID: "claude:expected-session"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutHired(Hired{PaneID: "pane-2", LaunchID: launchID, Origin: "client", Agent: "claude", AgentPID: 43, CreatedAt: nowMS()}); err != nil {
+		t.Fatal(err)
+	}
+	if failed, err := db.PutPaneWithResumeStatus(Pane{Origin: "client", SessionID: "claude:expected-session", PaneID: "pane-2"}); err != nil || failed {
+		t.Fatalf("matching resume failed=%v err=%v", failed, err)
+	}
+	if err := db.DeletePane("client", "claude:expected-session"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutPane(Pane{Origin: "client", SessionID: "claude:after-clear", PaneID: "pane-2"}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := db.GetHiredForOrigin("client", "pane-2")
+	if err != nil || stored.EndedAt != nil || stored.ResumeFailed || stored.SessionID != "claude:after-clear" {
+		t.Fatalf("hire did not survive /clear: hired=%+v err=%v", stored, err)
 	}
 }
 func contains(s, sub string) bool { return strings.Contains(s, sub) }

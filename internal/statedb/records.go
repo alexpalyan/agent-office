@@ -22,29 +22,38 @@ type Pane struct {
 }
 
 func (d *DB) PutPane(v Pane) error {
+	_, err := d.PutPaneWithResumeStatus(v)
+	return err
+}
+
+// PutPaneWithResumeStatus always records pane state. resumeFailed is true only
+// when this is the first session binding for a resumed hire and the new
+// session does not match the requested one.
+func (d *DB) PutPaneWithResumeStatus(v Pane) (bool, error) {
 	if v.UpdatedAt == 0 {
 		v.UpdatedAt = nowMS()
 	}
 	tx, e := d.sql.Begin()
 	if e != nil {
-		return e
+		return false, e
 	}
 	defer tx.Rollback()
-	var agent, expected string
-	e = tx.QueryRow(`SELECT h.agent,l.resume_session_id FROM hired h JOIN launches l ON l.launch_id=h.launch_id AND l.origin=h.origin WHERE h.origin=? AND h.pane_id=? AND h.ended_at IS NULL`, v.Origin, v.PaneID).Scan(&agent, &expected)
+	var agent, expected, currentSession string
+	e = tx.QueryRow(`SELECT h.agent,l.resume_session_id,h.session_id FROM hired h JOIN launches l ON l.launch_id=h.launch_id AND l.origin=h.origin WHERE h.origin=? AND h.pane_id=? AND h.ended_at IS NULL`, v.Origin, v.PaneID).Scan(&agent, &expected, &currentSession)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
-		return e
+		return false, e
 	}
-	if e == nil && expected != "" && !resumeSessionMatches(agent, expected, v.SessionID) {
-		return ErrResumeFailed
-	}
+	resumeFailed := e == nil && currentSession == "" && expected != "" && !resumeSessionMatches(agent, expected, v.SessionID)
 	if _, e = tx.Exec(`INSERT INTO panes(origin,session_id,tool,pane_id,worklane_id,socket,cli,token,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,session_id) DO UPDATE SET tool=excluded.tool,pane_id=excluded.pane_id,worklane_id=excluded.worklane_id,socket=excluded.socket,cli=excluded.cli,token=excluded.token,updated_at=excluded.updated_at`, v.Origin, v.SessionID, v.Tool, v.PaneID, v.WorklaneID, v.Socket, v.CLI, v.Token, v.UpdatedAt); e != nil {
-		return e
+		return false, e
 	}
-	if _, e = tx.Exec(`UPDATE hired SET session_id=? WHERE origin=? AND pane_id=? AND ended_at IS NULL`, v.SessionID, v.Origin, v.PaneID); e != nil {
-		return e
+	if _, e = tx.Exec(`UPDATE hired SET session_id=?,resume_failed=CASE WHEN ? THEN 1 ELSE resume_failed END WHERE origin=? AND pane_id=? AND ended_at IS NULL`, v.SessionID, resumeFailed, v.Origin, v.PaneID); e != nil {
+		return false, e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return false, e
+	}
+	return resumeFailed, nil
 }
 
 func resumeSessionMatches(agent, expected, actual string) bool {
@@ -109,6 +118,7 @@ type Hired struct {
 	Origin         string `json:"origin"`
 	SessionID      string `json:"sessionId,omitempty"`
 	EndedAt        *int64 `json:"endedAt,omitempty"`
+	ResumeFailed   bool   `json:"resumeFailed,omitempty"`
 }
 type HiredPatch struct {
 	TranscriptPath    *string
@@ -118,11 +128,11 @@ type HiredPatch struct {
 	ClearDismissingAt bool
 }
 
-const hiredCols = `pane_id,launch_id,agent,worklane_id,pid,agent_pid,boot_time,created_at,transcript_path,last_answer_at,dismissing_at,origin,session_id,ended_at`
+const hiredCols = `pane_id,launch_id,agent,worklane_id,pid,agent_pid,boot_time,created_at,transcript_path,last_answer_at,dismissing_at,origin,session_id,ended_at,resume_failed`
 
 func scanHired(r interface{ Scan(...any) error }) (*Hired, error) {
 	var h Hired
-	e := r.Scan(&h.PaneID, &h.LaunchID, &h.Agent, &h.WorklaneID, &h.PID, &h.AgentPID, &h.BootTime, &h.CreatedAt, &h.TranscriptPath, &h.LastAnswerAt, &h.DismissingAt, &h.Origin, &h.SessionID, &h.EndedAt)
+	e := r.Scan(&h.PaneID, &h.LaunchID, &h.Agent, &h.WorklaneID, &h.PID, &h.AgentPID, &h.BootTime, &h.CreatedAt, &h.TranscriptPath, &h.LastAnswerAt, &h.DismissingAt, &h.Origin, &h.SessionID, &h.EndedAt, &h.ResumeFailed)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -142,17 +152,19 @@ func (d *DB) PutHired(h Hired) error {
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
+	resumeFailed := false
 	if e == nil && expected != "" {
 		var actual string
 		e = tx.QueryRow(`SELECT session_id FROM panes WHERE origin=? AND pane_id=? ORDER BY updated_at DESC LIMIT 1`, h.Origin, h.PaneID).Scan(&actual)
-		if e == nil && !resumeSessionMatches(h.Agent, expected, actual) {
-			return ErrResumeFailed
+		if e == nil && h.SessionID == "" && !resumeSessionMatches(h.Agent, expected, actual) {
+			resumeFailed = true
 		}
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
 	}
-	res, e := tx.Exec(`INSERT INTO hired(`+hiredCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pane_id) DO UPDATE SET launch_id=excluded.launch_id,agent=excluded.agent,worklane_id=excluded.worklane_id,pid=excluded.pid,agent_pid=excluded.agent_pid,boot_time=excluded.boot_time,created_at=excluded.created_at,transcript_path=excluded.transcript_path,last_answer_at=excluded.last_answer_at,dismissing_at=excluded.dismissing_at,session_id=excluded.session_id,ended_at=NULL WHERE hired.origin=excluded.origin`, h.PaneID, h.LaunchID, h.Agent, h.WorklaneID, h.PID, h.AgentPID, h.BootTime, h.CreatedAt, h.TranscriptPath, h.LastAnswerAt, h.DismissingAt, h.Origin, h.SessionID, h.EndedAt)
+	resumeFailed = resumeFailed || h.ResumeFailed
+	res, e := tx.Exec(`INSERT INTO hired(`+hiredCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pane_id) DO UPDATE SET launch_id=excluded.launch_id,agent=excluded.agent,worklane_id=excluded.worklane_id,pid=excluded.pid,agent_pid=excluded.agent_pid,boot_time=excluded.boot_time,created_at=excluded.created_at,transcript_path=excluded.transcript_path,last_answer_at=excluded.last_answer_at,dismissing_at=excluded.dismissing_at,session_id=excluded.session_id,ended_at=NULL,resume_failed=MAX(hired.resume_failed,excluded.resume_failed) WHERE hired.origin=excluded.origin`, h.PaneID, h.LaunchID, h.Agent, h.WorklaneID, h.PID, h.AgentPID, h.BootTime, h.CreatedAt, h.TranscriptPath, h.LastAnswerAt, h.DismissingAt, h.Origin, h.SessionID, h.EndedAt, resumeFailed)
 	if e != nil {
 		return e
 	}

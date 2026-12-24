@@ -318,6 +318,11 @@ func runTrackedAgentWithBootTime(homeDir, agent, worklaneID, paneID, program str
 			}
 			return fmt.Errorf("could not write hired-pane record: %w", err)
 		}
+		if hiredClient, clientErr := hiredStateClient(homeDir); clientErr == nil {
+			if record, readErr := hiredClient.GetHired(paneID); readErr == nil && record.ResumeFailed {
+				log.Printf("[hire-run] resume-failed: resumed conversation id did not match the requested session")
+			}
+		}
 		if client != nil {
 			if err := client.ReadyLaunch(launchID, paneID); err != nil {
 				_ = deleteHiredRecord(homeDir, paneID)

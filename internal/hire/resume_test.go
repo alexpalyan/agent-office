@@ -1,6 +1,7 @@
 package hire
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,7 +20,9 @@ func TestResolveResumeSessionCWDFromAgentData(t *testing.T) {
 		t.Fatalf("Claude cwd=%q err=%v", got, err)
 	}
 
-	codexPath := filepath.Join(root, ".codex", "sessions", "2026", "01", "rollout-2026-01-01T00-00-00-"+id+".jsonl")
+	codexHome := filepath.Join(root, "custom-codex-home")
+	t.Setenv("CODEX_HOME", codexHome)
+	codexPath := filepath.Join(codexHome, "sessions", "2026", "01", "rollout-2026-01-01T00-00-00-"+id+".jsonl")
 	writeResumeFixture(t, codexPath, `{"type":"session_meta","payload":{"id":"`+id+`","cwd":"`+cwd+`"}}`)
 	if got, err := ResolveResumeSession("codex", "codex:"+id); err != nil || got != cwd {
 		t.Fatalf("Codex cwd=%q err=%v", got, err)
@@ -29,6 +32,28 @@ func TestResolveResumeSessionCWDFromAgentData(t *testing.T) {
 	writeResumeFixture(t, agyPath, `{"workspacePaths":["`+cwd+`"]}`)
 	if got, err := ResolveResumeSession("agy", "antigravity:"+id); err != nil || got != cwd {
 		t.Fatalf("agy cwd=%q err=%v", got, err)
+	}
+}
+
+func TestResolveCodexSessionSearchHasNoHistoryLimit(t *testing.T) {
+	root := t.TempDir()
+	codexHome := filepath.Join(root, "codex-home")
+	t.Setenv("CODEX_HOME", codexHome)
+	id := "01234567-89ab-cdef-0123-456789abcdef"
+	cwd := t.TempDir()
+	sessions := filepath.Join(codexHome, "sessions")
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20010; i++ {
+		if err := os.Mkdir(filepath.Join(sessions, fmt.Sprintf("a%05d", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(sessions, "z", "rollout-2026-01-01T00-00-00-"+id+".jsonl")
+	writeResumeFixture(t, path, `{"type":"session_meta","payload":{"id":"`+id+`","cwd":"`+cwd+`"}}`)
+	if got, err := ResolveResumeSession("codex", "codex:"+id); err != nil || got != cwd {
+		t.Fatalf("Codex cwd=%q err=%v after long history", got, err)
 	}
 }
 
