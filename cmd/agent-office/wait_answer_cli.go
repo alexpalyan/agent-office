@@ -62,6 +62,8 @@ Get the full paneId from ` + "`agent-office hired`" + `.
 Options:
   --prompt ID N [TEXT]  Answer option N for the current prompt ID
   -- TEXT               Send a message to an idle agent
+  --interrupt           Interrupt the current turn before sending text
+  --timeout DURATION    Interrupt wait limit (default: 20s)
   -h, --help            Show this help
 
 Output JSON examples:
@@ -74,6 +76,7 @@ pane-exited, prompt-changed, prompt-needs-option, option-takes-no-text,
 bad-option, screen-unknown, empty-text, agent-busy, composer-not-empty,
 agent-not-started, and zentty-failed. A pane-id-incomplete error includes the
 full paneId.
+Escape stops an agent's turn, but background processes it started can keep running.
 `
 
 const hiredCLIHelpText = `Usage: agent-office hired
@@ -82,6 +85,16 @@ List agents hired by Agent Office in the current Worklane.
 Use the full paneId from this list with wait, answer, or dismiss.
 
 Output JSON: an array containing paneId, agent, title, state, and startedAt.
+`
+
+const interruptCLIHelpText = `Usage: agent-office interrupt <paneId> [--timeout duration]
+
+Send one Escape to a running or waiting agent and wait for its turn to end.
+Escape does not stop background processes the agent started.
+Get the full paneId from ` + "`agent-office hired`" + `.
+
+Output JSON: {"status":"interrupted","paneId":"pn_…"}
+Exit codes: 0 interrupted or already idle; 1 error.
 `
 
 func helpFlagRequested(args []string) bool {
@@ -193,6 +206,36 @@ func runAnswerCLI(args []string) {
 	}
 	pane := args[0]
 	rest := args[1:]
+	interrupt := false
+	timeout := 20 * time.Second
+	filtered := make([]string, 0, len(rest))
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == "--" {
+			filtered = append(filtered, rest[i:]...)
+			break
+		}
+		if rest[i] == "--interrupt" {
+			interrupt = true
+			continue
+		}
+		if rest[i] == "--timeout" {
+			if i+1 >= len(rest) {
+				interactionError(fmt.Errorf("invalid-arguments"))
+			}
+			d, e := time.ParseDuration(rest[i+1])
+			if e != nil || d <= 0 {
+				interactionError(fmt.Errorf("invalid-arguments"))
+			}
+			timeout = d
+			i++
+			continue
+		}
+		filtered = append(filtered, rest[i])
+	}
+	rest = filtered
+	if interrupt && len(rest) > 0 && rest[0] == "--prompt" {
+		interactionError(fmt.Errorf("bad-request"))
+	}
 	promptID := ""
 	hasPrompt := false
 	number := 0
@@ -223,7 +266,42 @@ func runAnswerCLI(args []string) {
 	if err != nil {
 		interactionError(err)
 	}
-	result, err := hire.RunAnswer(context.Background(), cli, socket, wl, pane, "", promptID, number, text, hasNumber, hasPrompt, config.LoadRuntime().HomeDir)
+	var result hire.AnswerResult
+	if interrupt {
+		result, err = hire.RunAnswerInterrupt(context.Background(), cli, socket, wl, pane, text, timeout, config.LoadRuntime().HomeDir)
+	} else {
+		result, err = hire.RunAnswer(context.Background(), cli, socket, wl, pane, "", promptID, number, text, hasNumber, hasPrompt, config.LoadRuntime().HomeDir)
+	}
+	if err != nil {
+		interactionError(err)
+	}
+	writeJSON(result)
+}
+
+func runInterruptCLI(args []string) {
+	if helpFlagRequested(args) {
+		fmt.Print(interruptCLIHelpText)
+		return
+	}
+	if len(args) < 1 {
+		interactionError(fmt.Errorf("usage: interrupt <paneId> [--timeout duration]"))
+	}
+	pane := args[0]
+	timeout := 20 * time.Second
+	fs := flag.NewFlagSet("interrupt", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.DurationVar(&timeout, "timeout", timeout, "")
+	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || timeout <= 0 {
+		interactionError(fmt.Errorf("invalid-arguments"))
+	}
+	caller, _, wl, socket, cli, err := localCommandContext()
+	if err != nil {
+		interactionError(err)
+	}
+	if pane == caller {
+		interactionError(fmt.Errorf("own-pane"))
+	}
+	result, err := hire.RunInterrupt(context.Background(), cli, socket, wl, pane, timeout, config.LoadRuntime().HomeDir)
 	if err != nil {
 		interactionError(err)
 	}

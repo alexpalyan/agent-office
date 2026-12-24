@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -24,6 +25,20 @@ import (
 	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
+
+func TestAnswerInterruptRejectsPromptMode(t *testing.T) {
+	if os.Getenv("AGENT_OFFICE_TEST_BAD_INTERRUPT_PROMPT") == "1" {
+		runAnswerCLI([]string{"pn_01234567-89ab-cdef-0123-456789abcdef", "--interrupt", "--prompt", "prompt", "1"})
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAnswerInterruptRejectsPromptMode$")
+	cmd.Env = append(os.Environ(), "AGENT_OFFICE_TEST_BAD_INTERRUPT_PROMPT=1")
+	output, err := cmd.CombinedOutput()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 || !strings.Contains(string(output), `"reason":"bad-request"`) {
+		t.Fatalf("exit=%v output=%s; want bad-request and exit 1", err, output)
+	}
+}
 
 func TestInteractionErrorPayloadIncludesScreen(t *testing.T) {
 	payload := interactionErrorPayload(&hire.ScreenError{Reason: "agent-not-started", Screen: "Codex editor state"})
@@ -44,6 +59,7 @@ func TestWaitAndAnswerHelp(t *testing.T) {
 	waitOutput := captureStdout(t, func() { runWaitCLI([]string{"--help"}) })
 	answerOutput := captureStdout(t, func() { runAnswerCLI([]string{"--help"}) })
 	dismissOutput := captureStdout(t, func() { runDismissCLI([]string{"--help"}) })
+	interruptOutput := captureStdout(t, func() { runInterruptCLI([]string{"--help"}) })
 	for _, want := range []string{"Usage: agent-office wait", "--for STATES", "--timeout DURATION", "--tail LINES", `"event":"waiting"`, `"options":[]`, `"event":"timeout"`, "Exit codes: 0", "1 error", "2 timeout", "invalid-pane", "no-agent"} {
 		if !strings.Contains(waitOutput, want) {
 			t.Errorf("wait --help missing %q:\n%s", want, waitOutput)
@@ -56,6 +72,14 @@ func TestWaitAndAnswerHelp(t *testing.T) {
 	}
 	if !strings.Contains(dismissOutput, "Usage: agent-office dismiss <paneId>") || !strings.Contains(dismissOutput, "hired-cannot-dismiss") {
 		t.Errorf("dismiss --help missing usage or error reason:\n%s", dismissOutput)
+	}
+	for _, want := range []string{"Usage: agent-office interrupt <paneId>", "--timeout duration", "Exit codes: 0 interrupted", "does not stop background processes"} {
+		if !strings.Contains(interruptOutput, want) {
+			t.Errorf("interrupt --help missing %q:\n%s", want, interruptOutput)
+		}
+	}
+	if !strings.Contains(answerOutput, "--interrupt") || !strings.Contains(answerOutput, "--timeout DURATION") || !strings.Contains(answerOutput, "background processes it started can keep running") {
+		t.Errorf("answer --help missing interrupt options:\n%s", answerOutput)
 	}
 	if !strings.Contains(hire.CLIHelp(), "agent-office hired") || !strings.Contains(hire.CLIHelp(), "full paneId") {
 		t.Error("hire --help does not direct users to the full pane ID from hired")
