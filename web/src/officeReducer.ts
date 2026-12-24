@@ -637,8 +637,11 @@ function spawnAgent(state: OfficeState, raw: SpawnFields, env: OfficeEnv, announ
   }
 
   // Why: with a corridor the building's entrance is its front door, so a
-  // newcomer starts there and walks to the office (src/roomTransfer.ts)
-  if (hasCorridor(env)) ({ agent, meta } = throughFrontDoor(agent, meta, env))
+  // newcomer starts there and walks to the office (src/roomTransfer.ts).
+  // Not again for a newcomer already sent to another room: that transfer
+  // began at the front door, and a second one would take the corridor door
+  // as its target (the agent then stood by the room's door, not at its desk)
+  if (hasCorridor(env) && !meta.transfer) ({ agent, meta } = throughFrontDoor(agent, meta, env))
 
   const pendingStatus = raw.status
     ? { ...state.pendingStatus, [id]: { status: raw.status, failed: false } }
