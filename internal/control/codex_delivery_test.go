@@ -152,6 +152,33 @@ func TestParseCodexMenusAndHideAlways(t *testing.T) {
 	}
 }
 
+func TestParseCodexSendInputModal(t *testing.T) {
+	for _, selected := range []string{"› 1. Yes, proceed (y)", "› 2. No, and tell Codex what to do differently (esc)"} {
+		first, second := "  1. Yes, proceed (y)", "  2. No, and tell Codex what to do differently (esc)"
+		if strings.HasPrefix(selected, "› 1.") {
+			first = "› " + strings.TrimSpace(first)
+		} else {
+			second = "› " + strings.TrimSpace(second)
+		}
+		screen := "Would you like to send input to terminal 48839?\n\n  Environment: local\n  Reason: Send input to an existing terminal.\n  Input: \\\"dmesg | grep x\\\"\n\n" + first + "\n" + second + "\n  Press enter to confirm or esc to cancel"
+		menu := ParseCodexMenu(screen)
+		if menu == nil || len(menu.Options) != 2 || !strings.Contains(menu.Question, "Environment: local") || menu.Options[1].Label != "No, and tell Codex what to do differently (esc)" {
+			t.Fatalf("send-input menu = %#v", menu)
+		}
+		if selectedCodexOption(menu.Options) != map[bool]int{true: 0, false: 1}[strings.HasPrefix(selected, "› 1.")] {
+			t.Fatalf("selected option = %#v", menu.Options)
+		}
+	}
+	long := "Would you like to send input to terminal 48839?\n  Environment: local\n  Reason: Send input\n  Input: " + strings.Repeat("long command ", 140) + "\n› 1. Yes, proceed\n  2. No, and tell Codex what to do differently\n  Press enter to confirm or esc to cancel"
+	if menu := ParseCodexMenu(long); menu == nil || !strings.Contains(menu.Question, "Would you like to send input") {
+		t.Fatalf("long menu = %#v", menu)
+	}
+	unknown := "Would you like to frobnicate the widget?\n› 1. Yes\n  2. No\n  Press enter to confirm or esc to cancel"
+	if menu := ParseCodexMenu(unknown); menu == nil || !strings.Contains(menu.Question, "frobnicate") {
+		t.Fatalf("unknown menu = %#v", menu)
+	}
+}
+
 func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "same menu", true: "changed screen"}[changed], func(t *testing.T) {

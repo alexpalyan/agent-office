@@ -444,6 +444,19 @@ Press enter to confirm or esc to cancel`
 	}
 }
 
+func TestParseCodexSendInputModalAndFallback(t *testing.T) {
+	screen := "Would you like to send input to terminal 48839?\nEnvironment: local\nReason: Send input to an existing terminal.\nInput: \\\"dmesg | grep x\\\"\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\nPress enter to confirm or esc to cancel"
+	p, ok := parseScreen("codex", screen)
+	if !ok || len(p.Options) != 2 || p.Selected != 0 || !p.Options[1].Text || !strings.Contains(p.Question, "Input:") {
+		t.Fatalf("prompt=%+v ok=%v", p, ok)
+	}
+	unknown := "Would you like to frobnicate the widget?\nPress enter to confirm or esc to cancel"
+	p, ok = parseScreen("codex", unknown)
+	if !ok || len(p.Options) != 0 || !strings.Contains(p.Question, "frobnicate") {
+		t.Fatalf("fallback=%+v ok=%v", p, ok)
+	}
+}
+
 func TestScreenTrimOnlyBlankEdges(t *testing.T) {
 	got := trimBlankEdges("\n\nalpha\n\n beta \n\n")
 	if got != "alpha\n\n beta " || strings.Contains(got, "\r") {

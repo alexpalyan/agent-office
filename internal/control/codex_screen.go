@@ -155,9 +155,6 @@ func ParseCodexMenu(text string) *ScreenMenu {
 			visible = append(visible, line)
 		}
 	}
-	if len(visible) > 12 {
-		visible = visible[len(visible)-12:]
-	}
 	low := make([]string, len(visible))
 	for i, line := range visible {
 		low[i] = strings.ToLower(line)
@@ -186,8 +183,11 @@ func ParseCodexMenu(text string) *ScreenMenu {
 		if strings.Contains(l, "enter to submit") || strings.Contains(l, "press enter to confirm") {
 			continue
 		}
-		isTitle := strings.Contains(l, "would you like to run") || strings.Contains(l, "allow computer use to use") ||
+		isTitle := strings.Contains(l, "would you like to run") || strings.Contains(l, "would you like to send input") || strings.Contains(l, "allow computer use to use") ||
 			strings.HasPrefix(l, "allow this") || strings.Contains(l, "review requested")
+		if kind == CodexScreenPermission && !questionStarted && strings.HasSuffix(strings.TrimSpace(line), "?") {
+			questionStarted = true
+		}
 		if isTitle {
 			questionStarted = true
 		}
@@ -198,11 +198,46 @@ func ParseCodexMenu(text string) *ScreenMenu {
 			menu.Question += line
 		}
 	}
-	if menu.Question == "" || len(menu.Options) == 0 {
+	if menu.Question == "" && len(visible) > idx {
+		menu.Question = strings.Join(visible[idx:], "\n")
+	}
+	if menu.Question == "" {
+		return nil
+	}
+	if len(menu.Options) == 0 {
 		return nil
 	}
 	menu.Question = clampMenuQuestion(menu.Question, 500)
 	return menu
+}
+
+// ParseCodexModal identifies a Codex approval modal even when its options are
+// malformed. ParseCodexMenu is the richer parser for recognized menus.
+func ParseCodexModal(text string) *ScreenMenu {
+	if menu := ParseCodexMenu(text); menu != nil {
+		return menu
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	visible := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			visible = append(visible, strings.TrimSpace(line))
+		}
+	}
+	lower := make([]string, len(visible))
+	for i, line := range visible {
+		lower[i] = strings.ToLower(line)
+	}
+	joined := strings.Join(lower, "\n")
+	if !strings.Contains(joined, "press enter to confirm") && !strings.Contains(joined, "esc to cancel") {
+		return nil
+	}
+	idx, kind := codexMenuIndex(lower)
+	if idx < 0 {
+		idx = 0
+		kind = CodexScreenPermission
+	}
+	return &ScreenMenu{Kind: string(kind), Question: clampMenuQuestion(strings.Join(visible[idx:], "\n"), 500)}
 }
 
 func menuShortcut(label string) string {
@@ -243,9 +278,19 @@ func codexMenuIndex(lines []string) (int, CodexScreenKind) {
 			strings.Contains(line, "action required") && strings.Contains(joined, "would you like to run") {
 			return i, CodexScreenPermission
 		}
-		if strings.Contains(line, "enter to submit") && strings.Contains(joined, "esc to cancel") || strings.Contains(line, "press enter to confirm") {
+		if strings.Contains(line, "enter to submit") && strings.Contains(joined, "esc to cancel") || strings.Contains(line, "press enter to confirm") || strings.Contains(line, "esc to cancel") && strings.Contains(joined, "\n") {
 			if title := lastMenuTitleBefore(lines, i); title >= 0 {
 				return title, CodexScreenPermission
+			}
+			for j := i - 1; j >= 0; j-- {
+				if strings.HasSuffix(strings.TrimSpace(lines[j]), "?") {
+					return j, CodexScreenPermission
+				}
+			}
+			for j := 0; j < i; j++ {
+				if isCodexMenuChoice(strings.TrimLeft(lines[j], "›> ")) {
+					return 0, CodexScreenPermission
+				}
 			}
 			return i, CodexScreenPermission
 		}
