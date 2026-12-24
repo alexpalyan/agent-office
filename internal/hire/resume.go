@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,7 @@ func ResolveResumeSession(agent, canonicalID string) (string, error) {
 	}
 	var path string
 	var roots []string
+	var cwd string
 	switch prefix {
 	case "claude":
 		if agent != "claude" {
@@ -117,6 +119,7 @@ func ResolveResumeSession(agent, canonicalID string) (string, error) {
 		candidate := filepath.Join(root, nativeID, ".system_generated", "logs", "transcript.jsonl")
 		if transcript.Exists(candidate, roots) {
 			path = candidate
+			cwd = agyWorkspaceDirectory(home, nativeID)
 		}
 	default:
 		return "", errors.New("invalid-session-id")
@@ -124,11 +127,47 @@ func ResolveResumeSession(agent, canonicalID string) (string, error) {
 	if path == "" {
 		return "", errUnknownSession
 	}
-	cwd := sessionTranscriptCWD(path, roots)
+	if prefix != "antigravity" {
+		cwd = sessionTranscriptCWD(path, roots)
+	}
 	if cwd == "" {
 		return "", errUnknownSession
 	}
 	return cwd, nil
+}
+
+func agyWorkspaceDirectory(home, sessionID string) string {
+	if home == "" || sessionID == "" || filepath.Base(sessionID) != sessionID {
+		return ""
+	}
+	metadataPath := filepath.Join(home, ".gemini", "antigravity-cli", "cache", "conversation_metadata.json")
+	data, err := os.ReadFile(metadataPath)
+	if err != nil {
+		return ""
+	}
+	var conversations map[string]struct {
+		Summary struct {
+			WorkspaceURIs []string `json:"WorkspaceURIs"`
+		} `json:"summary"`
+	}
+	if json.Unmarshal(data, &conversations) != nil {
+		return ""
+	}
+	conversation, ok := conversations[sessionID]
+	if !ok {
+		return ""
+	}
+	for _, raw := range conversation.Summary.WorkspaceURIs {
+		workspace, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(workspace.Scheme, "file") {
+			continue
+		}
+		if workspace.Host != "" && !strings.EqualFold(workspace.Host, "localhost") || !filepath.IsAbs(workspace.Path) {
+			return ""
+		}
+		return filepath.Clean(workspace.Path)
+	}
+	return ""
 }
 
 func ResolveResumeWorkingDirectory(agent, sessionID, requestedDir, invocationDir string) (string, error) {

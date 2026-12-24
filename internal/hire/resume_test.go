@@ -2,6 +2,7 @@ package hire
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,7 +30,10 @@ func TestResolveResumeSessionCWDFromAgentData(t *testing.T) {
 	}
 
 	agyPath := filepath.Join(root, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl")
-	writeResumeFixture(t, agyPath, `{"workspacePaths":["`+cwd+`"]}`)
+	writeResumeFixture(t, agyPath, `{"type":"message","content":"conversation exists"}`)
+	metadataPath := filepath.Join(root, ".gemini", "antigravity-cli", "cache", "conversation_metadata.json")
+	workspaceURI := (&url.URL{Scheme: "file", Path: cwd}).String()
+	writeResumeFixture(t, metadataPath, `{"`+id+`":{"summary":{"WorkspaceURIs":["https://example.invalid/workspace","`+workspaceURI+`","file:///unused"]}}}`)
 	if got, err := ResolveResumeSession("agy", "antigravity:"+id); err != nil || got != cwd {
 		t.Fatalf("agy cwd=%q err=%v", got, err)
 	}
