@@ -145,15 +145,17 @@ func agyWorkspaceDirectory(home, sessionID string) string {
 	if err != nil {
 		return ""
 	}
-	var conversations map[string]struct {
-		Summary struct {
-			WorkspaceURIs []string `json:"WorkspaceURIs"`
-		} `json:"summary"`
+	var metadata struct {
+		Conversations map[string]struct {
+			Summary struct {
+				WorkspaceURIs []string `json:"WorkspaceURIs"`
+			} `json:"summary"`
+		} `json:"conversations"`
 	}
-	if json.Unmarshal(data, &conversations) != nil {
+	if json.Unmarshal(data, &metadata) != nil {
 		return ""
 	}
-	conversation, ok := conversations[sessionID]
+	conversation, ok := metadata.Conversations[sessionID]
 	if !ok {
 		return ""
 	}

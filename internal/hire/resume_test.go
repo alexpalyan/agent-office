@@ -33,7 +33,7 @@ func TestResolveResumeSessionCWDFromAgentData(t *testing.T) {
 	writeResumeFixture(t, agyPath, `{"type":"message","content":"conversation exists"}`)
 	metadataPath := filepath.Join(root, ".gemini", "antigravity-cli", "cache", "conversation_metadata.json")
 	workspaceURI := (&url.URL{Scheme: "file", Path: cwd}).String()
-	writeResumeFixture(t, metadataPath, `{"`+id+`":{"summary":{"WorkspaceURIs":["https://example.invalid/workspace","`+workspaceURI+`","file:///unused"]}}}`)
+	writeResumeFixture(t, metadataPath, `{"conversations":{"`+id+`":{"summary":{"WorkspaceURIs":["https://example.invalid/workspace","`+workspaceURI+`","file:///unused"]}}}}`)
 	if got, err := ResolveResumeSession("agy", "antigravity:"+id); err != nil || got != cwd {
 		t.Fatalf("agy cwd=%q err=%v", got, err)
 	}
