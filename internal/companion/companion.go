@@ -231,7 +231,7 @@ func (r *Runner) runOnce(ctx context.Context) error {
 		go r.presenceLoop(connCtx)
 	}
 	if r.cfg.HomeDir != "" {
-		go r.zenttyPanesLoop(connCtx)
+		go r.zenttyPanesLoop(connCtx, paneClient)
 	}
 
 	go func() {
@@ -264,14 +264,13 @@ func paneStateFromRecord(p zentty.PaneRecord) statedb.Pane {
 	return statedb.Pane{SessionID: p.SessionID, Tool: p.Tool, PaneID: p.PaneID, Token: p.Token, Socket: p.Socket, WorklaneID: p.WorklaneID, CLI: p.CLI, UpdatedAt: p.UpdatedAt.UnixMilli()}
 }
 
-func (r *Runner) zenttyPanesLoop(ctx context.Context) {
+func (r *Runner) zenttyPanesLoop(ctx context.Context, client *stateclient.Client) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	var previous string
 	sent := false
 	for {
-		client, err := stateclient.New(r.cfg.HomeDir, 0)
-		if err != nil {
+		if client == nil {
 			select {
 			case <-ctx.Done():
 				return

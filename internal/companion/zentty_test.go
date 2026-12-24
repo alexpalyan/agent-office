@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/stateclient"
 	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
@@ -49,7 +50,11 @@ func TestZenttyPanesLoopSendsOnlySessionIDsInitially(t *testing.T) {
 	runner := NewRunner(Config{HomeDir: home})
 	runner.sendCh = make(chan []byte, 2)
 	ctx, cancel := context.WithCancel(context.Background())
-	go runner.zenttyPanesLoop(ctx)
+	client, err := stateclient.New(home, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go runner.zenttyPanesLoop(ctx, client)
 	var raw []byte
 	select {
 	case raw = <-runner.sendCh:
