@@ -223,7 +223,10 @@ func findZenttyPane(parent context.Context, req Request) (zentty.PaneRecord, *pa
 	default:
 		return zentty.PaneRecord{}, nil, "", Result{Reason: "unsupported-tool"}
 	}
-	record, ok := zentty.FindPaneRecord(config.LoadRuntime().HomeDir, req.SessionID)
+	record, ok, lookupErr := zentty.LookupPaneRecord(config.LoadRuntime().HomeDir, req.SessionID)
+	if lookupErr != nil {
+		return zentty.PaneRecord{}, nil, "", Result{Reason: lookupErr.Error()}
+	}
 	if !ok || record.Tool != req.Tool || record.WorklaneID == "" {
 		return zentty.PaneRecord{}, nil, "", Result{Reason: "not-in-zentty"}
 	}

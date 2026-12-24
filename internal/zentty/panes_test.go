@@ -3,6 +3,7 @@ package zentty
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,40 @@ import (
 	"testing"
 	"time"
 )
+
+func TestPaneSourceSuppliesDataAndLookupErrors(t *testing.T) {
+	defer SetPaneSource(nil)
+	record := testRecord("source-session", testPane1, "/tmp/zentty.sock", "/usr/bin/zentty")
+	lookupFailure := errors.New("server-unavailable")
+	var put, deleted bool
+	SetPaneSource(&PaneSource{
+		Get: func(session string) (PaneRecord, bool, error) {
+			if session == "missing" {
+				return PaneRecord{}, false, lookupFailure
+			}
+			return record, true, nil
+		},
+		List:   func() ([]PaneRecord, error) { return []PaneRecord{record}, nil },
+		Put:    func(p PaneRecord) error { put = p.SessionID == record.SessionID; return nil },
+		Delete: func(session string) error { deleted = session == record.SessionID; return nil },
+	})
+	got, ok, err := LookupPaneRecord(t.TempDir(), record.SessionID)
+	if err != nil || !ok || got.Token != record.Token {
+		t.Fatalf("lookup=%+v ok=%v err=%v", got, ok, err)
+	}
+	if _, ok, err = LookupPaneRecord(t.TempDir(), "missing"); ok || !errors.Is(err, lookupFailure) {
+		t.Fatalf("missing lookup ok=%v err=%v", ok, err)
+	}
+	if rows := ReadPaneRecords(filepath.Join(t.TempDir(), DirName)); len(rows) != 1 || rows[0].SessionID != record.SessionID {
+		t.Fatalf("records=%+v", rows)
+	}
+	if err := WritePane(t.TempDir(), record); err != nil || !put {
+		t.Fatalf("write called source=%v err=%v", put, err)
+	}
+	if err := RemovePane(t.TempDir(), record.SessionID); err != nil || !deleted {
+		t.Fatalf("delete called source=%v err=%v", deleted, err)
+	}
+}
 
 const (
 	testPane1 = "pn_12345678-1234-1234-1234-123456789abc"

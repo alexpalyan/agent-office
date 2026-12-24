@@ -1,19 +1,33 @@
 package hook
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/tools"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 func updateZenttyPane(c *Client, sessionID, tool string, ended bool) {
-	if c == nil || sessionID == "" || c.HomeDir == "" {
+	if c == nil || sessionID == "" || c.Token == "" {
 		return
 	}
 	if ended {
-		_ = zentty.RemovePane(c.HomeDir, sessionID)
+		_, _, _ = c.DoSigned(http.MethodDelete, "/state/panes/"+url.PathEscape(sessionID), nil, c.requestTimeout())
 		return
 	}
-	_ = zentty.RecordFromEnv(c.HomeDir, sessionID, tool)
+	pane := statedb.Pane{SessionID: sessionID, Tool: tool, PaneID: os.Getenv("ZENTTY_PANE_ID"), Token: os.Getenv("ZENTTY_PANE_TOKEN"), Socket: os.Getenv("ZENTTY_INSTANCE_SOCKET"), WorklaneID: os.Getenv("ZENTTY_WORKLANE_ID"), CLI: os.Getenv("ZENTTY_CLI_BIN")}
+	if zentty.ValidatePaneRecord(zentty.PaneRecord{SessionID: pane.SessionID, Tool: pane.Tool, PaneID: pane.PaneID, Token: pane.Token, Socket: pane.Socket, WorklaneID: pane.WorklaneID, CLI: pane.CLI}) != nil {
+		return
+	}
+	body, err := json.Marshal(pane)
+	if err != nil {
+		return
+	}
+	_, _, _ = c.DoSigned(http.MethodPost, "/state/panes", body, c.requestTimeout())
 }
 
 func relaySessionID(tool string, payload map[string]any) string {

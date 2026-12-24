@@ -3,6 +3,7 @@ package companion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/stateclient"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/coder/websocket"
@@ -124,6 +127,43 @@ func (r *Runner) wsURL() string {
 }
 
 func (r *Runner) runOnce(ctx context.Context) error {
+	if _, exists, err := auth.LoadClientConfig(r.cfg.HomeDir); err != nil || !exists {
+		if err != nil {
+			return err
+		}
+		return errors.New("client config unavailable")
+	}
+	paneClient, paneErr := stateclient.New(r.cfg.HomeDir, 0)
+	if paneErr != nil {
+		return paneErr
+	}
+	zentty.SetPaneSource(&zentty.PaneSource{
+		Get: func(session string) (zentty.PaneRecord, bool, error) {
+			p, e := paneClient.GetPane(session)
+			if e != nil {
+				var apiErr *stateclient.APIError
+				if errors.As(e, &apiErr) && apiErr.Status == http.StatusNotFound {
+					return zentty.PaneRecord{}, false, nil
+				}
+				return zentty.PaneRecord{}, false, e
+			}
+			return paneRecordFromState(*p), true, nil
+		},
+		List: func() ([]zentty.PaneRecord, error) {
+			panes, e := paneClient.ListPanes("", "")
+			if e != nil {
+				return nil, e
+			}
+			out := make([]zentty.PaneRecord, 0, len(panes))
+			for _, p := range panes {
+				out = append(out, paneRecordFromState(p))
+			}
+			return out, nil
+		},
+		Put:    func(p zentty.PaneRecord) error { return paneClient.PutPane(paneStateFromRecord(p)) },
+		Delete: func(session string) error { return paneClient.DeletePane(session) },
+	})
+	defer zentty.SetPaneSource(nil)
 	dialCtx, cancelDial := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelDial()
 
@@ -217,13 +257,42 @@ func (r *Runner) runOnce(ctx context.Context) error {
 	}
 }
 
+func paneRecordFromState(p statedb.Pane) zentty.PaneRecord {
+	return zentty.PaneRecord{SessionID: p.SessionID, Tool: p.Tool, PaneID: p.PaneID, Token: p.Token, Socket: p.Socket, WorklaneID: p.WorklaneID, CLI: p.CLI, UpdatedAt: time.UnixMilli(p.UpdatedAt).UTC()}
+}
+func paneStateFromRecord(p zentty.PaneRecord) statedb.Pane {
+	return statedb.Pane{SessionID: p.SessionID, Tool: p.Tool, PaneID: p.PaneID, Token: p.Token, Socket: p.Socket, WorklaneID: p.WorklaneID, CLI: p.CLI, UpdatedAt: p.UpdatedAt.UnixMilli()}
+}
+
 func (r *Runner) zenttyPanesLoop(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	var previous string
 	sent := false
 	for {
-		live := zentty.LivePanes(ctx, filepath.Join(r.cfg.HomeDir, zentty.DirName))
+		client, err := stateclient.New(r.cfg.HomeDir, 0)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				continue
+			}
+		}
+		panes, err := client.ListPanes("", "")
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				continue
+			}
+		}
+		records := make([]zentty.PaneRecord, 0, len(panes))
+		for _, pane := range panes {
+			records = append(records, paneRecordFromState(pane))
+		}
+		live := zentty.LivePanesFromRecords(ctx, records)
 		ids := make([]string, 0, len(live))
 		for id := range live {
 			ids = append(ids, id)

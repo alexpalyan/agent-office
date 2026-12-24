@@ -40,6 +40,50 @@ func TestAnswerInterruptRejectsPromptMode(t *testing.T) {
 	}
 }
 
+func TestCLIStatePaneSourceFindsMissingAndUnavailable(t *testing.T) {
+	defer zentty.SetPaneSource(nil)
+	home := t.TempDir()
+	key := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const paneJSON = `{"origin":"work","sessionId":"known","tool":"claude","paneId":"pn_12345678-1234-1234-1234-123456789abc","worklaneId":"wl_12345678-1234-1234-1234-123456789abc","socket":"/tmp/zentty.sock","cli":"/usr/bin/zentty","token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","updatedAt":1}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Header.Get("X-Office-Signature") != hook.SignBytes(key, r.Method, r.URL.RequestURI(), r.Header.Get("X-Office-Timestamp"), body) {
+			http.Error(w, "signature", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/state/panes":
+			_, _ = w.Write([]byte(`{"panes":[` + paneJSON + `]}`))
+		case "/state/panes/known":
+			_, _ = w.Write([]byte(paneJSON))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"reason":"not-found"}`))
+		}
+	}))
+	defer srv.Close()
+	if err := auth.WriteClientConfig(home, auth.ClientConfig{Name: "work", URL: srv.URL, Key: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setClientPaneSource(home); err != nil {
+		t.Fatal(err)
+	}
+	record, ok, err := zentty.LookupPaneRecord(home, "known")
+	if err != nil || !ok || record.SessionID != "known" {
+		t.Fatalf("found pane=%+v ok=%v err=%v", record, ok, err)
+	}
+	if _, ok, err := zentty.LookupPaneRecord(home, "missing"); ok || err != nil {
+		t.Fatalf("missing pane ok=%v err=%v", ok, err)
+	}
+	zentty.SetPaneSource(nil)
+	if err := auth.WriteClientConfig(home, auth.ClientConfig{Name: "work", URL: "http://127.0.0.1:1", Key: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setClientPaneSource(home); err == nil || !strings.Contains(err.Error(), "server-unavailable") {
+		t.Fatalf("unavailable error=%v", err)
+	}
+}
+
 func TestInteractionErrorPayloadIncludesScreen(t *testing.T) {
 	payload := interactionErrorPayload(&hire.ScreenError{Reason: "agent-not-started", Screen: "Codex editor state"})
 	if payload["status"] != "error" || payload["reason"] != "agent-not-started" || payload["screen"] != "Codex editor state" {

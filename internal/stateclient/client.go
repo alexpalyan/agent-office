@@ -93,3 +93,24 @@ func (c *Client) GetPane(sessionID string) (*statedb.Pane, error) {
 	}
 	return &pane, nil
 }
+
+func (c *Client) ListPanes(paneID, worklaneID string) ([]statedb.Pane, error) {
+	query := url.Values{}
+	if paneID != "" {
+		query.Set("paneId", paneID)
+	}
+	if worklaneID != "" {
+		query.Set("worklaneId", worklaneID)
+	}
+	route := "/state/panes"
+	if encoded := query.Encode(); encoded != "" {
+		route += "?" + encoded
+	}
+	var response struct {
+		Panes []statedb.Pane `json:"panes"`
+	}
+	if err := c.do(http.MethodGet, route, nil, &response); err != nil {
+		return nil, err
+	}
+	return response.Panes, nil
+}

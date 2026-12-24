@@ -126,6 +126,9 @@ func interactionError(err error) {
 	os.Exit(1)
 }
 func localCommandContext() (string, string, string, string, string, error) {
+	if err := setClientPaneSource(config.LoadRuntime().HomeDir); err != nil {
+		return "", "", "", "", "", err
+	}
 	pane, token, wl, socket := os.Getenv("ZENTTY_PANE_ID"), os.Getenv("ZENTTY_PANE_TOKEN"), os.Getenv("ZENTTY_WORKLANE_ID"), os.Getenv("ZENTTY_INSTANCE_SOCKET")
 	if err := hire.ValidateLocalIdentity(pane, token, wl, socket); err != nil {
 		return "", "", "", "", "", err
@@ -347,6 +350,9 @@ func runHiredCLI(args []string) {
 		interactionError(fmt.Errorf("zentty-unavailable"))
 	}
 	rt := config.LoadRuntime()
+	if err := setClientPaneSource(rt.HomeDir); err != nil {
+		interactionError(err)
+	}
 	agents, err := hire.ListHiredAgents(context.Background(), rt.HomeDir, cli, os.Getenv("ZENTTY_INSTANCE_SOCKET"), worklaneID, os.Getenv("ZENTTY_PANE_ID"))
 	if err != nil {
 		interactionError(err)

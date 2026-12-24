@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +13,14 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 func TestZenttyPanesLoopSendsOnlySessionIDsInitially(t *testing.T) {
 	home := t.TempDir()
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cli := filepath.Join(home, "zentty")
 	if err := os.WriteFile(cli, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '[{\"id\":%q}]'\n", "pn_12345678-1234-1234-1234-123456789abc")), 0o700); err != nil {
 		t.Fatal(err)
@@ -36,6 +40,13 @@ func TestZenttyPanesLoopSendsOnlySessionIDsInitially(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := zentty.WritePane(home, record); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"panes": []statedb.Pane{{SessionID: record.SessionID, Tool: record.Tool, PaneID: record.PaneID, Token: record.Token, Socket: record.Socket, CLI: record.CLI}}})
+	}))
+	defer server.Close()
+	if err := auth.WriteClientConfig(home, auth.ClientConfig{Name: "work", URL: server.URL, Key: key}); err != nil {
 		t.Fatal(err)
 	}
 	runner := NewRunner(Config{HomeDir: home})

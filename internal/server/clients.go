@@ -76,9 +76,11 @@ func (s *Server) isClientAuthRequest(r *http.Request) bool {
 func isClientAllowedRoute(method, path string) bool {
 	switch method {
 	case http.MethodPost:
-		return path == "/event" || path == "/status" || path == "/prompt-claim" || path == "/mod-ping" || strings.HasPrefix(path, "/hook/")
+		return path == "/event" || path == "/status" || path == "/prompt-claim" || path == "/mod-ping" || path == "/state/panes" || strings.HasPrefix(path, "/hook/")
 	case http.MethodGet:
-		return strings.HasPrefix(path, "/permission/") || path == "/companion/ws" || path == "/companion/status"
+		return strings.HasPrefix(path, "/permission/") || path == "/companion/ws" || path == "/companion/status" || path == "/state/panes" || strings.HasPrefix(path, "/state/panes/")
+	case http.MethodDelete:
+		return strings.HasPrefix(path, "/state/panes/")
 	default:
 		return false
 	}
