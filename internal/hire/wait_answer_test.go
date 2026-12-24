@@ -1245,13 +1245,16 @@ func TestHiredCodexWithoutPaneRecordUsesEmptyScreenForWaitAnswerAndHired(t *test
 	tmp := t.TempDir()
 	marker := filepath.Join(tmp, "submitted")
 	calls := filepath.Join(tmp, "calls")
-	emptyScreen := filepath.Join("..", "control", "testdata", "codex-empty-input.txt")
+	emptyScreen := filepath.Join(tmp, "codex-live-idle.txt")
 	runningScreen := filepath.Join("..", "control", "testdata", "codex-running.txt")
+	if err := os.WriteFile(emptyScreen, []byte("  Worked for 2s • 21:54\n⚠ Heads up, you have less than 50% of your 5h limit left. Run /status for a breakdown.\n                         ⚠ 5h limit: 48% left · resets at 22:51 · /status\n› Ask Codex to do anything\n  GPT-6 Luna medium · /tmp/project · Check agent-office rehire\n  ← for agents · ? for shortcuts                                    ⚠ 4 warnings · f2 to view\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cli := filepath.Join(tmp, "zentty")
 	script := fmt.Sprintf(`#!/bin/sh
 status=''; [ -f %q ] && status=running
 case "$1 $2" in
-  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","title":"Rehired Codex","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"%%s"}]\n' "$status" ;;
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","title":"Rehired Codex","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentStatus":"%%s"}]\n' "$status" ;;
   "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
   "pane read") if [ -f %q ]; then cat %q; else cat %q; fi ;;
   "pane send") printf 'send\n' >> %q ;;

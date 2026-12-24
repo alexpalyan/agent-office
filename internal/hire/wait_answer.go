@@ -1837,6 +1837,11 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		prompt, menu = promptForScreen(agent, screen, p.Status == "needs-input")
 		meta.menu = menu
 	}
+	if agent == "codex" && p.HiredRecord && p.RawAgentStatus == "" && !menu && codexIdleComposerVisible(screen) {
+		p.StateSource, p.Status = "screen", "idle"
+		meta.stateSource = p.StateSource
+		meta.target = p
+	}
 	if strings.EqualFold(agent, "codex") && !menu && codexComposerNotEmpty(screen) {
 		return answerResult{}, meta, "codex-composer-not-empty", errors.New("composer-not-empty")
 	}

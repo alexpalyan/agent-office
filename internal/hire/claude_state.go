@@ -39,7 +39,7 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 	if resolveCodexRunningScreen(p, screen) {
 		return p.Status
 	}
-	if p.HiredRecord && normalizeAgent(p.Agent) == "codex" && control.ParseCodexScreen(screen).Kind == control.CodexScreenEmptyInput {
+	if p.HiredRecord && normalizeAgent(p.Agent) == "codex" && codexIdleComposerVisible(screen) {
 		p.StateSource, p.Status = "screen", "idle"
 		return p.Status
 	}
@@ -119,6 +119,14 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 	}
 	p.StateSource = "zentty"
 	return p.Status
+}
+
+func codexIdleComposerVisible(screen string) bool {
+	kind := control.ParseCodexScreen(screen).Kind
+	if kind == control.CodexScreenRunning || kind == control.CodexScreenInputWithText || kind == control.CodexScreenPermission || kind == control.CodexScreenComputerUse {
+		return false
+	}
+	return kind == control.CodexScreenEmptyInput || kind == control.CodexScreenUnknown && !codexComposerNotEmpty(screen)
 }
 
 func resolveCodexRunningScreen(p *targetPane, screen string) bool {
