@@ -1,0 +1,12 @@
+Would you like to send input to terminal 48839?
+
+  Environment: local
+  Reason: Send input to an existing terminal.
+  Input: "dmesg | grep kernel | awk '{print $1, $2, $3, $4, $5, $6, $7, $8}' | sort | uniq -c | tail -n 80 | sed -n '1,80p' | while read count line; do printf '%s %s\n' "$count" "$line"; done"
+    --filter 'kernel warning or error'
+    --format 'timestamp, facility, severity, message'
+    --include 'all matching entries from the current boot'
+
+› 1. Yes, proceed (y)
+  2. No, and tell Codex what to do differently (esc)
+  Press enter to confirm or esc to cancel

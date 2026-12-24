@@ -152,6 +152,54 @@ func TestParseCodexMenusAndHideAlways(t *testing.T) {
 	}
 }
 
+func TestParseCodexSendInputModal(t *testing.T) {
+	for _, file := range []string{"codex-send-input-selected-1.txt", "codex-send-input-selected-2.txt", "codex-send-input-long.txt"} {
+		data, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		screen := string(data)
+		menu := ParseCodexMenu(screen)
+		if menu == nil || len(menu.Options) != 2 || !strings.Contains(menu.Question, "Environment: local") || menu.Options[1].Label != "No, and tell Codex what to do differently (esc)" {
+			t.Fatalf("%s menu = %#v", file, menu)
+		}
+		wantSelected := 0
+		if file == "codex-send-input-selected-2.txt" {
+			wantSelected = 1
+		}
+		if selectedCodexOption(menu.Options) != wantSelected {
+			t.Fatalf("%s selected option = %#v", file, menu.Options)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join("testdata", "codex-unknown-modal.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if menu := ParseCodexModal(string(data)); menu == nil || len(menu.Options) != 2 || !strings.Contains(menu.Question, "frobnicate") {
+		t.Fatalf("unknown menu = %#v", menu)
+	}
+	for _, file := range []string{"codex-idle-brief-in-transcript.txt", "codex-idle-numbered-transcript.txt"} {
+		data, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if menu := ParseCodexModal(string(data)); menu != nil {
+			t.Fatalf("%s parsed as active menu: %#v", file, menu)
+		}
+		if menu := ParseCodexMenu(string(data)); menu != nil {
+			t.Fatalf("%s parsed by ParseCodexMenu: %#v", file, menu)
+		}
+	}
+	data, err = os.ReadFile(filepath.Join("testdata", "codex-enter-to-confirm-menu.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	menu := ParseCodexMenu(string(data))
+	if menu == nil || len(menu.Options) != 2 || menu.Question != "› Allow this action?" {
+		t.Fatalf("enter-to-confirm menu = %#v", menu)
+	}
+}
+
 func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "same menu", true: "changed screen"}[changed], func(t *testing.T) {

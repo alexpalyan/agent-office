@@ -444,6 +444,48 @@ Press enter to confirm or esc to cancel`
 	}
 }
 
+func TestParseCodexSendInputModalAndFallback(t *testing.T) {
+	for _, file := range []string{"codex-send-input-selected-1.txt", "codex-send-input-selected-2.txt", "codex-send-input-long.txt"} {
+		data, err := os.ReadFile(filepath.Join("../control/testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, ok := parseScreen("codex", string(data))
+		wantSelected := 0
+		if file == "codex-send-input-selected-2.txt" {
+			wantSelected = 1
+		}
+		if !ok || len(p.Options) != 2 || p.Selected != wantSelected || !p.Options[1].Text || !strings.Contains(p.Question, "Input:") {
+			t.Fatalf("%s prompt=%+v ok=%v", file, p, ok)
+		}
+	}
+	for _, file := range []string{"codex-idle-brief-in-transcript.txt", "codex-idle-numbered-transcript.txt"} {
+		data, err := os.ReadFile(filepath.Join("../control/testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := parseScreen("codex", string(data)); ok {
+			t.Fatalf("%s incorrectly parsed as waiting", file)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join("../control/testdata", "codex-unknown-modal.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := parseScreen("codex", string(data))
+	if !ok || len(p.Options) != 2 || !strings.Contains(p.Question, "frobnicate") {
+		t.Fatalf("unknown modal=%+v ok=%v", p, ok)
+	}
+	data, err = os.ReadFile(filepath.Join("../control/testdata", "codex-enter-to-confirm-menu.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok = parseScreen("codex", string(data))
+	if !ok || len(p.Options) != 2 || p.Question != "› Allow this action?" {
+		t.Fatalf("known menu=%+v ok=%v", p, ok)
+	}
+}
+
 func TestScreenTrimOnlyBlankEdges(t *testing.T) {
 	got := trimBlankEdges("\n\nalpha\n\n beta \n\n")
 	if got != "alpha\n\n beta " || strings.Contains(got, "\r") {

@@ -201,6 +201,31 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	agent = normalizeAgent(agent)
 	trim := strings.TrimSpace(screen)
 	lines := strings.Split(trim, "\n")
+	if agent == "codex" {
+		if m := control.ParseCodexModal(screen); m != nil {
+			p := screenPrompt{Question: m.Question, Selected: -1}
+			for i, o := range m.Options {
+				label := o.Label
+				low := strings.ToLower(label)
+				textOpt := strings.Contains(low, "tell codex") || strings.Contains(low, "what to do differently")
+				p.Options = append(p.Options, WaitOption{N: i + 1, Label: label, Text: textOpt})
+				if o.Selected {
+					p.Selected = i
+				}
+			}
+			if len(p.Options) == 0 {
+				return p, true
+			}
+			for i, l := range strings.Split(screen, "\n") {
+				if strings.Contains(strings.ToLower(l), "would you like to run the following command") {
+					p.Command = codexCommand(strings.Split(screen, "\n")[i:])
+					break
+				}
+			}
+			return p, true
+		}
+		return screenPrompt{}, false
+	}
 	if agent == "gemini" {
 		if p, ok := parseGeminiScreenMenu(screen); ok {
 			return p, true
