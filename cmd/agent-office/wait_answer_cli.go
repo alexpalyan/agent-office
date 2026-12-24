@@ -76,6 +76,7 @@ pane-exited, prompt-changed, prompt-needs-option, option-takes-no-text,
 bad-option, screen-unknown, empty-text, agent-busy, composer-not-empty,
 agent-not-started, and zentty-failed. A pane-id-incomplete error includes the
 full paneId.
+Escape stops an agent's turn, but background processes it started can keep running.
 `
 
 const hiredCLIHelpText = `Usage: agent-office hired
@@ -89,6 +90,7 @@ Output JSON: an array containing paneId, agent, title, state, and startedAt.
 const interruptCLIHelpText = `Usage: agent-office interrupt <paneId> [--timeout duration]
 
 Send one Escape to a running or waiting agent and wait for its turn to end.
+Escape does not stop background processes the agent started.
 Get the full paneId from ` + "`agent-office hired`" + `.
 
 Output JSON: {"status":"interrupted","paneId":"pn_…"}

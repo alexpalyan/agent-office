@@ -73,12 +73,12 @@ func TestWaitAndAnswerHelp(t *testing.T) {
 	if !strings.Contains(dismissOutput, "Usage: agent-office dismiss <paneId>") || !strings.Contains(dismissOutput, "hired-cannot-dismiss") {
 		t.Errorf("dismiss --help missing usage or error reason:\n%s", dismissOutput)
 	}
-	for _, want := range []string{"Usage: agent-office interrupt <paneId>", "--timeout duration", "Exit codes: 0 interrupted"} {
+	for _, want := range []string{"Usage: agent-office interrupt <paneId>", "--timeout duration", "Exit codes: 0 interrupted", "does not stop background processes"} {
 		if !strings.Contains(interruptOutput, want) {
 			t.Errorf("interrupt --help missing %q:\n%s", want, interruptOutput)
 		}
 	}
-	if !strings.Contains(answerOutput, "--interrupt") || !strings.Contains(answerOutput, "--timeout DURATION") {
+	if !strings.Contains(answerOutput, "--interrupt") || !strings.Contains(answerOutput, "--timeout DURATION") || !strings.Contains(answerOutput, "background processes it started can keep running") {
 		t.Errorf("answer --help missing interrupt options:\n%s", answerOutput)
 	}
 	if !strings.Contains(hire.CLIHelp(), "agent-office hired") || !strings.Contains(hire.CLIHelp(), "full paneId") {
