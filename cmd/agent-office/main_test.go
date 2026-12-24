@@ -104,6 +104,7 @@ func TestWaitAndAnswerHelp(t *testing.T) {
 	answerOutput := captureStdout(t, func() { runAnswerCLI([]string{"--help"}) })
 	dismissOutput := captureStdout(t, func() { runDismissCLI([]string{"--help"}) })
 	interruptOutput := captureStdout(t, func() { runInterruptCLI([]string{"--help"}) })
+	hiredOutput := captureStdout(t, func() { runHiredCLI([]string{"--help"}) })
 	for _, want := range []string{"Usage: agent-office wait", "--for STATES", "--timeout DURATION", "--tail LINES", `"event":"waiting"`, `"options":[]`, `"event":"timeout"`, "Exit codes: 0", "1 error", "2 timeout", "invalid-pane", "no-agent"} {
 		if !strings.Contains(waitOutput, want) {
 			t.Errorf("wait --help missing %q:\n%s", want, waitOutput)
@@ -124,6 +125,9 @@ func TestWaitAndAnswerHelp(t *testing.T) {
 	}
 	if !strings.Contains(answerOutput, "--interrupt") || !strings.Contains(answerOutput, "--timeout DURATION") || !strings.Contains(answerOutput, "background processes it started can keep running") {
 		t.Errorf("answer --help missing interrupt options:\n%s", answerOutput)
+	}
+	if !strings.Contains(hiredOutput, "resumeFailed") {
+		t.Errorf("hired --help does not document resumeFailed:\n%s", hiredOutput)
 	}
 	if !strings.Contains(hire.CLIHelp(), "agent-office hired") || !strings.Contains(hire.CLIHelp(), "full paneId") {
 		t.Error("hire --help does not direct users to the full pane ID from hired")

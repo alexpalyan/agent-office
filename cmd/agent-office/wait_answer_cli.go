@@ -84,7 +84,9 @@ const hiredCLIHelpText = `Usage: agent-office hired
 List agents hired by Agent Office in the current Worklane.
 Use the full paneId from this list with wait, answer, or dismiss.
 
-Output JSON: an array containing paneId, agent, title, state, and startedAt.
+Output JSON: an array containing paneId, agent, title, state, startedAt, and
+resumeFailed. resumeFailed is true when the resumed session did not match the
+requested session ID.
 `
 
 const interruptCLIHelpText = `Usage: agent-office interrupt <paneId> [--timeout duration]

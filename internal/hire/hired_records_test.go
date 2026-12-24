@@ -285,7 +285,7 @@ func TestListHiredAgentsScopesWorklaneAndOmitsOwnPane(t *testing.T) {
 		rows = append(rows, fmt.Sprintf(`{"id":%q,"worklaneID":%q,"controlToken":%q,"agentTool":%q,"agentStatus":"idle","title":%q}`, pane.id, pane.wl, strings.Repeat("a", 64), pane.agent, pane.title))
 		if err := writeHiredPaneForTest(t, home, pane.id, hiredPaneRecord{
 			Agent: pane.agent, WorklaneID: pane.wl, PID: os.Getpid(), AgentPID: os.Getpid(),
-			BootTime: boot, CreatedAt: time.Now().UTC(),
+			BootTime: boot, CreatedAt: time.Now().UTC(), ResumeFailed: pane.id == panes[0].id,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +305,7 @@ func TestListHiredAgentsScopesWorklaneAndOmitsOwnPane(t *testing.T) {
 	}
 	wantIDs := []string{panes[0].id, panes[1].id}
 	for i, agent := range got {
-		if agent.PaneID != wantIDs[i] || agent.Agent != panes[i].agent || agent.Title != panes[i].title || agent.State != "idle" || agent.StartedAt.IsZero() {
+		if agent.PaneID != wantIDs[i] || agent.Agent != panes[i].agent || agent.Title != panes[i].title || agent.State != "idle" || agent.StartedAt.IsZero() || agent.ResumeFailed != (i == 0) {
 			t.Fatalf("listed agent[%d] = %#v", i, agent)
 		}
 	}
