@@ -322,30 +322,28 @@ func (d *DB) DeleteInterrupt(id string) error {
 }
 
 type Client struct {
-	ClientID   string `json:"clientId"`
-	Name       string `json:"name"`
-	KeyHash    string `json:"keyHash"`
-	PairedAt   int64  `json:"pairedAt"`
-	LastSeenAt *int64 `json:"lastSeenAt,omitempty"`
+	Name      string `json:"name"`
+	Key       string `json:"key"`
+	CreatedAt int64  `json:"createdAt"`
 }
 
 func (d *DB) PutClient(v Client) error {
-	if v.PairedAt == 0 {
-		v.PairedAt = nowMS()
+	if v.CreatedAt == 0 {
+		v.CreatedAt = nowMS()
 	}
-	_, e := d.sql.Exec(`INSERT INTO clients VALUES(?,?,?,?,?) ON CONFLICT(client_id) DO UPDATE SET name=excluded.name,key_hash=excluded.key_hash,paired_at=excluded.paired_at,last_seen_at=excluded.last_seen_at`, v.ClientID, v.Name, v.KeyHash, v.PairedAt, v.LastSeenAt)
+	_, e := d.sql.Exec(`INSERT INTO clients(name,key,created_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET key=excluded.key,created_at=excluded.created_at`, v.Name, v.Key, v.CreatedAt)
 	return e
 }
-func (d *DB) GetClient(id string) (*Client, error) {
+func (d *DB) GetClient(name string) (*Client, error) {
 	var v Client
-	e := d.sql.QueryRow(`SELECT client_id,name,key_hash,paired_at,last_seen_at FROM clients WHERE client_id=?`, id).Scan(&v.ClientID, &v.Name, &v.KeyHash, &v.PairedAt, &v.LastSeenAt)
+	e := d.sql.QueryRow(`SELECT name,key,created_at FROM clients WHERE name=?`, name).Scan(&v.Name, &v.Key, &v.CreatedAt)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return &v, e
 }
 func (d *DB) ListClients() ([]Client, error) {
-	rows, e := d.sql.Query(`SELECT client_id,name,key_hash,paired_at,last_seen_at FROM clients ORDER BY paired_at`)
+	rows, e := d.sql.Query(`SELECT name,key,created_at FROM clients ORDER BY created_at`)
 	if e != nil {
 		return nil, e
 	}
@@ -353,15 +351,15 @@ func (d *DB) ListClients() ([]Client, error) {
 	out := []Client{}
 	for rows.Next() {
 		var v Client
-		if e = rows.Scan(&v.ClientID, &v.Name, &v.KeyHash, &v.PairedAt, &v.LastSeenAt); e != nil {
+		if e = rows.Scan(&v.Name, &v.Key, &v.CreatedAt); e != nil {
 			return nil, e
 		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
 }
-func (d *DB) DeleteClient(id string) error {
-	_, e := d.sql.Exec(`DELETE FROM clients WHERE client_id=?`, id)
+func (d *DB) DeleteClient(name string) error {
+	_, e := d.sql.Exec(`DELETE FROM clients WHERE name=?`, name)
 	return e
 }
 

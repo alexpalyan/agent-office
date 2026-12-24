@@ -87,7 +87,7 @@ CREATE INDEX hired_origin ON hired(origin);
 CREATE TABLE prompt_queue(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, text TEXT NOT NULL, from_who TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, claimed_at INTEGER);
 CREATE INDEX prompt_queue_session_claimed ON prompt_queue(session_id,claimed_at);
 CREATE TABLE interrupts(session_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
-CREATE TABLE clients(client_id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL, paired_at INTEGER NOT NULL, last_seen_at INTEGER);
+CREATE TABLE clients(name TEXT PRIMARY KEY, key TEXT NOT NULL, created_at INTEGER NOT NULL);
 `}
 
 func migrate(db *sql.DB) error {

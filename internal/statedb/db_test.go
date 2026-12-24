@@ -85,6 +85,32 @@ func TestPaneOriginAndHiredCAS(t *testing.T) {
 	}
 }
 
+func TestClientMatchesClientStoreKey(t *testing.T) {
+	d, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	want := Client{Name: "work", Key: "raw-hmac-key", CreatedAt: 1234}
+	if err := d.PutClient(want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetClient("work")
+	if err != nil || *got != want {
+		t.Fatalf("client=%+v err=%v", got, err)
+	}
+	rows, err := d.ListClients()
+	if err != nil || len(rows) != 1 || rows[0] != want {
+		t.Fatalf("clients=%+v err=%v", rows, err)
+	}
+	if err := d.DeleteClient("work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.GetClient("work"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted client error=%v", err)
+	}
+}
+
 func TestLaunchTransitionsAndConcurrentClaim(t *testing.T) {
 	d, e := Open(t.TempDir())
 	if e != nil {
