@@ -91,7 +91,7 @@ func setupHireTestState(t *testing.T, home string) {
 				if e != nil {
 					writeTestStateErr(w, e)
 				} else {
-					writeTestStateJSON(w, map[string]any{"state": l.State, "readyPaneId": l.ReadyPaneID})
+					writeTestStateJSON(w, map[string]any{"state": l.State, "readyPaneId": l.ReadyPaneID, "resumeSessionId": l.ResumeSessionID, "resumeLatest": l.ResumeLatest})
 				}
 				return
 			}
@@ -104,6 +104,17 @@ func setupHireTestState(t *testing.T, home string) {
 				}
 				return
 			}
+		}
+		if r.URL.Path == "/state/panes" && r.Method == http.MethodPost {
+			var p statedb.Pane
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			p.Origin = origin
+			if _, e := db.PutPaneWithResumeStatus(p); e != nil {
+				writeTestStateErr(w, e)
+			} else {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
 		}
 		if r.URL.Path == "/state/hired" && r.Method == http.MethodPost {
 			var h statedb.Hired

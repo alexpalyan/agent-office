@@ -161,7 +161,10 @@ func (s *Server) handleLaunchStatus(w http.ResponseWriter, r *http.Request, _ []
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "launch-read-failed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"state": launch.State, "readyPaneId": launch.ReadyPaneID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"state": launch.State, "readyPaneId": launch.ReadyPaneID,
+		"resumeSessionId": launch.ResumeSessionID, "resumeLatest": launch.ResumeLatest,
+	})
 }
 
 func (s *Server) handleDeleteLaunch(w http.ResponseWriter, r *http.Request, _ []byte) {

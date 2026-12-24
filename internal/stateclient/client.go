@@ -193,8 +193,10 @@ func (c *Client) DeleteLaunch(id string) error {
 }
 
 type LaunchStatus struct {
-	State       string `json:"state"`
-	ReadyPaneID string `json:"readyPaneId"`
+	State           string `json:"state"`
+	ReadyPaneID     string `json:"readyPaneId"`
+	ResumeSessionID string `json:"resumeSessionId"`
+	ResumeLatest    bool   `json:"resumeLatest"`
 }
 
 func (c *Client) GetLaunchStatus(id string) (*LaunchStatus, error) {

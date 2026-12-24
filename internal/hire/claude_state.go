@@ -36,11 +36,11 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 		p.StateSource, p.Status = "screen", "needs-input"
 		return p.Status
 	}
-	if resolveCodexRunningScreen(p, screen) {
+	if p.HiredRecord && p.ResumePending {
+		p.StateSource, p.Status = "launch", "idle"
 		return p.Status
 	}
-	if p.HiredRecord && normalizeAgent(p.Agent) == "codex" && p.RawAgentStatus == "" && codexIdleComposerVisible(screen) {
-		p.StateSource, p.Status = "screen", "idle"
+	if resolveCodexRunningScreen(p, screen) {
 		return p.Status
 	}
 	if normalizeAgent(p.Agent) == "gemini" && parseGeminiAskUserScreen(screen, "").Options != nil {
@@ -119,14 +119,6 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 	}
 	p.StateSource = "zentty"
 	return p.Status
-}
-
-func codexIdleComposerVisible(screen string) bool {
-	kind := control.ParseCodexScreen(screen).Kind
-	if kind == control.CodexScreenRunning || kind == control.CodexScreenInputWithText || kind == control.CodexScreenPermission || kind == control.CodexScreenComputerUse {
-		return false
-	}
-	return kind == control.CodexScreenEmptyInput
 }
 
 func resolveCodexRunningScreen(p *targetPane, screen string) bool {

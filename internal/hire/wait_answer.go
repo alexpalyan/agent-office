@@ -88,6 +88,7 @@ type targetPane struct {
 	TranscriptPath      string    `json:"-"`
 	TranscriptRoot      string    `json:"-"`
 	HiredRecord         bool      `json:"-"`
+	ResumePending       bool      `json:"-"`
 	StateSource         string    `json:"-"`
 	LastAnswerAt        time.Time `json:"-"`
 	CodexTranscriptPath string    `json:"-"`
@@ -209,7 +210,11 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	trim := strings.TrimSpace(screen)
 	lines := strings.Split(trim, "\n")
 	if agent == "codex" {
-		if m := control.ParseCodexModal(screen); m != nil {
+		m := control.ParseCodexModal(screen)
+		if m == nil {
+			m = control.ParseCodexMenu(screen)
+		}
+		if m != nil {
 			p := screenPrompt{Question: m.Question, Selected: -1}
 			for i, o := range m.Options {
 				label := o.Label
@@ -830,6 +835,7 @@ func readTargetWithHired(ctx context.Context, cli, socket, wl, pane, homeDir str
 		return target, err
 	}
 	target.AgentPID = record.AgentPID
+	target.ResumePending = resumeLaunchReadyWithoutPaneEvent(homeDir, pane, record)
 	if target.SessionID == "" {
 		target.SessionID = record.SessionID
 	}
@@ -844,6 +850,21 @@ func readTargetWithHired(ctx context.Context, cli, socket, wl, pane, homeDir str
 		return target, nil
 	}
 	return target, nil
+}
+
+func resumeLaunchReadyWithoutPaneEvent(homeDir, pane string, record hiredPaneRecord) bool {
+	// The first successful pane hook writes its session id into hired in the
+	// same transaction as the pane row, so an empty session id means no hook
+	// has registered this launch yet.
+	if homeDir == "" || record.LaunchID == "" || record.SessionID != "" {
+		return false
+	}
+	client, err := hiredStateClient(homeDir)
+	if err != nil {
+		return false
+	}
+	status, err := client.GetLaunchStatus(record.LaunchID)
+	return err == nil && status.State == "ready" && status.ReadyPaneID == pane && (status.ResumeLatest || status.ResumeSessionID != "")
 }
 
 func knownPaneRecord(homeDir, pane, worklaneID string) bool {
@@ -1836,11 +1857,6 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 		prompt, menu = promptForScreen(agent, screen, p.Status == "needs-input")
 		meta.menu = menu
-	}
-	if agent == "codex" && p.HiredRecord && p.RawAgentStatus == "" && !menu && codexIdleComposerVisible(screen) {
-		p.StateSource, p.Status = "screen", "idle"
-		meta.stateSource = p.StateSource
-		meta.target = p
 	}
 	if strings.EqualFold(agent, "codex") && !menu && codexComposerNotEmpty(screen) {
 		return answerResult{}, meta, "codex-composer-not-empty", errors.New("composer-not-empty")
