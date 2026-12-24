@@ -27,7 +27,7 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 	if err != nil {
 		return nil, errors.New("server-unavailable")
 	}
-	stored, err := client.ListLocalHired(worklaneID)
+	stored, err := client.ListHired(worklaneID)
 	if err != nil {
 		return nil, err
 	}

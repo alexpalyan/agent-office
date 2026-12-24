@@ -124,22 +124,6 @@ func (d *DB) ListHired(origin, worklaneID string) ([]Hired, error) {
 	}
 	return out, rows.Err()
 }
-func (d *DB) ListAllHired(worklaneID string) ([]Hired, error) {
-	rows, e := d.sql.Query(`SELECT `+hiredCols+` FROM hired WHERE (?='' OR worklane_id=?) ORDER BY created_at`, worklaneID, worklaneID)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	out := []Hired{}
-	for rows.Next() {
-		h, e := scanHired(rows)
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, *h)
-	}
-	return out, rows.Err()
-}
 func (d *DB) DeleteHired(paneID string) error {
 	_, e := d.sql.Exec(`DELETE FROM hired WHERE pane_id=?`, paneID)
 	return e
@@ -152,30 +136,11 @@ func (d *DB) DeleteHiredForOrigin(origin, paneID string) (bool, error) {
 	n, err := res.RowsAffected()
 	return n == 1, err
 }
-func (d *DB) DeleteHiredByPane(paneID string) (bool, error) {
-	res, err := d.sql.Exec(`DELETE FROM hired WHERE pane_id=?`, paneID)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
-}
 func (d *DB) UpdateHired(paneID string, expectedAgentPID int, patch HiredPatch) error {
 	return d.UpdateHiredForOrigin("", paneID, expectedAgentPID, patch)
 }
 func (d *DB) UpdateHiredForOrigin(origin, paneID string, expectedAgentPID int, patch HiredPatch) error {
 	res, e := d.sql.Exec(`UPDATE hired SET transcript_path=COALESCE(?,transcript_path),last_answer_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,last_answer_at) END,dismissing_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,dismissing_at) END WHERE pane_id=? AND agent_pid=? AND origin=?`, patch.TranscriptPath, patch.ClearLastAnswerAt, patch.LastAnswerAt, patch.ClearDismissingAt, patch.DismissingAt, paneID, expectedAgentPID, origin)
-	if e != nil {
-		return e
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrConflict
-	}
-	return nil
-}
-func (d *DB) UpdateHiredByPane(paneID string, expectedAgentPID int, patch HiredPatch) error {
-	res, e := d.sql.Exec(`UPDATE hired SET transcript_path=COALESCE(?,transcript_path),last_answer_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,last_answer_at) END,dismissing_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,dismissing_at) END WHERE pane_id=? AND agent_pid=?`, patch.TranscriptPath, patch.ClearLastAnswerAt, patch.LastAnswerAt, patch.ClearDismissingAt, patch.DismissingAt, paneID, expectedAgentPID)
 	if e != nil {
 		return e
 	}

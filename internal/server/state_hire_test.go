@@ -128,15 +128,33 @@ func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
 	var all struct {
 		Hired []statedb.Hired `json:"hired"`
 	}
-	if err := json.Unmarshal(allRaw, &all); err != nil || len(all.Hired) != 3 {
+	if err := json.Unmarshal(allRaw, &all); err != nil || len(all.Hired) != 2 {
 		t.Fatalf("office hired list=%+v err=%v", all, err)
 	}
-	_, localRaw, err := owner.DoSigned(http.MethodGet, "/state/hired?localOnly=true", nil, time.Second)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := client.GetHired(clientPaneID); err != nil {
+		t.Fatalf("client cannot read its own hired record: %v", err)
 	}
-	if err := json.Unmarshal(localRaw, &all); err != nil || len(all.Hired) != 2 {
-		t.Fatalf("office local hired list=%+v err=%v", all, err)
+	clientTimestamp := int64(1735000000002)
+	if err := client.PatchHired(clientPaneID, 201, statedb.HiredPatch{LastAnswerAt: &clientTimestamp}); err != nil {
+		t.Fatalf("client could not update own hired record: %v", err)
+	}
+	status, _, err = owner.DoSigned(http.MethodPatch, "/state/hired/"+clientPaneID, []byte(`{"expectedAgentPid":201,"lastAnswerAt":1735000000003}`), time.Second)
+	if err != nil || status != http.StatusConflict {
+		t.Fatalf("owner patched client record status=%d err=%v", status, err)
+	}
+	status, _, err = owner.DoSigned(http.MethodGet, "/state/hired/"+clientPaneID, nil, time.Second)
+	if err != nil || status != http.StatusNotFound {
+		t.Fatalf("owner read client record status=%d err=%v", status, err)
+	}
+	if err := client.DeleteHired(paneID); err == nil {
+		t.Fatal("client deleted owner's record")
+	}
+	status, _, err = owner.DoSigned(http.MethodDelete, "/state/hired/"+clientPaneID, nil, time.Second)
+	if err != nil || status != http.StatusNotFound {
+		t.Fatalf("owner delete client record status=%d err=%v", status, err)
+	}
+	if _, err := db.GetHiredForOrigin(clientRecord.Name, clientPaneID); err != nil {
+		t.Fatalf("foreign hired record changed: %v", err)
 	}
 }
 

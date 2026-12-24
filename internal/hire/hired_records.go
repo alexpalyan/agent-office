@@ -204,7 +204,7 @@ func loadValidHiredRecords(homeDir, cli, socket string, now time.Time) (map[stri
 	if err != nil {
 		return valid, err
 	}
-	records, err := client.ListLocalHired("")
+	records, err := client.ListHired("")
 	if err != nil {
 		return valid, err
 	}

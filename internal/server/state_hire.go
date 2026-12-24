@@ -215,13 +215,7 @@ func (s *Server) handleGetHired(w http.ResponseWriter, r *http.Request, _ []byte
 	if !ok || !s.stateDBReady(w) {
 		return
 	}
-	var record *statedb.Hired
-	var err error
-	if authFromRequest(r).kind == authOffice {
-		record, err = s.stateDB.GetHired(r.PathValue("pane"))
-	} else {
-		record, err = s.stateDB.GetHiredForOrigin(origin, r.PathValue("pane"))
-	}
+	record, err := s.stateDB.GetHiredForOrigin(origin, r.PathValue("pane"))
 	if errors.Is(err, statedb.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"reason": "not-hired"})
 		return
@@ -238,13 +232,7 @@ func (s *Server) handleListHired(w http.ResponseWriter, r *http.Request, _ []byt
 	if !ok || !s.stateDBReady(w) {
 		return
 	}
-	var records []statedb.Hired
-	var err error
-	if authFromRequest(r).kind == authOffice && r.URL.Query().Get("localOnly") != "true" {
-		records, err = s.stateDB.ListAllHired(r.URL.Query().Get("worklaneId"))
-	} else {
-		records, err = s.stateDB.ListHired(origin, r.URL.Query().Get("worklaneId"))
-	}
+	records, err := s.stateDB.ListHired(origin, r.URL.Query().Get("worklaneId"))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "hired-read-failed"})
 		return
@@ -270,12 +258,7 @@ func (s *Server) handlePatchHired(w http.ResponseWriter, r *http.Request, body [
 		return
 	}
 	patch := statedb.HiredPatch{TranscriptPath: request.TranscriptPath, LastAnswerAt: request.LastAnswerAt, DismissingAt: request.DismissingAt, ClearLastAnswerAt: request.ClearLastAnswerAt, ClearDismissingAt: request.ClearDismissingAt}
-	var err error
-	if authFromRequest(r).kind == authOffice {
-		err = s.stateDB.UpdateHiredByPane(r.PathValue("pane"), request.ExpectedAgentPID, patch)
-	} else {
-		err = s.stateDB.UpdateHiredForOrigin(origin, r.PathValue("pane"), request.ExpectedAgentPID, patch)
-	}
+	err := s.stateDB.UpdateHiredForOrigin(origin, r.PathValue("pane"), request.ExpectedAgentPID, patch)
 	if errors.Is(err, statedb.ErrConflict) {
 		writeJSON(w, http.StatusConflict, map[string]string{"reason": "hired-conflict"})
 		return
@@ -292,13 +275,7 @@ func (s *Server) handleDeleteHired(w http.ResponseWriter, r *http.Request, _ []b
 	if !ok || !s.stateDBReady(w) {
 		return
 	}
-	var deleted bool
-	var err error
-	if authFromRequest(r).kind == authOffice {
-		deleted, err = s.stateDB.DeleteHiredByPane(r.PathValue("pane"))
-	} else {
-		deleted, err = s.stateDB.DeleteHiredForOrigin(origin, r.PathValue("pane"))
-	}
+	deleted, err := s.stateDB.DeleteHiredForOrigin(origin, r.PathValue("pane"))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "hired-delete-failed"})
 		return

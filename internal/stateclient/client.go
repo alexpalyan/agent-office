@@ -235,22 +235,6 @@ func (c *Client) ListHired(worklaneID string) ([]statedb.Hired, error) {
 	return response.Hired, nil
 }
 
-// ListLocalHired returns records for the signed account when called by a client;
-// for the office key it limits results to the server's local account.
-func (c *Client) ListLocalHired(worklaneID string) ([]statedb.Hired, error) {
-	values := url.Values{"localOnly": []string{"true"}}
-	if worklaneID != "" {
-		values.Set("worklaneId", worklaneID)
-	}
-	var response struct {
-		Hired []statedb.Hired `json:"hired"`
-	}
-	if err := c.do(http.MethodGet, "/state/hired?"+values.Encode(), nil, &response); err != nil {
-		return nil, err
-	}
-	return response.Hired, nil
-}
-
 func (c *Client) PatchHired(paneID string, expectedAgentPID int, patch statedb.HiredPatch) error {
 	body, err := json.Marshal(struct {
 		ExpectedAgentPID  int     `json:"expectedAgentPid"`
