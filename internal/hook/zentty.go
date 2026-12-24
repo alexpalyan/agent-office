@@ -2,6 +2,7 @@ package hook
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,7 +28,15 @@ func updateZenttyPane(c *Client, sessionID, tool string, ended bool) {
 	if err != nil {
 		return
 	}
-	_, _, _ = c.DoSigned(http.MethodPost, "/state/panes", body, c.requestTimeout())
+	status, response, err := c.DoSigned(http.MethodPost, "/state/panes", body, c.requestTimeout())
+	if err == nil && status == http.StatusConflict {
+		var result struct {
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(response, &result) == nil && result.Reason == "resume-failed" {
+			log.Printf("[hire-run] resume-failed: resumed conversation id did not match the requested session")
+		}
+	}
 }
 
 func relaySessionID(tool string, payload map[string]any) string {

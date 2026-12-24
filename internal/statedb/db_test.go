@@ -1,6 +1,7 @@
 package statedb
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -57,6 +58,38 @@ func TestOpenMigrationsModesAndNewerSchema(t *testing.T) {
 		t.Fatalf("newer schema error = %v", e)
 	}
 }
+
+func TestOpenMigratesVersionTwoToThree(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "state.db")
+	raw, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range migrations[:2] {
+		if _, err := raw.Exec(migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.Raw().QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != 3 {
+		t.Fatalf("schema version=%d err=%v", version, err)
+	}
+	for _, column := range []string{"session_id", "ended_at"} {
+		var found int
+		if err := db.Raw().QueryRow(`SELECT count(*) FROM pragma_table_info('hired') WHERE name=?`, column).Scan(&found); err != nil || found != 1 {
+			t.Fatalf("hired.%s found=%d err=%v", column, found, err)
+		}
+	}
+}
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
 
 func TestPaneOriginAndHiredCAS(t *testing.T) {
@@ -86,6 +119,61 @@ func TestPaneOriginAndHiredCAS(t *testing.T) {
 		t.Fatalf("CAS error = %v", e)
 	}
 }
+
+func TestHiredEndSessionAndRetention(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	launchID := strings.Repeat("a", 32)
+	if err := db.PutLaunch(Launch{LaunchID: launchID, Agent: "claude", Model: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutPane(Pane{SessionID: "claude:session-1", Tool: "claude", PaneID: "pane-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutHired(Hired{PaneID: "pane-1", LaunchID: launchID, Agent: "claude", AgentPID: 42, Origin: ""}); err != nil {
+		t.Fatal(err)
+	}
+	active, err := db.GetHiredForOrigin("", "pane-1")
+	if err != nil || active.SessionID != "claude:session-1" || active.EndedAt != nil {
+		t.Fatalf("active hired=%+v err=%v", active, err)
+	}
+	if err := db.EndHiredForSession("client", "claude:session-1"); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := db.GetHiredForOrigin("", "pane-1"); err != nil || active.SessionID != "claude:session-1" {
+		t.Fatalf("cross-origin end affected owner record: hired=%+v err=%v", active, err)
+	}
+	if err := db.EndHiredForSession("", "claude:session-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetHiredForOrigin("", "pane-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ended hired record remains active: %v", err)
+	}
+	retained, err := db.GetRetainedHiredForOrigin("", "pane-1")
+	if err != nil || retained.EndedAt == nil || retained.SessionID != "claude:session-1" {
+		t.Fatalf("retained hired=%+v err=%v", retained, err)
+	}
+	if err := db.UpdateHiredForOrigin("", "pane-1", 42, HiredPatch{LastAnswerAt: ptrInt64(1)}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("ended CAS error=%v", err)
+	}
+	if n, err := db.PruneEndedHired(*retained.EndedAt - 1); err != nil || n != 0 {
+		t.Fatalf("early prune count=%d err=%v", n, err)
+	}
+	if n, err := db.PruneEndedHired(*retained.EndedAt); err != nil || n != 1 {
+		t.Fatalf("prune count=%d err=%v", n, err)
+	}
+	if _, err := db.GetRetainedHiredForOrigin("", "pane-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("retained row remains: %v", err)
+	}
+	if _, err := db.GetLaunch(launchID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("orphan launch remains after retention: %v", err)
+	}
+}
+
+func ptrInt64(value int64) *int64 { return &value }
 
 func TestClientMatchesClientStoreKey(t *testing.T) {
 	d, err := Open(t.TempDir())

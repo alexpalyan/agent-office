@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
 	if err != nil || status != http.StatusForbidden {
 		t.Fatalf("hired requester status=%d err=%v", status, err)
 	}
-	launch := statedb.Launch{LaunchID: "11111111111111111111111111111111", Agent: "claude", Model: "default", RolePrompt: "role", Task: "private task", WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", RequestedBy: "pn_11111111-1111-1111-1111-111111111111", State: "pending"}
+	launch := statedb.Launch{LaunchID: "11111111111111111111111111111111", Agent: "claude", Model: "default", RolePrompt: "role", Task: "private task", BinPath: "/bin/claude", WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", RequestedBy: "pn_11111111-1111-1111-1111-111111111111", State: "pending", CWD: "/tmp/project", Title: "Worker", ResumeSessionID: "claude:01234567-89ab-cdef-0123-456789abcdef"}
 	launchBody, _ := json.Marshal(launch)
 	status, _, err = owner.DoSigned(http.MethodPost, "/state/launches", launchBody, time.Second)
 	if err != nil || status != http.StatusNoContent {
@@ -88,6 +89,14 @@ func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
 	if err != nil || status != http.StatusNoContent {
 		t.Fatalf("hired write status=%d err=%v", status, err)
 	}
+	if err := db.PutPane(statedb.Pane{SessionID: "claude:01234567-89ab-cdef-0123-456789abcdef", Tool: "claude", PaneID: paneID}); err != nil {
+		t.Fatal(err)
+	}
+	wrongResume := []byte(`{"sessionId":"claude:abcdef01-2345-6789-abcd-ef0123456789","tool":"claude","paneId":"` + paneID + `","socket":"/tmp/zentty.sock","token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}`)
+	status, resumeErrBody, err := owner.DoSigned(http.MethodPost, "/state/panes", wrongResume, time.Second)
+	if err != nil || status != http.StatusConflict || !strings.Contains(string(resumeErrBody), "resume-failed") {
+		t.Fatalf("wrong resumed session status=%d body=%s err=%v", status, resumeErrBody, err)
+	}
 	readyBody, _ := json.Marshal(map[string]string{"paneId": paneID})
 	status, _, err = owner.DoSigned(http.MethodPost, "/state/launches/"+launch.LaunchID+"/ready", readyBody, time.Second)
 	if err != nil || status != http.StatusNoContent {
@@ -110,6 +119,20 @@ func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
 	}
 	if _, err := client.GetHired(paneID); err == nil {
 		t.Fatal("client read owner's hired record")
+	}
+	status, rehireRaw, err := owner.DoSigned(http.MethodGet, "/state/hired/"+paneID+"/rehire", nil, time.Second)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("rehire state status=%d err=%v", status, err)
+	}
+	var rehireState struct {
+		Hired  statedb.Hired  `json:"hired"`
+		Launch statedb.Launch `json:"launch"`
+	}
+	if err := json.Unmarshal(rehireRaw, &rehireState); err != nil || rehireState.Hired.SessionID != "claude:01234567-89ab-cdef-0123-456789abcdef" || rehireState.Launch.CWD != "/tmp/project" || rehireState.Launch.Title != "Worker" || rehireState.Launch.BinPath != "/bin/claude" || rehireState.Launch.Task != "" {
+		t.Fatalf("rehire state=%+v err=%v", rehireState, err)
+	}
+	if _, err := client.GetHiredForRehire(paneID); err == nil {
+		t.Fatal("client read owner's rehire state")
 	}
 	if err := client.PatchHired(paneID, 101, statedb.HiredPatch{TranscriptPath: ptrString("/tmp/foreign")}); err == nil {
 		t.Fatal("client patched owner's hired record")
@@ -155,6 +178,18 @@ func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
 	}
 	if _, err := db.GetHiredForOrigin(clientRecord.Name, clientPaneID); err != nil {
 		t.Fatalf("foreign hired record changed: %v", err)
+	}
+	status, _, err = owner.DoSigned(http.MethodDelete, "/state/panes/claude:01234567-89ab-cdef-0123-456789abcdef", nil, time.Second)
+	if err != nil || status != http.StatusNoContent {
+		t.Fatalf("SessionEnd pane delete status=%d err=%v", status, err)
+	}
+	status, _, err = owner.DoSigned(http.MethodGet, "/state/hired/"+paneID, nil, time.Second)
+	if err != nil || status != http.StatusNotFound {
+		t.Fatalf("ended hired record visible to ordinary API: status=%d err=%v", status, err)
+	}
+	status, _, err = owner.DoSigned(http.MethodGet, "/state/hired/"+paneID+"/rehire", nil, time.Second)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("ended hired record unavailable for rehire: status=%d err=%v", status, err)
 	}
 }
 

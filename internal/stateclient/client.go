@@ -221,6 +221,19 @@ func (c *Client) GetHired(paneID string) (*statedb.Hired, error) {
 	return &h, nil
 }
 
+type RehireState struct {
+	Hired  statedb.Hired  `json:"hired"`
+	Launch statedb.Launch `json:"launch"`
+}
+
+func (c *Client) GetHiredForRehire(paneID string) (*RehireState, error) {
+	var value RehireState
+	if err := c.do(http.MethodGet, "/state/hired/"+url.PathEscape(paneID)+"/rehire", nil, &value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
 func (c *Client) ListHired(worklaneID string) ([]statedb.Hired, error) {
 	route := "/state/hired"
 	if worklaneID != "" {

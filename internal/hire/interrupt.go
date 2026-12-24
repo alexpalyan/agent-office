@@ -33,7 +33,13 @@ func runInterrupt(ctx context.Context, cli, socket, worklaneID, paneID string, t
 		meta.hasTarget, meta.target, meta.redactToken = true, p, p.Token
 	}
 	if err != nil {
+		if err.Error() == "no-agent" && homeDir != "" && !knownPaneRecord(homeDir, paneID, worklaneID) {
+			return finish("unknown-pane", errors.New("unknown-pane"))
+		}
 		return finish(err.Error(), err)
+	}
+	if homeDir != "" && !knownPaneRecord(homeDir, paneID, worklaneID) {
+		return finish("unknown-pane", errors.New("unknown-pane"))
 	}
 	if os.Getenv("AGENT_OFFICE_HIRED") == "1" {
 		return finish("hired-cannot-answer", errors.New("hired-cannot-answer"))

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alexpalyan/agent-office/internal/statedb"
 )
 
 func TestParseCLIArgsAndStdin(t *testing.T) {
@@ -33,6 +35,38 @@ func TestParseCLIArgsAndStdin(t *testing.T) {
 	got, err = ParseCLIArgs([]string{"-h"}, bytes.NewBuffer(nil))
 	if err != nil || !got.Help || !strings.Contains(CLIHelp(), "Usage: agent-office hire") || !strings.Contains(CLIHelp(), "exit code 3") || !strings.Contains(CLIHelp(), "shell commands still ask") {
 		t.Fatalf("help: %#v, %v", got, err)
+	}
+}
+
+func TestParseHireResumeArguments(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want CLIOptions
+		fail string
+	}{
+		{name: "latest", args: []string{"--resume"}, want: CLIOptions{Agent: "claude", Model: "default", Effort: "default", Resume: true}},
+		{name: "short task after latest", args: []string{"--resume", "continue"}, want: CLIOptions{Agent: "claude", Model: "default", Effort: "default", Resume: true, Task: "continue"}},
+		{name: "prefixed codex and task", args: []string{"--resume", "codex:01234567-89ab-cdef-0123-456789abcdef", "continue this"}, want: CLIOptions{Agent: "codex", Model: "default", Effort: "default", Resume: true, ResumeSession: "codex:01234567-89ab-cdef-0123-456789abcdef", Task: "continue this"}},
+		{name: "native agy id", args: []string{"-a", "agy", "--resume=01234567-89ab-cdef-0123-456789abcdef"}, want: CLIOptions{Agent: "agy", Model: "default", Effort: "default", Resume: true, AgentExplicit: true, ResumeSession: "antigravity:01234567-89ab-cdef-0123-456789abcdef"}},
+		{name: "task after latest", args: []string{"--resume", "Implement the fix"}, want: CLIOptions{Agent: "claude", Model: "default", Effort: "default", Resume: true, Task: "Implement the fix"}},
+		{name: "prefix conflict", args: []string{"-a", "codex", "--resume", "claude:01234567-89ab-cdef-0123-456789abcdef"}, fail: "resume-agent-mismatch"},
+		{name: "invalid id", args: []string{"--resume=bad"}, fail: "invalid-session-id"},
+		{name: "gemini unsupported", args: []string{"-a", "gemini", "--resume"}, fail: "resume-unsupported"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseCLIArgs(tc.args, strings.NewReader(""))
+			if tc.fail != "" {
+				if err == nil || err.Error() != tc.fail {
+					t.Fatalf("error=%v, want %s", err, tc.fail)
+				}
+				return
+			}
+			if err != nil || got.Agent != tc.want.Agent || got.Model != tc.want.Model || got.Effort != tc.want.Effort || got.Resume != tc.want.Resume || got.AgentExplicit != tc.want.AgentExplicit || got.ResumeSession != tc.want.ResumeSession || got.Task != tc.want.Task {
+				t.Fatalf("parsed=%#v err=%v, want %#v", got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -291,5 +325,112 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Fatalf("legacy launch directory %q exists: %v", dir, err)
 		}
+	}
+}
+
+func TestRehireLocalUsesSavedLaunchAndConversation(t *testing.T) {
+	home := t.TempDir()
+	setupHireTestState(t, home)
+	db := hireTestDB(home)
+	if db == nil {
+		t.Fatal("missing test state DB")
+	}
+	cwd := t.TempDir()
+	sourcePane := "pn_11234567-89ab-cdef-0123-456789abcdef"
+	sourceWorklane := "wl_11234567-89ab-cdef-0123-456789abcdef"
+	currentWorklane := "wl_21234567-89ab-cdef-0123-456789abcdef"
+	sessionID := "codex:01234567-89ab-cdef-0123-456789abcdef"
+	launchID := strings.Repeat("b", 32)
+	claimedAt := time.Now().UnixMilli()
+	readyAt := claimedAt
+	if err := db.PutLaunch(statedb.Launch{LaunchID: launchID, Agent: "codex", Model: "gpt-6.3-astra", Effort: "high", RolePrompt: "Keep the exact role", AgentArgsJSON: `["--sandbox","workspace-write"]`, Task: "the old private task", BinPath: "/opt/codex", WorklaneID: sourceWorklane, RequestedBy: sourcePane, CreatedAt: claimedAt, ReadyPaneID: sourcePane, ReadyAt: &readyAt, State: "ready", Origin: "test", ClaimedAt: &claimedAt, CWD: cwd, Title: "Old Worker"}); err != nil {
+		t.Fatal(err)
+	}
+	endedAt := time.Now().UnixMilli()
+	if err := db.PutHired(statedb.Hired{PaneID: sourcePane, LaunchID: launchID, Agent: "codex", WorklaneID: sourceWorklane, PID: 2, AgentPID: 2, BootTime: 1, CreatedAt: endedAt - 10, Origin: "test", SessionID: sessionID, EndedAt: &endedAt}); err != nil {
+		t.Fatal(err)
+	}
+	socketDir, err := os.MkdirTemp("/tmp", "ao-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(socketDir)
+	socket, err := net.Listen("unix", filepath.Join(socketDir, "zentty.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	const requester = "pn_21234567-89ab-cdef-0123-456789abcdef"
+	var captured statedb.Launch
+	var splitArgs []string
+	svc := NewService(home, "/bin/agent-office", 3434, Dependencies{
+		LookPath: func(string) (string, error) { return "/bin/zentty", nil },
+		Split: func(_ context.Context, _ string, _ []string, args []string) error {
+			splitArgs = append([]string(nil), args...)
+			client, _ := hiredStateClient(home)
+			launch, err := client.ClaimLaunch(args[len(args)-1])
+			if err != nil {
+				return err
+			}
+			captured = *launch
+			return client.ReadyLaunch(launch.LaunchID, "pn_31234567-89ab-cdef-0123-456789abcdef")
+		},
+	})
+	env := []string{"ZENTTY_PANE_ID=" + requester, "ZENTTY_PANE_TOKEN=" + strings.Repeat("a", 64), "ZENTTY_WORKLANE_ID=" + currentWorklane, "ZENTTY_INSTANCE_SOCKET=" + socket.Addr().String(), "ZENTTY_CLI_BIN=/bin/zentty"}
+	started, err := svc.RehireLocal(context.Background(), sourcePane, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.LaunchID == "" || started.WorklaneID != currentWorklane || len(splitArgs) < 3 || splitArgs[len(splitArgs)-2] != "--local" {
+		t.Fatalf("rehire result=%+v args=%q", started, splitArgs)
+	}
+	resolvedCWD, _ := filepath.EvalSymlinks(cwd)
+	if captured.Agent != "codex" || captured.Model != "gpt-6.3-astra" || captured.Effort != "high" || captured.RolePrompt != "Keep the exact role" || captured.AgentArgsJSON != `["--sandbox","workspace-write"]` || captured.BinPath != "/opt/codex" || captured.CWD != resolvedCWD || captured.Title != "Old Worker" || captured.ResumeSessionID != sessionID || captured.ResumeLatest || captured.Task != "" {
+		t.Fatalf("rehire launch lost saved fields: %+v", captured)
+	}
+}
+
+func TestRehireLocalRejectsRunningUnknownAndHiredCaller(t *testing.T) {
+	home := t.TempDir()
+	setupHireTestState(t, home)
+	socketDir, err := os.MkdirTemp("/tmp", "ao-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(socketDir)
+	socket, err := net.Listen("unix", filepath.Join(socketDir, "zentty.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	cli := filepath.Join(socketDir, "zentty")
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nprintf '[{\"id\":\"pn_11234567-89ab-cdef-0123-456789abcdef\",\"worklaneID\":\"wl_11234567-89ab-cdef-0123-456789abcdef\"}]'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const paneID = "pn_11234567-89ab-cdef-0123-456789abcdef"
+	const worklane = "wl_11234567-89ab-cdef-0123-456789abcdef"
+	const current = "wl_21234567-89ab-cdef-0123-456789abcdef"
+	const launchID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hireTestDB(home).PutLaunch(statedb.Launch{LaunchID: launchID, Agent: "claude", Model: "default", RolePrompt: "role", WorklaneID: worklane, RequestedBy: paneID, CreatedAt: time.Now().UnixMilli(), State: "ready", Origin: "test", CWD: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hireTestDB(home).PutHired(statedb.Hired{PaneID: paneID, LaunchID: launchID, Agent: "claude", WorklaneID: worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot.Unix(), CreatedAt: time.Now().UnixMilli(), Origin: "test", SessionID: "claude:01234567-89ab-cdef-0123-456789abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(home, "/bin/agent-office", 3434, Dependencies{LookPath: func(string) (string, error) { return cli, nil }, Split: func(context.Context, string, []string, []string) error { return nil }})
+	env := []string{"ZENTTY_PANE_ID=pn_21234567-89ab-cdef-0123-456789abcdef", "ZENTTY_PANE_TOKEN=" + strings.Repeat("a", 64), "ZENTTY_WORKLANE_ID=" + current, "ZENTTY_INSTANCE_SOCKET=" + socket.Addr().String(), "ZENTTY_CLI_BIN=" + cli}
+	if _, err := svc.RehireLocal(context.Background(), paneID, env); err == nil || err.Error() != "already-running" {
+		t.Fatalf("running pane error=%v", err)
+	}
+	if _, err := svc.RehireLocal(context.Background(), "pn_99999999-9999-9999-9999-999999999999", env); err == nil || err.Error() != "unknown-pane" {
+		t.Fatalf("unknown pane error=%v", err)
+	}
+	env = append(env, "AGENT_OFFICE_HIRED=1")
+	if _, err := svc.RehireLocal(context.Background(), paneID, env); err == nil || err.Error() != "hired-cannot-hire" {
+		t.Fatalf("hired caller error=%v", err)
 	}
 }

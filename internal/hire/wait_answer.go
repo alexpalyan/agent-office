@@ -1747,7 +1747,13 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		meta.redactToken = p.Token
 	}
 	if err != nil {
+		if err.Error() == "no-agent" && homeDir != "" && !knownPaneRecord(homeDir, pane, wl) {
+			return answerResult{}, meta, "unknown-pane", errors.New("unknown-pane")
+		}
 		return answerResult{}, meta, "read-target-" + err.Error(), err
+	}
+	if homeDir != "" && !knownPaneRecord(homeDir, pane, wl) {
+		return answerResult{}, meta, "unknown-pane", errors.New("unknown-pane")
 	}
 	if agent == "" {
 		agent = normalizeAgent(p.Agent)

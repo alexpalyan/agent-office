@@ -198,16 +198,41 @@ func (s *Server) handlePutHired(w http.ResponseWriter, r *http.Request, body []b
 			writeJSON(w, http.StatusConflict, map[string]string{"reason": "launch-not-ready"})
 			return
 		}
+		if launch.ResumeSessionID != "" {
+			pane, paneErr := s.stateDB.GetPaneForPaneID(origin, record.PaneID)
+			if paneErr == nil && !resumeSessionMatches(launch.Agent, launch.ResumeSessionID, pane.SessionID) {
+				writeJSON(w, http.StatusConflict, map[string]string{"reason": "resume-failed"})
+				return
+			}
+			if paneErr != nil && !errors.Is(paneErr, statedb.ErrNotFound) {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "pane-read-failed"})
+				return
+			}
+		}
 	}
 	if err := s.stateDB.PutHired(record); err != nil {
 		status, reason := http.StatusInternalServerError, "hired-write-failed"
 		if errors.Is(err, statedb.ErrConflict) {
 			status, reason = http.StatusConflict, "hired-conflict"
 		}
+		if errors.Is(err, statedb.ErrResumeFailed) {
+			status, reason = http.StatusConflict, "resume-failed"
+		}
 		writeJSON(w, status, map[string]string{"reason": reason})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func resumeSessionMatches(agent, expected, actual string) bool {
+	prefix := agent
+	if agent == "agy" {
+		prefix = "antigravity"
+	}
+	if !strings.Contains(actual, ":") {
+		actual = prefix + ":" + actual
+	}
+	return expected == actual
 }
 
 func (s *Server) handleGetHired(w http.ResponseWriter, r *http.Request, _ []byte) {
@@ -225,6 +250,31 @@ func (s *Server) handleGetHired(w http.ResponseWriter, r *http.Request, _ []byte
 		return
 	}
 	writeJSON(w, http.StatusOK, record)
+}
+
+func (s *Server) handleGetHiredForRehire(w http.ResponseWriter, r *http.Request, _ []byte) {
+	origin, ok := s.stateOrigin(w, r)
+	if !ok || !s.stateDBReady(w) {
+		return
+	}
+	record, err := s.stateDB.GetRetainedHiredForOrigin(origin, r.PathValue("pane"))
+	if errors.Is(err, statedb.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"reason": "unknown-pane"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "hired-read-failed"})
+		return
+	}
+	launch, err := s.stateDB.GetLaunchForOrigin(origin, record.LaunchID)
+	if err != nil || record.LaunchID == "" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"reason": "unknown-pane"})
+		return
+	}
+	// The original task belongs to the first launch claim only. Rehire needs
+	// launch configuration and the prior session, but never returns that task.
+	launch.Task = ""
+	writeJSON(w, http.StatusOK, map[string]any{"hired": record, "launch": launch})
 }
 
 func (s *Server) handleListHired(w http.ResponseWriter, r *http.Request, _ []byte) {

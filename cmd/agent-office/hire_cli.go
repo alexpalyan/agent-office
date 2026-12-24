@@ -56,7 +56,12 @@ func runHireCLI(args []string) {
 		hireCLIError("working-directory-unavailable")
 		return
 	}
-	dir, err := hire.ValidateWorkingDirectory(parsed.Directory, cwd)
+	var dir string
+	if parsed.ResumeSession != "" {
+		dir, err = hire.ResolveResumeWorkingDirectory(parsed.Agent, parsed.ResumeSession, parsed.Directory, cwd)
+	} else {
+		dir, err = hire.ValidateWorkingDirectory(parsed.Directory, cwd)
+	}
 	if err != nil {
 		hireCLIError(err.Error())
 		return
@@ -105,7 +110,7 @@ func runHireCLI(args []string) {
 			}
 		}
 	}
-	req := hire.Request{Agent: parsed.Agent, Model: parsed.Model, Effort: effort, Role: role, Task: parsed.Task, WorklaneID: os.Getenv("ZENTTY_WORKLANE_ID"), CWD: dir, Title: title, RequesterPaneID: os.Getenv("ZENTTY_PANE_ID")}
+	req := hire.Request{Agent: parsed.Agent, Model: parsed.Model, Effort: effort, Role: role, Task: parsed.Task, WorklaneID: os.Getenv("ZENTTY_WORKLANE_ID"), CWD: dir, Title: title, RequesterPaneID: os.Getenv("ZENTTY_PANE_ID"), ResumeLatest: parsed.Resume && parsed.ResumeSession == "", ResumeSessionID: parsed.ResumeSession}
 	if err := setClientPaneSource(rt.HomeDir); err != nil {
 		hireCLIError(err.Error())
 		return

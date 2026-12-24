@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -24,12 +25,49 @@ func (d *DB) PutPane(v Pane) error {
 	if v.UpdatedAt == 0 {
 		v.UpdatedAt = nowMS()
 	}
-	_, e := d.sql.Exec(`INSERT INTO panes(origin,session_id,tool,pane_id,worklane_id,socket,cli,token,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,session_id) DO UPDATE SET tool=excluded.tool,pane_id=excluded.pane_id,worklane_id=excluded.worklane_id,socket=excluded.socket,cli=excluded.cli,token=excluded.token,updated_at=excluded.updated_at`, v.Origin, v.SessionID, v.Tool, v.PaneID, v.WorklaneID, v.Socket, v.CLI, v.Token, v.UpdatedAt)
-	return e
+	tx, e := d.sql.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var agent, expected string
+	e = tx.QueryRow(`SELECT h.agent,l.resume_session_id FROM hired h JOIN launches l ON l.launch_id=h.launch_id AND l.origin=h.origin WHERE h.origin=? AND h.pane_id=? AND h.ended_at IS NULL`, v.Origin, v.PaneID).Scan(&agent, &expected)
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return e
+	}
+	if e == nil && expected != "" && !resumeSessionMatches(agent, expected, v.SessionID) {
+		return ErrResumeFailed
+	}
+	if _, e = tx.Exec(`INSERT INTO panes(origin,session_id,tool,pane_id,worklane_id,socket,cli,token,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,session_id) DO UPDATE SET tool=excluded.tool,pane_id=excluded.pane_id,worklane_id=excluded.worklane_id,socket=excluded.socket,cli=excluded.cli,token=excluded.token,updated_at=excluded.updated_at`, v.Origin, v.SessionID, v.Tool, v.PaneID, v.WorklaneID, v.Socket, v.CLI, v.Token, v.UpdatedAt); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(`UPDATE hired SET session_id=? WHERE origin=? AND pane_id=? AND ended_at IS NULL`, v.SessionID, v.Origin, v.PaneID); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+func resumeSessionMatches(agent, expected, actual string) bool {
+	prefix := agent
+	if agent == "agy" {
+		prefix = "antigravity"
+	}
+	if !strings.Contains(actual, ":") {
+		actual = prefix + ":" + actual
+	}
+	return expected == actual
 }
 func (d *DB) GetPane(origin, sessionID string) (*Pane, error) {
 	var p Pane
 	e := d.sql.QueryRow(`SELECT origin,session_id,tool,pane_id,worklane_id,socket,cli,token,updated_at FROM panes WHERE origin=? AND session_id=?`, origin, sessionID).Scan(&p.Origin, &p.SessionID, &p.Tool, &p.PaneID, &p.WorklaneID, &p.Socket, &p.CLI, &p.Token, &p.UpdatedAt)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &p, e
+}
+func (d *DB) GetPaneForPaneID(origin, paneID string) (*Pane, error) {
+	var p Pane
+	e := d.sql.QueryRow(`SELECT origin,session_id,tool,pane_id,worklane_id,socket,cli,token,updated_at FROM panes WHERE origin=? AND pane_id=? ORDER BY updated_at DESC LIMIT 1`, origin, paneID).Scan(&p.Origin, &p.SessionID, &p.Tool, &p.PaneID, &p.WorklaneID, &p.Socket, &p.CLI, &p.Token, &p.UpdatedAt)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -69,6 +107,8 @@ type Hired struct {
 	LastAnswerAt   *int64 `json:"lastAnswerAt,omitempty"`
 	DismissingAt   *int64 `json:"dismissingAt,omitempty"`
 	Origin         string `json:"origin"`
+	SessionID      string `json:"sessionId,omitempty"`
+	EndedAt        *int64 `json:"endedAt,omitempty"`
 }
 type HiredPatch struct {
 	TranscriptPath    *string
@@ -78,11 +118,11 @@ type HiredPatch struct {
 	ClearDismissingAt bool
 }
 
-const hiredCols = `pane_id,launch_id,agent,worklane_id,pid,agent_pid,boot_time,created_at,transcript_path,last_answer_at,dismissing_at,origin`
+const hiredCols = `pane_id,launch_id,agent,worklane_id,pid,agent_pid,boot_time,created_at,transcript_path,last_answer_at,dismissing_at,origin,session_id,ended_at`
 
 func scanHired(r interface{ Scan(...any) error }) (*Hired, error) {
 	var h Hired
-	e := r.Scan(&h.PaneID, &h.LaunchID, &h.Agent, &h.WorklaneID, &h.PID, &h.AgentPID, &h.BootTime, &h.CreatedAt, &h.TranscriptPath, &h.LastAnswerAt, &h.DismissingAt, &h.Origin)
+	e := r.Scan(&h.PaneID, &h.LaunchID, &h.Agent, &h.WorklaneID, &h.PID, &h.AgentPID, &h.BootTime, &h.CreatedAt, &h.TranscriptPath, &h.LastAnswerAt, &h.DismissingAt, &h.Origin, &h.SessionID, &h.EndedAt)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -92,7 +132,27 @@ func (d *DB) PutHired(h Hired) error {
 	if h.CreatedAt == 0 {
 		h.CreatedAt = nowMS()
 	}
-	res, e := d.sql.Exec(`INSERT INTO hired(`+hiredCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pane_id) DO UPDATE SET launch_id=excluded.launch_id,agent=excluded.agent,worklane_id=excluded.worklane_id,pid=excluded.pid,agent_pid=excluded.agent_pid,boot_time=excluded.boot_time,created_at=excluded.created_at,transcript_path=excluded.transcript_path,last_answer_at=excluded.last_answer_at,dismissing_at=excluded.dismissing_at WHERE hired.origin=excluded.origin`, h.PaneID, h.LaunchID, h.Agent, h.WorklaneID, h.PID, h.AgentPID, h.BootTime, h.CreatedAt, h.TranscriptPath, h.LastAnswerAt, h.DismissingAt, h.Origin)
+	tx, e := d.sql.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var expected string
+	e = tx.QueryRow(`SELECT resume_session_id FROM launches WHERE origin=? AND launch_id=?`, h.Origin, h.LaunchID).Scan(&expected)
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return e
+	}
+	if e == nil && expected != "" {
+		var actual string
+		e = tx.QueryRow(`SELECT session_id FROM panes WHERE origin=? AND pane_id=? ORDER BY updated_at DESC LIMIT 1`, h.Origin, h.PaneID).Scan(&actual)
+		if e == nil && !resumeSessionMatches(h.Agent, expected, actual) {
+			return ErrResumeFailed
+		}
+		if e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+	}
+	res, e := tx.Exec(`INSERT INTO hired(`+hiredCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pane_id) DO UPDATE SET launch_id=excluded.launch_id,agent=excluded.agent,worklane_id=excluded.worklane_id,pid=excluded.pid,agent_pid=excluded.agent_pid,boot_time=excluded.boot_time,created_at=excluded.created_at,transcript_path=excluded.transcript_path,last_answer_at=excluded.last_answer_at,dismissing_at=excluded.dismissing_at,session_id=excluded.session_id,ended_at=NULL WHERE hired.origin=excluded.origin`, h.PaneID, h.LaunchID, h.Agent, h.WorklaneID, h.PID, h.AgentPID, h.BootTime, h.CreatedAt, h.TranscriptPath, h.LastAnswerAt, h.DismissingAt, h.Origin, h.SessionID, h.EndedAt)
 	if e != nil {
 		return e
 	}
@@ -100,16 +160,25 @@ func (d *DB) PutHired(h Hired) error {
 	if e == nil && n == 0 {
 		return ErrConflict
 	}
-	return e
+	if e == nil {
+		_, e = tx.Exec(`UPDATE hired SET session_id=COALESCE((SELECT session_id FROM panes WHERE panes.origin=hired.origin AND panes.pane_id=hired.pane_id ORDER BY updated_at DESC LIMIT 1),session_id) WHERE pane_id=? AND origin=? AND ended_at IS NULL`, h.PaneID, h.Origin)
+	}
+	if e != nil {
+		return e
+	}
+	return tx.Commit()
 }
 func (d *DB) GetHired(paneID string) (*Hired, error) {
 	return scanHired(d.sql.QueryRow(`SELECT `+hiredCols+` FROM hired WHERE pane_id=?`, paneID))
 }
 func (d *DB) GetHiredForOrigin(origin, paneID string) (*Hired, error) {
+	return scanHired(d.sql.QueryRow(`SELECT `+hiredCols+` FROM hired WHERE pane_id=? AND origin=? AND ended_at IS NULL`, paneID, origin))
+}
+func (d *DB) GetRetainedHiredForOrigin(origin, paneID string) (*Hired, error) {
 	return scanHired(d.sql.QueryRow(`SELECT `+hiredCols+` FROM hired WHERE pane_id=? AND origin=?`, paneID, origin))
 }
 func (d *DB) ListHired(origin, worklaneID string) ([]Hired, error) {
-	rows, e := d.sql.Query(`SELECT `+hiredCols+` FROM hired WHERE origin=? AND (?='' OR worklane_id=?) ORDER BY created_at`, origin, worklaneID, worklaneID)
+	rows, e := d.sql.Query(`SELECT `+hiredCols+` FROM hired WHERE origin=? AND ended_at IS NULL AND (?='' OR worklane_id=?) ORDER BY created_at`, origin, worklaneID, worklaneID)
 	if e != nil {
 		return nil, e
 	}
@@ -125,22 +194,26 @@ func (d *DB) ListHired(origin, worklaneID string) ([]Hired, error) {
 	return out, rows.Err()
 }
 func (d *DB) DeleteHired(paneID string) error {
-	_, e := d.sql.Exec(`DELETE FROM hired WHERE pane_id=?`, paneID)
+	_, e := d.sql.Exec(`UPDATE hired SET ended_at=COALESCE(ended_at,?) WHERE pane_id=?`, nowMS(), paneID)
 	return e
 }
 func (d *DB) DeleteHiredForOrigin(origin, paneID string) (bool, error) {
-	res, err := d.sql.Exec(`DELETE FROM hired WHERE pane_id=? AND origin=?`, paneID, origin)
+	res, err := d.sql.Exec(`UPDATE hired SET ended_at=COALESCE(ended_at,?) WHERE pane_id=? AND origin=? AND ended_at IS NULL`, nowMS(), paneID, origin)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
 }
+func (d *DB) EndHiredForSession(origin, sessionID string) error {
+	_, err := d.sql.Exec(`UPDATE hired SET ended_at=COALESCE(ended_at,?) WHERE origin=? AND session_id=? AND ended_at IS NULL`, nowMS(), origin, sessionID)
+	return err
+}
 func (d *DB) UpdateHired(paneID string, expectedAgentPID int, patch HiredPatch) error {
 	return d.UpdateHiredForOrigin("", paneID, expectedAgentPID, patch)
 }
 func (d *DB) UpdateHiredForOrigin(origin, paneID string, expectedAgentPID int, patch HiredPatch) error {
-	res, e := d.sql.Exec(`UPDATE hired SET transcript_path=COALESCE(?,transcript_path),last_answer_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,last_answer_at) END,dismissing_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,dismissing_at) END WHERE pane_id=? AND agent_pid=? AND origin=?`, patch.TranscriptPath, patch.ClearLastAnswerAt, patch.LastAnswerAt, patch.ClearDismissingAt, patch.DismissingAt, paneID, expectedAgentPID, origin)
+	res, e := d.sql.Exec(`UPDATE hired SET transcript_path=COALESCE(?,transcript_path),last_answer_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,last_answer_at) END,dismissing_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,dismissing_at) END WHERE pane_id=? AND agent_pid=? AND origin=? AND ended_at IS NULL`, patch.TranscriptPath, patch.ClearLastAnswerAt, patch.LastAnswerAt, patch.ClearDismissingAt, patch.DismissingAt, paneID, expectedAgentPID, origin)
 	if e != nil {
 		return e
 	}
@@ -151,32 +224,61 @@ func (d *DB) UpdateHiredForOrigin(origin, paneID string, expectedAgentPID int, p
 	return nil
 }
 
-type Launch struct {
-	LaunchID      string `json:"launchId"`
-	Agent         string `json:"agent"`
-	Model         string `json:"model"`
-	Effort        string `json:"effort"`
-	RolePrompt    string `json:"rolePrompt"`
-	AgentArgsJSON string `json:"agentArgsJson"`
-	Task          string `json:"task"`
-	BinPath       string `json:"binPath"`
-	WorklaneID    string `json:"worklaneId"`
-	RequestedBy   string `json:"requestedBy"`
-	CreatedAt     int64  `json:"createdAt"`
-	ReadyPaneID   string `json:"readyPaneId"`
-	ReadyAt       *int64 `json:"readyAt,omitempty"`
-	State         string `json:"state"`
-	Origin        string `json:"origin,omitempty"`
-	ClaimedAt     *int64 `json:"claimedAt,omitempty"`
-	CWD           string `json:"cwd,omitempty"`
-	Title         string `json:"title,omitempty"`
+// PruneEndedHired removes retained hire metadata older than the caller's UTC
+// cutoff and removes launch rows only when no hired record still references them.
+func (d *DB) PruneEndedHired(before int64) (int64, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`DELETE FROM launches WHERE launch_id IN (SELECT launch_id FROM hired WHERE ended_at IS NOT NULL AND ended_at<=? AND launch_id!='') AND launch_id NOT IN (SELECT launch_id FROM hired WHERE ended_at IS NULL AND launch_id!='')`, before); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`DELETE FROM hired WHERE ended_at IS NOT NULL AND ended_at<=?`, before)
+	if err != nil {
+		return 0, err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
-const launchCols = `launch_id,agent,model,effort,role_prompt,agent_args_json,task,bin_path,worklane_id,requested_by,created_at,ready_pane_id,ready_at,state,origin,claimed_at,cwd,title`
+type Launch struct {
+	LaunchID        string `json:"launchId"`
+	Agent           string `json:"agent"`
+	Model           string `json:"model"`
+	Effort          string `json:"effort"`
+	RolePrompt      string `json:"rolePrompt"`
+	AgentArgsJSON   string `json:"agentArgsJson"`
+	Task            string `json:"task"`
+	BinPath         string `json:"binPath"`
+	WorklaneID      string `json:"worklaneId"`
+	RequestedBy     string `json:"requestedBy"`
+	CreatedAt       int64  `json:"createdAt"`
+	ReadyPaneID     string `json:"readyPaneId"`
+	ReadyAt         *int64 `json:"readyAt,omitempty"`
+	State           string `json:"state"`
+	Origin          string `json:"origin,omitempty"`
+	ClaimedAt       *int64 `json:"claimedAt,omitempty"`
+	CWD             string `json:"cwd,omitempty"`
+	Title           string `json:"title,omitempty"`
+	ResumeSessionID string `json:"resumeSessionId,omitempty"`
+	ResumeLatest    bool   `json:"resumeLatest,omitempty"`
+}
+
+const launchCols = `launch_id,agent,model,effort,role_prompt,agent_args_json,task,bin_path,worklane_id,requested_by,created_at,ready_pane_id,ready_at,state,origin,claimed_at,cwd,title,resume_session_id,resume_latest`
 
 func scanLaunch(r interface{ Scan(...any) error }) (*Launch, error) {
 	var l Launch
-	e := r.Scan(&l.LaunchID, &l.Agent, &l.Model, &l.Effort, &l.RolePrompt, &l.AgentArgsJSON, &l.Task, &l.BinPath, &l.WorklaneID, &l.RequestedBy, &l.CreatedAt, &l.ReadyPaneID, &l.ReadyAt, &l.State, &l.Origin, &l.ClaimedAt, &l.CWD, &l.Title)
+	var resumeLatest int
+	e := r.Scan(&l.LaunchID, &l.Agent, &l.Model, &l.Effort, &l.RolePrompt, &l.AgentArgsJSON, &l.Task, &l.BinPath, &l.WorklaneID, &l.RequestedBy, &l.CreatedAt, &l.ReadyPaneID, &l.ReadyAt, &l.State, &l.Origin, &l.ClaimedAt, &l.CWD, &l.Title, &l.ResumeSessionID, &resumeLatest)
+	l.ResumeLatest = resumeLatest != 0
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -192,7 +294,7 @@ func (d *DB) PutLaunch(l Launch) error {
 	if l.State == "" {
 		l.State = "pending"
 	}
-	res, e := d.sql.Exec(`INSERT INTO launches(`+launchCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(launch_id) DO UPDATE SET agent=excluded.agent,model=excluded.model,effort=excluded.effort,role_prompt=excluded.role_prompt,agent_args_json=excluded.agent_args_json,task=excluded.task,bin_path=excluded.bin_path,worklane_id=excluded.worklane_id,requested_by=excluded.requested_by,cwd=excluded.cwd,title=excluded.title WHERE launches.origin=excluded.origin AND launches.state='pending' AND launches.claimed_at IS NULL`, l.LaunchID, l.Agent, l.Model, l.Effort, l.RolePrompt, l.AgentArgsJSON, l.Task, l.BinPath, l.WorklaneID, l.RequestedBy, l.CreatedAt, l.ReadyPaneID, l.ReadyAt, l.State, l.Origin, l.ClaimedAt, l.CWD, l.Title)
+	res, e := d.sql.Exec(`INSERT INTO launches(`+launchCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(launch_id) DO UPDATE SET agent=excluded.agent,model=excluded.model,effort=excluded.effort,role_prompt=excluded.role_prompt,agent_args_json=excluded.agent_args_json,task=excluded.task,bin_path=excluded.bin_path,worklane_id=excluded.worklane_id,requested_by=excluded.requested_by,cwd=excluded.cwd,title=excluded.title,resume_session_id=excluded.resume_session_id,resume_latest=excluded.resume_latest WHERE launches.origin=excluded.origin AND launches.state='pending' AND launches.claimed_at IS NULL`, l.LaunchID, l.Agent, l.Model, l.Effort, l.RolePrompt, l.AgentArgsJSON, l.Task, l.BinPath, l.WorklaneID, l.RequestedBy, l.CreatedAt, l.ReadyPaneID, l.ReadyAt, l.State, l.Origin, l.ClaimedAt, l.CWD, l.Title, l.ResumeSessionID, l.ResumeLatest)
 	if e != nil {
 		return e
 	}

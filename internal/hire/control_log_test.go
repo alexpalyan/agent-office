@@ -167,6 +167,9 @@ func TestRunAnswerEmptyAgentStatusLogsEmptyFieldsAndReturnsAgentBusy(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeTestPaneSource(home, zentty.PaneRecord{SessionID: "test-session-" + testLogPane, Tool: "codex", PaneID: testLogPane, WorklaneID: testLogWorklane, Token: testLogToken, Socket: "/tmp/zentty.sock", CLI: "/tmp/zentty"}); err != nil {
+		t.Fatal(err)
+	}
 
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "zentty")
@@ -243,6 +246,16 @@ func TestRunAnswerZenttyRefusedAndSuccessScrubsSecrets(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_TOKEN", testLogToken)
 
 	home := t.TempDir()
+	boot := time.Unix(1_700_000_000, 0).UTC()
+	oldBoot := systemBootTime
+	systemBootTime = func() (time.Time, error) { return boot, nil }
+	t.Cleanup(func() { systemBootTime = oldBoot })
+	if err := writeHiredPaneForTest(t, home, testLogPane, hiredPaneRecord{Agent: "claude", WorklaneID: testLogWorklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTestPaneSource(home, zentty.PaneRecord{SessionID: "test-session-" + testLogPane, Tool: "claude", PaneID: testLogPane, WorklaneID: testLogWorklane, Token: testLogToken, Socket: "/tmp/zentty.sock", CLI: "/tmp/zentty"}); err != nil {
+		t.Fatal(err)
+	}
 	// Plant an auth-token in office home to ensure nothing reads or logs it.
 	secretAuthToken := "AUTH_TOKEN_SUPER_SECRET_999"
 	if err := os.WriteFile(filepath.Join(home, "auth-token"), []byte(secretAuthToken), 0o600); err != nil {

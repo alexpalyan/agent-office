@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -34,6 +35,10 @@ func (s *Server) handlePutPane(w http.ResponseWriter, r *http.Request, body []by
 	pane.Origin = authFromRequest(r).clientName
 	pane.UpdatedAt = 0
 	if err := s.stateDB.PutPane(pane); err != nil {
+		if errors.Is(err, statedb.ErrResumeFailed) {
+			writeJSON(w, http.StatusConflict, map[string]string{"reason": "resume-failed"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "state-write-failed"})
 		return
 	}
@@ -91,7 +96,12 @@ func (s *Server) handleDeletePane(w http.ResponseWriter, r *http.Request, _ []by
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "state-unavailable"})
 		return
 	}
-	if err := s.stateDB.DeletePane(authFromRequest(r).clientName, r.PathValue("session")); err != nil {
+	origin, sessionID := authFromRequest(r).clientName, r.PathValue("session")
+	if err := s.stateDB.EndHiredForSession(origin, sessionID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "hired-end-failed"})
+		return
+	}
+	if err := s.stateDB.DeletePane(origin, sessionID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "state-delete-failed"})
 		return
 	}

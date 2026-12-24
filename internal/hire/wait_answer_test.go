@@ -1051,6 +1051,19 @@ func TestPaneResolutionReportsAmbiguousPrefix(t *testing.T) {
 	}
 }
 
+func TestAnswerAndInterruptReportUnknownPaneWithoutRegistration(t *testing.T) {
+	const pane = "pn_77777777-7777-7777-7777-777777777777"
+	rows := `[{"id":"` + pane + `","worklaneID":"` + testHiredWL + `","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Claude","agentStatus":"idle"}]`
+	cli := fakePaneResolutionCLI(t, rows, rows)
+	home := t.TempDir()
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, pane, "", "", 0, "hello", false, false, home); err == nil || err.Error() != "unknown-pane" {
+		t.Fatalf("unregistered answer error=%v, want unknown-pane", err)
+	}
+	if _, err := RunInterrupt(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, pane, time.Second, home); err == nil || err.Error() != "unknown-pane" {
+		t.Fatalf("unregistered interrupt error=%v, want unknown-pane", err)
+	}
+}
+
 func TestWaitDismissedTreatsMissingPaneAsDismissedWhileAgentAlive(t *testing.T) {
 	cli := fakePaneResolutionCLI(t, "[]", "[]")
 	if !waitDismissed(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, os.Getpid(), 300*time.Millisecond) {

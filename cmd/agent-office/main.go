@@ -111,6 +111,8 @@ func main() {
 		runHireRunner(os.Args[2:])
 	case "hire":
 		runHireCLI(os.Args[2:])
+	case "rehire":
+		runRehireCLI(os.Args[2:])
 	case "wait":
 		runWaitCLI(os.Args[2:])
 	case "answer":
@@ -145,6 +147,7 @@ func printUsage() {
 	fmt.Println("  agent-office prompt-claim")
 	fmt.Println("  agent-office hire-run --home <absolute-path> --port <1-65535> <launch-id>")
 	fmt.Println("  agent-office hire [options] <task> | --list")
+	fmt.Println("  agent-office rehire <paneId>")
 	fmt.Println("  agent-office wait <paneId> [--for states] [--timeout duration] [--tail lines]")
 	fmt.Println("  agent-office answer <paneId> --prompt <id> <n> [text] | -- <text>")
 	fmt.Println("  agent-office answer <paneId> --interrupt [--timeout duration] -- <text>")
@@ -345,6 +348,7 @@ func runStart(args []string) {
 		log.Fatalf("Failed to open state.db: %v", err)
 	}
 	defer stateDB.Close()
+	pruneEndedHired(stateDB)
 	setDBPaneSource(stateDB)
 
 	recap, err := state.NewRecap(chatDB.Raw())
@@ -579,6 +583,7 @@ func runStart(args []string) {
 		for {
 			select {
 			case <-ticker.C:
+				pruneEndedHired(stateDB)
 				office.SweepStale()
 				office.SweepDeadPIDs(srv.CompanionOnline, nil)
 				if presenceSource != nil {
@@ -616,6 +621,16 @@ func runStart(args []string) {
 
 	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server error: %v", err)
+	}
+}
+
+func pruneEndedHired(db *statedb.DB) {
+	if db == nil {
+		return
+	}
+	before := time.Now().UTC().Add(-statedb.EndedHiredRetention).UnixMilli()
+	if _, err := db.PruneEndedHired(before); err != nil {
+		log.Printf("[hire] could not prune ended hire records: %v", err)
 	}
 }
 
