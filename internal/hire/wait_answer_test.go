@@ -619,6 +619,19 @@ func TestCodexWorkingScreenOverridesStaleNeedsInputButKeepsMenus(t *testing.T) {
 	}
 }
 
+func TestHiredCodexRunningHookStatusOverridesEmptyComposer(t *testing.T) {
+	screen := "  Worked for 2s • 21:54\n⚠ Heads up, you have less than 50% of your 5h limit left. Run /status for a breakdown.\n                         ⚠ 5h limit: 48% left · resets at 22:51 · /status\n› Ask Codex to do anything\n  GPT-6 Luna medium · /tmp/project · Check agent-office rehire\n  ← for agents · ? for shortcuts                                    ⚠ 4 warnings · f2 to view\n"
+	p := targetPane{Agent: "codex", AgentPID: os.Getpid(), HiredRecord: true, Status: "running", RawAgentStatus: "running"}
+	if got := resolveHiredAgentState(&p, screen); got != "running" || p.StateSource != "zentty" {
+		t.Fatalf("hired Codex state=%q source=%q, want running from zentty", got, p.StateSource)
+	}
+
+	unknown := targetPane{Agent: "codex", AgentPID: os.Getpid(), HiredRecord: true, Status: "", RawAgentStatus: ""}
+	if got := resolveHiredAgentState(&unknown, "Sign in to continue"); got != "" || unknown.StateSource != "zentty" {
+		t.Fatalf("unknown Codex screen state=%q source=%q, want unresolved zentty state", got, unknown.StateSource)
+	}
+}
+
 func TestHiredGeminiResolverUsesTranscriptBeforeZentty(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
