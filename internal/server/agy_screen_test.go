@@ -65,7 +65,7 @@ func TestScreenAnswerSupportsLocalAgyAndRejectsUncontrollableAgy(t *testing.T) {
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := zentty.WritePane(home, zentty.PaneRecord{
+	if err := writeTestPaneSource(home, zentty.PaneRecord{
 		SessionID: localID, Tool: "antigravity", PaneID: "pn_12345678-1234-1234-1234-123456789abc",
 		Token:  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		Socket: filepath.Join(home, "zentty.sock"), WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", CLI: cli,
@@ -119,4 +119,20 @@ func TestScreenAnswerSupportsLocalAgyAndRejectsUncontrollableAgy(t *testing.T) {
 	if err != nil || string(commandsAfter) != string(commands) {
 		t.Fatalf("uncontrollable session sent keys: %q err=%v", commandsAfter, err)
 	}
+}
+
+var testPaneRows = map[string]zentty.PaneRecord{}
+
+func writeTestPaneSource(home string, p zentty.PaneRecord) error {
+	if testPaneRows == nil {
+		testPaneRows = map[string]zentty.PaneRecord{}
+	}
+	zentty.SetPaneSource(&zentty.PaneSource{Get: func(id string) (zentty.PaneRecord, bool, error) { v, ok := testPaneRows[id]; return v, ok, nil }, List: func() ([]zentty.PaneRecord, error) {
+		out := []zentty.PaneRecord{}
+		for _, v := range testPaneRows {
+			out = append(out, v)
+		}
+		return out, nil
+	}, Put: func(v zentty.PaneRecord) error { testPaneRows[v.SessionID] = v; return nil }, Delete: func(id string) error { delete(testPaneRows, id); return nil }})
+	return zentty.WritePane(home, p)
 }

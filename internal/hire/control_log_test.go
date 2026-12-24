@@ -380,7 +380,7 @@ esac
 	if _, targetErr := readTarget(context.Background(), cli, secretSocket, testLogWorklane, testLogPane); targetErr != nil && targetErr.Error() != "no-agent" {
 		t.Fatalf("fake Zentty target preflight failed: %v\n%s", targetErr, script)
 	}
-	if err := zentty.WritePane(home, zentty.PaneRecord{
+	if err := writeTestPaneSource(home, zentty.PaneRecord{
 		SessionID:  sessionID,
 		Tool:       "claude",
 		PaneID:     testLogPane,
@@ -552,4 +552,20 @@ esac
 	if len(waitEntries) != 1 || waitEntries[0].Op != "wait" || waitEntries[0].Result != "ok" || waitEntries[0].Reason != "wait-event-idle" {
 		t.Fatalf("RunWait entries = %#v", waitEntries)
 	}
+}
+
+var testPaneRows = map[string]zentty.PaneRecord{}
+
+func writeTestPaneSource(home string, p zentty.PaneRecord) error {
+	if testPaneRows == nil {
+		testPaneRows = map[string]zentty.PaneRecord{}
+	}
+	zentty.SetPaneSource(&zentty.PaneSource{Get: func(id string) (zentty.PaneRecord, bool, error) { v, ok := testPaneRows[id]; return v, ok, nil }, List: func() ([]zentty.PaneRecord, error) {
+		out := []zentty.PaneRecord{}
+		for _, v := range testPaneRows {
+			out = append(out, v)
+		}
+		return out, nil
+	}, Put: func(v zentty.PaneRecord) error { testPaneRows[v.SessionID] = v; return nil }, Delete: func(id string) error { delete(testPaneRows, id); return nil }})
+	return zentty.WritePane(home, p)
 }

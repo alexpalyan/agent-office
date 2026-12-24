@@ -207,7 +207,7 @@ func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 			t.Setenv("AGENT_OFFICE_HOME", home)
 			cli, logPath := fakeCodexPane(t, home, "codex-permission-menu.txt", "Codex")
 			_ = cli
-			if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
+			if err := writeControlPane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
 				t.Fatal(err)
 			}
 			listPath := os.Getenv("PANE_LIST")
@@ -253,7 +253,7 @@ func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("AGENT_OFFICE_HOME", home)
 		_, logPath := fakeCodexPane(t, home, "codex-permission-shortcut.txt", "Codex")
-		if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
+		if err := writeControlPane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(os.Getenv("PANE_LIST"), paneJSON(testAgyPane, "Codex", "needs-input"), 0o600); err != nil {
@@ -280,7 +280,7 @@ func TestAnswerCodexMenuRechecksScreenBeforeKey(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("AGENT_OFFICE_HOME", home)
 		_, logPath := fakeCodexPane(t, home, "codex-permission-command-a.txt", "Codex")
-		if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
+		if err := writeControlPane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(os.Getenv("PANE_LIST"), paneJSON(testAgyPane, "Codex", "needs-input"), 0o600); err != nil {
@@ -331,7 +331,7 @@ func TestInspectCodexMenuReadsOnlyWhenZenttyStatusIsEmptyOrNeedsInput(t *testing
 	home := t.TempDir()
 	t.Setenv("AGENT_OFFICE_HOME", home)
 	cli, _ := fakeCodexPane(t, home, "codex-permission-menu.txt", "Codex")
-	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+	if err := writeControlPane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
 		t.Fatal(err)
 	}
 	readLog := filepath.Join(home, "read.log")
@@ -359,7 +359,7 @@ func TestAnswerCodexMenuRejectsDifferentCommandWithSameChoices(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENT_OFFICE_HOME", home)
 	_, logPath := fakeCodexPane(t, home, "codex-permission-command-b.txt", "Codex")
-	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
+	if err := writeControlPane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: filepath.Join(home, "zentty")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(os.Getenv("PANE_LIST"), paneJSON(testAgyPane, "Codex", "needs-input"), 0o600); err != nil {
@@ -447,7 +447,7 @@ func TestDeliverCodexUsesScreenCheckedPaneFallback(t *testing.T) {
 				agentTool = "Codex"
 			}
 			cli, logPath := fakeCodexPane(t, home, tc.screen, agentTool)
-			if err := zentty.WritePane(home, zentty.PaneRecord{
+			if err := writeControlPane(home, zentty.PaneRecord{
 				SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane,
 				Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli,
 			}); err != nil {
@@ -494,7 +494,7 @@ func TestSteerCodexDuringTurnForcesOnlyAfterVerifiedEmptyComposer(t *testing.T) 
 	}
 	readLog := filepath.Join(home, "reads.log")
 	t.Setenv("READ_LOG", readLog)
-	if err := zentty.WritePane(home, zentty.PaneRecord{
+	if err := writeControlPane(home, zentty.PaneRecord{
 		SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane,
 		Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli,
 	}); err != nil {
@@ -526,7 +526,7 @@ func TestSteerCodexDuringTurnNormalizesNewlinesAndAcceptsWrappedComposer(t *test
 	if err := os.WriteFile(os.Getenv("PANE_AFTER"), afterJSON, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+	if err := writeControlPane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENT_OFFICE_HOME", home)
@@ -550,7 +550,7 @@ func TestSteerCodexDuringTurnReportsTextLeftWhenVerificationChanges(t *testing.T
 	if err := os.WriteFile(os.Getenv("PANE_AFTER"), afterJSON, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
+	if err := writeControlPane(home, zentty.PaneRecord{SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane, Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENT_OFFICE_HOME", home)
@@ -570,7 +570,7 @@ func TestSteerCodexDuringTurnReportsTextLeftWhenVerificationChanges(t *testing.T
 func TestSteerCodexDuringTurnRefusesNonEmptyComposer(t *testing.T) {
 	home := t.TempDir()
 	cli, logPath := fakeCodexPane(t, home, "codex-input-with-text.txt", "Codex")
-	if err := zentty.WritePane(home, zentty.PaneRecord{
+	if err := writeControlPane(home, zentty.PaneRecord{
 		SessionID: "codex:thread-id", Tool: "codex", PaneID: testAgyPane,
 		Token: testAgyToken, Socket: filepath.Join(home, "zentty.sock"), WorklaneID: testWorklane, CLI: cli,
 	}); err != nil {
@@ -640,3 +640,13 @@ func fakeCodexPane(t *testing.T, home, beforeFixture, agentTool string) (string,
 	t.Setenv("PANE_LOG", logPath)
 	return cli, logPath
 }
+
+func writeControlPane(home string, p zentty.PaneRecord) error {
+	if !zenttySource {
+		zentty.SetPaneSource(testPaneSource())
+		zenttySource = true
+	}
+	return zentty.WritePane(home, p)
+}
+
+var zenttySource bool

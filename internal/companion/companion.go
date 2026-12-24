@@ -3,6 +3,7 @@ package companion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/auth"
 	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/stateclient"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/coder/websocket"
@@ -124,6 +126,18 @@ func (r *Runner) wsURL() string {
 }
 
 func (r *Runner) runOnce(ctx context.Context) error {
+	if _, exists, err := auth.LoadClientConfig(r.cfg.HomeDir); err != nil || !exists {
+		if err != nil {
+			return err
+		}
+		return errors.New("client config unavailable")
+	}
+	paneClient, paneErr := stateclient.New(r.cfg.HomeDir, 0)
+	if paneErr != nil {
+		return paneErr
+	}
+	zentty.SetPaneSource(paneClient.PaneSource())
+	defer zentty.SetPaneSource(nil)
 	dialCtx, cancelDial := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelDial()
 
@@ -191,7 +205,7 @@ func (r *Runner) runOnce(ctx context.Context) error {
 		go r.presenceLoop(connCtx)
 	}
 	if r.cfg.HomeDir != "" {
-		go r.zenttyPanesLoop(connCtx)
+		go r.zenttyPanesLoop(connCtx, paneClient)
 	}
 
 	go func() {
@@ -217,13 +231,34 @@ func (r *Runner) runOnce(ctx context.Context) error {
 	}
 }
 
-func (r *Runner) zenttyPanesLoop(ctx context.Context) {
+func (r *Runner) zenttyPanesLoop(ctx context.Context, client *stateclient.Client) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	var previous string
 	sent := false
 	for {
-		live := zentty.LivePanes(ctx, filepath.Join(r.cfg.HomeDir, zentty.DirName))
+		if client == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				continue
+			}
+		}
+		panes, err := client.ListPanes("", "")
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				continue
+			}
+		}
+		records := make([]zentty.PaneRecord, 0, len(panes))
+		for _, pane := range panes {
+			records = append(records, stateclient.PaneRecord(pane))
+		}
+		live := zentty.LivePanesFromRecords(ctx, records)
 		ids := make([]string, 0, len(live))
 		for id := range live {
 			ids = append(ids, id)

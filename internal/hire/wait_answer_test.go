@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alexpalyan/agent-office/internal/transcript"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 const geminiPermissionThreeOptions = `╭──────────────────────────────────────────────────────────────╮
@@ -990,6 +991,13 @@ func TestRunWaitReturnsPaneExitedWhenExitedIsFilteredOut(t *testing.T) {
 }
 
 func TestPaneResolutionDistinguishesIncompleteUnknownAndExited(t *testing.T) {
+	defer zentty.SetPaneSource(nil)
+	zentty.SetPaneSource(&zentty.PaneSource{Get: func(id string) (zentty.PaneRecord, bool, error) {
+		if id == "known-session" {
+			return zentty.PaneRecord{SessionID: id, Tool: "claude", PaneID: "pn_12345678-1234-1234-1234-123456789abc", Token: strings.Repeat("a", 64), Socket: "/tmp/zentty.sock", CLI: "/usr/bin/zentty"}, true, nil
+		}
+		return zentty.PaneRecord{}, false, nil
+	}, List: func() ([]zentty.PaneRecord, error) { return nil, nil }})
 	fullPane := testHiredPane
 	shortPane := fullPane[:len("pn_")+8]
 	local := `[{"id":"` + fullPane + `","worklaneID":"` + testHiredWL + `","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"idle"}]`

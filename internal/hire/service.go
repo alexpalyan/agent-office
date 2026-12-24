@@ -533,7 +533,10 @@ func (s *Service) Acknowledge(ready Ready) bool {
 func (s *Service) HiredSessions() map[string]bool {
 	runs := s.readHiredRuns()
 	out := make(map[string]bool)
-	records := zentty.ReadPaneRecords(filepath.Join(s.homeDir, zentty.DirName))
+	records, err := zentty.ReadPaneRecords(filepath.Join(s.homeDir, zentty.DirName))
+	if err != nil {
+		return out
+	}
 	for _, run := range runs {
 		for _, record := range records {
 			if record.PaneID == run.PaneID && record.WorklaneID == run.WorklaneID {
@@ -545,8 +548,8 @@ func (s *Service) HiredSessions() map[string]bool {
 }
 
 func (s *Service) IsOfficeHiredSession(sessionID string) bool {
-	record, ok := zentty.FindPaneRecord(s.homeDir, sessionID)
-	if !ok {
+	record, ok, err := zentty.FindPaneRecord(s.homeDir, sessionID)
+	if err != nil || !ok {
 		return false
 	}
 	for _, run := range s.readHiredRuns() {
@@ -558,8 +561,8 @@ func (s *Service) IsOfficeHiredSession(sessionID string) bool {
 }
 
 func (s *Service) DismissSession(ctx context.Context, sessionID string) error {
-	record, ok := zentty.FindPaneRecord(s.homeDir, sessionID)
-	if !ok || !s.IsOfficeHiredSession(sessionID) {
+	record, ok, err := zentty.FindPaneRecord(s.homeDir, sessionID)
+	if err != nil || !ok || !s.IsOfficeHiredSession(sessionID) {
 		writeControlLog(s.homeDir, controlLogEntry{
 			Proc:     "server",
 			Op:       "server-dismiss",

@@ -20,6 +20,8 @@ const (
 )
 
 func TestDeliverAntigravitySendsOnlyForFreshIdlePane(t *testing.T) {
+	zentty.SetPaneSource(testPaneSource())
+	t.Cleanup(func() { zentty.SetPaneSource(nil) })
 	home := t.TempDir()
 	listJSON := filepath.Join(home, "panes.json")
 	sendArgs := filepath.Join(home, "send.args")
@@ -61,6 +63,8 @@ func TestDeliverAntigravitySendsOnlyForFreshIdlePane(t *testing.T) {
 }
 
 func TestDeliverAntigravityNeverSendsForNonIdleOrMissingPane(t *testing.T) {
+	zentty.SetPaneSource(testPaneSource())
+	t.Cleanup(func() { zentty.SetPaneSource(nil) })
 	tests := []struct {
 		name, tool, status, officeState string
 		present                         bool
@@ -104,12 +108,14 @@ func TestDeliverAntigravityNeverSendsForNonIdleOrMissingPane(t *testing.T) {
 func TestDeliverAntigravityMissingPaneFile(t *testing.T) {
 	t.Setenv("AGENT_OFFICE_HOME", t.TempDir())
 	got := Deliver(context.Background(), Request{SessionID: testAgySession, Tool: "antigravity", Text: "x"})
-	if got.OK || got.Reason != "not-in-zentty" {
+	if got.OK || got.Reason != "pane store unavailable" {
 		t.Fatalf("Deliver() = %+v", got)
 	}
 }
 
 func TestInterruptUsesFreshPaneAndOnlySendsEscapeWhenRunning(t *testing.T) {
+	zentty.SetPaneSource(testPaneSource())
+	t.Cleanup(func() { zentty.SetPaneSource(nil) })
 	tests := []struct {
 		name, tool, status, agentTool, wantReason string
 		present                                   bool
@@ -121,7 +127,7 @@ func TestInterruptUsesFreshPaneAndOnlySendsEscapeWhenRunning(t *testing.T) {
 		{name: "starting", tool: "Claude", status: "starting", agentTool: "Claude", present: true, wantReason: "not-running"},
 		{name: "office state fallback", status: "", present: true, wantSend: true},
 		{name: "foreign tool", tool: "Claude", status: "running", agentTool: "Codex", present: true, wantReason: "not-in-zentty"},
-		{name: "missing pane", present: false, wantReason: "not-in-zentty"},
+		{name: "missing pane", present: false, wantReason: "zentty-failed"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,6 +189,8 @@ func TestInterruptUsesFreshPaneAndOnlySendsEscapeWhenRunning(t *testing.T) {
 }
 
 func TestInterruptTimeout(t *testing.T) {
+	zentty.SetPaneSource(testPaneSource())
+	t.Cleanup(func() { zentty.SetPaneSource(nil) })
 	home := t.TempDir()
 	cli := fakeZentty(t, home, filepath.Join(home, "panes.json"), filepath.Join(home, "send.args"), filepath.Join(home, "list.log"))
 	sid := "codex:timeout"
@@ -209,6 +217,8 @@ func TestInterruptTimeout(t *testing.T) {
 }
 
 func TestInterruptScreenReadTimeout(t *testing.T) {
+	zentty.SetPaneSource(testPaneSource())
+	t.Cleanup(func() { zentty.SetPaneSource(nil) })
 	home := t.TempDir()
 	cli := fakeZentty(t, home, filepath.Join(home, "panes.json"), filepath.Join(home, "send.args"), filepath.Join(home, "list.log"))
 	sid := "codex:read-timeout"
@@ -322,4 +332,15 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func testPaneSource() *zentty.PaneSource {
+	rows := map[string]zentty.PaneRecord{}
+	return &zentty.PaneSource{Get: func(id string) (zentty.PaneRecord, bool, error) { p, ok := rows[id]; return p, ok, nil }, List: func() ([]zentty.PaneRecord, error) {
+		out := []zentty.PaneRecord{}
+		for _, p := range rows {
+			out = append(out, p)
+		}
+		return out, nil
+	}, Put: func(p zentty.PaneRecord) error { rows[p.SessionID] = p; return nil }, Delete: func(id string) error { delete(rows, id); return nil }}
 }

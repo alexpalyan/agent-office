@@ -31,6 +31,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/server"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/stateclient"
 	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/alexpalyan/agent-office/web"
@@ -47,6 +48,22 @@ func prepareWorklaneCatalog(ctx context.Context, office *state.Office, catalog *
 	if restore != nil {
 		restore()
 	}
+}
+
+func setDBPaneSource(db *statedb.DB) {
+	zentty.SetPaneSource(db.PaneSource())
+}
+
+func setClientPaneSource(homeDir string) error {
+	client, err := stateclient.New(homeDir, 0)
+	if err != nil {
+		return err
+	}
+	if _, err = client.ListPanes("", ""); err != nil {
+		return err
+	}
+	zentty.SetPaneSource(client.PaneSource())
+	return nil
 }
 
 func main() {
@@ -327,6 +344,7 @@ func runStart(args []string) {
 		log.Fatalf("Failed to open state.db: %v", err)
 	}
 	defer stateDB.Close()
+	setDBPaneSource(stateDB)
 
 	recap, err := state.NewRecap(chatDB.Raw())
 	if err != nil {

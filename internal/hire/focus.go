@@ -49,7 +49,11 @@ func FindFocusedWorklane(ctx context.Context, officeHome string, lookPath func(s
 	}
 	cliDefault, _ := lookPath("zentty")
 	bySocket := make(map[string]string)
-	for _, record := range zentty.ReadPaneRecords(filepath.Join(officeHome, zentty.DirName)) {
+	records, err := zentty.ReadPaneRecords(filepath.Join(officeHome, zentty.DirName))
+	if err != nil {
+		return Focus{}, &FocusError{Code: err.Error()}
+	}
+	for _, record := range records {
 		if record.Socket == "" || !socketExists(record.Socket) {
 			continue
 		}

@@ -214,7 +214,7 @@ func TestHiredRunSurvivesServiceRestartAndMapsSession(t *testing.T) {
 	if !s.Acknowledge(Ready{LaunchID: launchID, PaneID: paneID, WorklaneID: worklaneID}) {
 		t.Fatal("ready was rejected")
 	}
-	if err := zentty.WritePane(home, zentty.PaneRecord{SessionID: "claude-session", Tool: "claude", PaneID: paneID, Token: strings.Repeat("a", 64), Socket: "/tmp/zentty.sock", WorklaneID: worklaneID, CLI: "/usr/bin/zentty"}); err != nil {
+	if err := writeTestPaneSource(home, zentty.PaneRecord{SessionID: "claude-session", Tool: "claude", PaneID: paneID, Token: strings.Repeat("a", 64), Socket: "/tmp/zentty.sock", WorklaneID: worklaneID, CLI: "/usr/bin/zentty"}); err != nil {
 		t.Fatal(err)
 	}
 	restarted := NewService(home, "/bin/office", 3434, Dependencies{LookPath: func(string) (string, error) { return "", os.ErrNotExist }})

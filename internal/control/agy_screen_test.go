@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 func TestParseAgyMenuFixtures(t *testing.T) {
@@ -60,6 +62,8 @@ func TestParseAgyMenuFixtures(t *testing.T) {
 }
 
 func TestInspectAndAnswerAgyMenu(t *testing.T) {
+	zentty.SetPaneSource(testPaneSource())
+	t.Cleanup(func() { zentty.SetPaneSource(nil) })
 	home := t.TempDir()
 	currentPath := filepath.Join(home, "screen.json")
 	selectedPath := filepath.Join(home, "selected.json")
@@ -131,6 +135,8 @@ func TestInspectAndAnswerAgyMenu(t *testing.T) {
 }
 
 func TestAnswerAgyMenuFailsClosedWhenMenuChanged(t *testing.T) {
+	zentty.SetPaneSource(testPaneSource())
+	t.Cleanup(func() { zentty.SetPaneSource(nil) })
 	home := t.TempDir()
 	cli := filepath.Join(home, "zentty")
 	currentPath := filepath.Join(home, "screen.json")

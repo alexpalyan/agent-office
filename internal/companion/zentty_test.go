@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +13,15 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/stateclient"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 func TestZenttyPanesLoopSendsOnlySessionIDsInitially(t *testing.T) {
 	home := t.TempDir()
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cli := filepath.Join(home, "zentty")
 	if err := os.WriteFile(cli, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '[{\"id\":%q}]'\n", "pn_12345678-1234-1234-1234-123456789abc")), 0o700); err != nil {
 		t.Fatal(err)
@@ -35,13 +40,21 @@ func TestZenttyPanesLoopSendsOnlySessionIDsInitially(t *testing.T) {
 	if err := os.WriteFile(record.Socket, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := zentty.WritePane(home, record); err != nil {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"panes": []statedb.Pane{{SessionID: record.SessionID, Tool: record.Tool, PaneID: record.PaneID, Token: record.Token, Socket: record.Socket, CLI: record.CLI}}})
+	}))
+	defer server.Close()
+	if err := auth.WriteClientConfig(home, auth.ClientConfig{Name: "work", URL: server.URL, Key: key}); err != nil {
 		t.Fatal(err)
 	}
 	runner := NewRunner(Config{HomeDir: home})
 	runner.sendCh = make(chan []byte, 2)
 	ctx, cancel := context.WithCancel(context.Background())
-	go runner.zenttyPanesLoop(ctx)
+	client, err := stateclient.New(home, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go runner.zenttyPanesLoop(ctx, client)
 	var raw []byte
 	select {
 	case raw = <-runner.sendCh:
@@ -200,7 +213,7 @@ func TestDeliverPromptSupportsAntigravityIdlePane(t *testing.T) {
 	}
 	t.Setenv("LIST_JSON", list)
 	t.Setenv("SENT", sent)
-	if err := zentty.WritePane(home, zentty.PaneRecord{
+	if err := writeCompanionTestPane(zentty.PaneRecord{
 		SessionID: "antigravity:conversation-2", Tool: "antigravity",
 		PaneID:     "pn_12345678-1234-1234-1234-123456789abc",
 		Token:      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -231,4 +244,17 @@ func TestDeliverPromptSupportsAntigravityIdlePane(t *testing.T) {
 	if _, err := os.Stat(sent); err != nil {
 		t.Fatalf("companion did not send to the idle test pane: %v", err)
 	}
+}
+
+var companionPaneRows = map[string]zentty.PaneRecord{}
+
+func writeCompanionTestPane(p zentty.PaneRecord) error {
+	zentty.SetPaneSource(&zentty.PaneSource{Get: func(id string) (zentty.PaneRecord, bool, error) { v, ok := companionPaneRows[id]; return v, ok, nil }, List: func() ([]zentty.PaneRecord, error) {
+		out := []zentty.PaneRecord{}
+		for _, v := range companionPaneRows {
+			out = append(out, v)
+		}
+		return out, nil
+	}, Put: func(v zentty.PaneRecord) error { companionPaneRows[v.SessionID] = v; return nil }, Delete: func(id string) error { delete(companionPaneRows, id); return nil }})
+	return zentty.WritePane("", p)
 }

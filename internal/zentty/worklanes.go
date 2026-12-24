@@ -169,7 +169,10 @@ func (c *WorklaneCatalog) Refresh(ctx context.Context) bool {
 		return rooms[i].ID < rooms[j].ID
 	})
 
-	records := ReadPaneRecords(filepath.Join(c.homeDir, DirName))
+	records, err := ReadPaneRecords(filepath.Join(c.homeDir, DirName))
+	if err != nil {
+		records = nil
+	}
 	bySession := make(map[string]string)
 	for _, record := range records {
 		if lane := paneLane[record.PaneID]; lane != "" {
@@ -213,15 +216,18 @@ func DiscoverSocketCLIs(officeHome string, lookPath func(string) (string, error)
 	if defaultCLI == "" {
 		defaultCLI = DefaultCLIPath
 	}
-	for _, record := range ReadPaneRecords(filepath.Join(officeHome, DirName)) {
-		if record.Socket == "" || !isZenttySocket(record.Socket) {
-			continue
+	records, err := ReadPaneRecords(filepath.Join(officeHome, DirName))
+	if err == nil {
+		for _, record := range records {
+			if record.Socket == "" || !isZenttySocket(record.Socket) {
+				continue
+			}
+			cli := record.CLI
+			if cli == "" {
+				cli = defaultCLI
+			}
+			bySocket[record.Socket] = socketInfo{cli: cli}
 		}
-		cli := record.CLI
-		if cli == "" {
-			cli = defaultCLI
-		}
-		bySocket[record.Socket] = socketInfo{cli: cli}
 	}
 	if userHome, err := os.UserHomeDir(); err == nil {
 		paths, _ := filepath.Glob(filepath.Join(userHome, ".config", "zentty", "run", "ipc-*", "zentty.sock"))

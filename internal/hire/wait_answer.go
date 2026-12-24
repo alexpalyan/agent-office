@@ -847,7 +847,11 @@ func knownPaneRecord(homeDir, pane, worklaneID string) bool {
 	if homeDir == "" || pane == "" || worklaneID == "" {
 		return false
 	}
-	for _, record := range zentty.ReadPaneRecords(filepath.Join(homeDir, zentty.DirName)) {
+	records, err := zentty.ReadPaneRecords(filepath.Join(homeDir, zentty.DirName))
+	if err != nil {
+		return false
+	}
+	for _, record := range records {
 		if record.PaneID == pane && record.WorklaneID == worklaneID {
 			return true
 		}
@@ -876,7 +880,10 @@ func sessionForPane(pane string) string {
 	if office == "" {
 		office = filepath.Join(home, ".agent-office")
 	}
-	records := zentty.ReadPaneRecords(filepath.Join(office, zentty.DirName))
+	records, err := zentty.ReadPaneRecords(filepath.Join(office, zentty.DirName))
+	if err != nil {
+		return ""
+	}
 	for _, r := range records {
 		if r.PaneID == pane {
 			return r.SessionID

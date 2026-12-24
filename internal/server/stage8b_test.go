@@ -598,7 +598,7 @@ func TestAntigravityPromptDispatchRequiresIdleControllablePane(t *testing.T) {
 			paneToken := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 			socket := filepath.Join(home, "ipc", "zentty.sock")
 			cli := writeServerFakeZentty(t, home, tc.status)
-			if err := zentty.WritePane(home, zentty.PaneRecord{
+			if err := writeTestPaneSource(home, zentty.PaneRecord{
 				SessionID: "antigravity:conversation-1", Tool: "antigravity", PaneID: paneID,
 				Token: paneToken, Socket: socket, WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", CLI: cli,
 			}); err != nil {

@@ -27,7 +27,13 @@ func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *http
 	if err := auth.WriteSecretFile(filepath.Join(home, auth.AuthTokenFile), tok); err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(handler)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/state/panes") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	c := NewClient(home, 3334)
 	c.BaseURL = ts.URL
 	return c, home, ts
@@ -35,34 +41,53 @@ func setupTestClient(t *testing.T, handler http.Handler) (*Client, string, *http
 
 func TestClaudeHookRecordsAndRemovesZenttyPane(t *testing.T) {
 	home := t.TempDir()
+	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var requests []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		ts := r.Header.Get("X-Office-Timestamp")
+		if r.Header.Get("X-Office-Signature") != SignBytes(token, r.Method, r.URL.RequestURI(), ts, body) {
+			http.Error(w, "bad signature", http.StatusUnauthorized)
+			return
+		}
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
 	t.Setenv("AGENT_OFFICE_RUN", "")
 	t.Setenv("ZENTTY_PANE_ID", "pn_12345678-1234-1234-1234-123456789abc")
 	t.Setenv("ZENTTY_PANE_TOKEN", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	t.Setenv("ZENTTY_INSTANCE_SOCKET", filepath.Join(home, "ipc", "zentty.sock"))
 	t.Setenv("ZENTTY_CLI_BIN", filepath.Join(home, "zentty"))
-	c := &Client{HomeDir: home}
+	c := &Client{HomeDir: home, BaseURL: ts.URL, Token: token, HTTP: ts.Client()}
 	input := `{"session_id":"claude-s1","hook_event_name":"SessionStart"}`
 	RunClaude(c, strings.NewReader(input), &bytes.Buffer{})
-	name, err := zentty.SessionFileName("claude-s1")
-	if err != nil {
-		t.Fatal(err)
+	if len(requests) < 1 || requests[0] != "POST /state/panes" {
+		t.Fatalf("start requests=%v", requests)
 	}
-	path := filepath.Join(home, zentty.DirName, name)
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("pane record missing: %v", err)
+	if _, err := os.Stat(filepath.Join(home, zentty.DirName)); !os.IsNotExist(err) {
+		t.Fatalf("hook created legacy pane files: %v", err)
 	}
-	before := info.ModTime()
-	RunClaude(c, strings.NewReader(input), &bytes.Buffer{})
-	info, err = os.Stat(path)
-	if err != nil || !info.ModTime().Equal(before) {
-		t.Fatalf("same hook event rewrote pane record: info=%v err=%v", info, err)
-	}
-	// SessionEnd cleanup does not depend on metadata still being present.
 	t.Setenv("ZENTTY_PANE_TOKEN", "")
 	RunClaude(c, strings.NewReader(`{"session_id":"claude-s1","hook_event_name":"SessionEnd"}`), &bytes.Buffer{})
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("pane record remains after SessionEnd: %v", err)
+	if len(requests) < 3 || requests[2] != "DELETE /state/panes/claude-s1" {
+		t.Fatalf("end requests=%v", requests)
+	}
+}
+
+func TestPaneHookRetriesAfterServerUnavailable(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "pn_12345678-1234-1234-1234-123456789abc")
+	t.Setenv("ZENTTY_PANE_TOKEN", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", "/tmp/zentty.sock")
+	called := false
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true; w.WriteHeader(http.StatusNoContent) }))
+	defer ts.Close()
+	c := &Client{BaseURL: "http://127.0.0.1:1", Token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Timeout: 10 * time.Millisecond}
+	updateZenttyPane(c, "claude-retry", "claude", false)
+	c.BaseURL = ts.URL
+	updateZenttyPane(c, "claude-retry", "claude", false)
+	if !called {
+		t.Fatal("later hook event did not retry pane registration")
 	}
 }
 
@@ -163,24 +188,36 @@ func quoteJSON(value string) string {
 
 func TestCodexRelayRecordsNamespacedSessionOnlyWithValidZenttyEnv(t *testing.T) {
 	home := t.TempDir()
+	var sessions []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/state/panes" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var p struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		sessions = append(sessions, p.SessionID)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
 	t.Setenv("AGENT_OFFICE_RUN", "")
 	t.Setenv("ZENTTY_PANE_ID", "pn_12345678-1234-1234-1234-123456789abc")
 	t.Setenv("ZENTTY_PANE_TOKEN", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	t.Setenv("ZENTTY_INSTANCE_SOCKET", filepath.Join(home, "ipc", "zentty.sock"))
 	t.Setenv("ZENTTY_CLI_BIN", "")
-	c := &Client{HomeDir: home}
+	c := &Client{HomeDir: home, BaseURL: ts.URL, Token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", HTTP: ts.Client()}
 	RunRelay(c, "codex", "PostToolUse", strings.NewReader(`{"session_id":"cx1"}`), &bytes.Buffer{})
-	name, _ := zentty.SessionFileName("codex:cx1")
-	if _, err := os.Stat(filepath.Join(home, zentty.DirName, name)); err != nil {
-		t.Fatalf("Codex pane record missing: %v", err)
+	if len(sessions) != 1 || sessions[0] != "codex:cx1" {
+		t.Fatalf("pane requests=%v", sessions)
 	}
 	t.Setenv("ZENTTY_INSTANCE_SOCKET", "relative/zentty.sock")
 	badHome := t.TempDir()
 	c.HomeDir = badHome
 	RunRelay(c, "codex", "PostToolUse", strings.NewReader(`{"session_id":"cx2"}`), &bytes.Buffer{})
-	badName, _ := zentty.SessionFileName("codex:cx2")
-	if _, err := os.Stat(filepath.Join(badHome, zentty.DirName, badName)); !os.IsNotExist(err) {
-		t.Fatalf("invalid socket wrote a pane record: %v", err)
+	if len(sessions) != 1 {
+		t.Fatalf("invalid socket sent pane request: %v", sessions)
 	}
 }
 
@@ -718,6 +755,10 @@ func TestClaudeHookReadsPIDFromRegistryNotParent(t *testing.T) {
 
 	var gotEvents []map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/state/panes") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		var ev map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&ev)
 		gotEvents = append(gotEvents, ev)
@@ -825,6 +866,10 @@ func TestCodexStopPromptDeliverySecurityAndFormat(t *testing.T) {
 
 	// 1. Valid proof -> exact Codex Stop JSON {"decision":"block","reason":"..."}.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/state/panes") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.URL.Path != "/hook/codex" || r.URL.Query().Get("event") != "Stop" || r.URL.Query().Get("claim") != "1" {
 			t.Fatalf("unexpected request: %s", r.URL.String())
 		}
