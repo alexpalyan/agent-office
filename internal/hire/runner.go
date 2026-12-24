@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -73,7 +74,9 @@ func RunLocal(homeDir, launchID string) error {
 		return errors.New("could not enter working directory")
 	}
 	if launch.Title != "" {
-		_ = renameOwnPane(launch.Title)
+		if err := renameOwnPane(launch.Title); err != nil {
+			log.Printf("[hire-run] could not rename pane to %q: %v", launch.Title, err)
+		}
 	}
 	program, args, extraEnv, err := prepareAgentLaunch(homeDir, launchID, launch)
 	if err != nil {

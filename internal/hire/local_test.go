@@ -3,6 +3,8 @@ package hire
 import (
 	"bytes"
 	"context"
+	"errors"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -173,7 +175,7 @@ func TestStartLocalUsesSplitStubAndReadyFile(t *testing.T) {
 	if started.PaneID != "pn_abcdef01-2345-6789-abcd-ef0123456789" || started.WorklaneID != wl {
 		t.Fatalf("started %#v", started)
 	}
-	if len(splitArgs) < 12 || splitArgs[0] != "split" || splitArgs[1] != "right" || splitArgs[len(splitArgs)-3] != "--port" || splitArgs[len(splitArgs)-1] != started.LaunchID {
+	if len(splitArgs) < 12 || splitArgs[0] != "split" || splitArgs[1] != "right" || splitArgs[len(splitArgs)-2] != "--local" || splitArgs[len(splitArgs)-1] != started.LaunchID {
 		t.Fatalf("split args %q", splitArgs)
 	}
 	if captured.CWD != cwd || captured.Title != "Worker" || !reflect.DeepEqual(captured.AgentArgs, []string{"--permission-mode", "acceptEdits"}) {
@@ -211,6 +213,16 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 	setupHireTestState(t, home)
 	cwd := t.TempDir()
 	binDir := t.TempDir()
+	socketDir, err := os.MkdirTemp("/tmp", "ao-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(socketDir)
+	socket, err := net.Listen("unix", filepath.Join(socketDir, "zentty.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
 	logPath := filepath.Join(t.TempDir(), "agent.log")
 	cliLog := filepath.Join(t.TempDir(), "zentty.log")
 	agent := filepath.Join(binDir, "claude")
@@ -218,11 +230,7 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli := filepath.Join(binDir, "zentty")
-	if err := os.WriteFile(cli, []byte("#!/bin/sh\nprintf 'args=%s|pane=%s|token=%s|socket=%s\\n' \"$*\" \"$ZENTTY_PANE_ID\" \"$ZENTTY_PANE_TOKEN\" \"$ZENTTY_INSTANCE_SOCKET\" >> \"$ZENTTY_TEST_LOG\"\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	id := strings.Repeat("a", 32)
-	if err := writePaneLaunchForTest(t, home, id, launchFile{Agent: "claude", Model: "default", Effort: "default", Role: "developer role", Task: "work", CWD: cwd, Title: "Worker", CreatedAt: time.Now().UTC()}, "wl_01234567-89ab-cdef-0123-456789abcdef"); err != nil {
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nif [ \"$1 $2\" = \"pane rename\" ]; then exit 23; fi\nprintf 'args=%s|pane=%s|token=%s|socket=%s\\n' \"$*\" \"$ZENTTY_PANE_ID\" \"$ZENTTY_PANE_TOKEN\" \"$ZENTTY_INSTANCE_SOCKET\" >> \"$ZENTTY_TEST_LOG\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
@@ -235,9 +243,34 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "pn_01234567-89ab-cdef-0123-456789abcdef")
 	t.Setenv("ZENTTY_PANE_TOKEN", strings.Repeat("a", 64))
 	t.Setenv("ZENTTY_WORKLANE_ID", "wl_01234567-89ab-cdef-0123-456789abcdef")
-	t.Setenv("ZENTTY_INSTANCE_SOCKET", "/tmp/test-zentty.sock")
-	if err := RunLocal(home, id); err != nil {
+	t.Setenv("ZENTTY_INSTANCE_SOCKET", socket.Addr().String())
+	const pane = "pn_01234567-89ab-cdef-0123-456789abcdef"
+	const wl = "wl_01234567-89ab-cdef-0123-456789abcdef"
+	var splitArgs []string
+	svc := NewService(home, "/bin/agent-office", 3434, Dependencies{
+		LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
+		Split: func(_ context.Context, _ string, _ []string, args []string) error {
+			splitArgs = append([]string(nil), args...)
+			if args[len(args)-2] != "--local" {
+				return errors.New("local hire-run mode was not selected")
+			}
+			return RunLocal(home, args[len(args)-1])
+		},
+	})
+	env := []string{"PATH=" + binDir, "ZENTTY_PANE_ID=" + pane, "ZENTTY_PANE_TOKEN=" + strings.Repeat("a", 64), "ZENTTY_WORKLANE_ID=" + wl, "ZENTTY_INSTANCE_SOCKET=" + socket.Addr().String()}
+	var hireRunLog strings.Builder
+	previousLogWriter := log.Writer()
+	log.SetOutput(&hireRunLog)
+	defer log.SetOutput(previousLogWriter)
+	started, err := svc.StartLocal(context.Background(), Request{Agent: "claude", Model: "default", Effort: "default", Role: "developer", Task: "work", WorklaneID: wl}, cwd, "Worker", env)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if started.LaunchID == "" || len(splitArgs) < 3 || splitArgs[len(splitArgs)-2] != "--local" {
+		t.Fatalf("CLI hire did not use local runner: launch=%#v args=%q", started, splitArgs)
+	}
+	if !strings.Contains(hireRunLog.String(), "[hire-run] could not rename pane to \"Worker\": exit status 23") {
+		t.Fatalf("rename failure was not logged: %q", hireRunLog.String())
 	}
 	got, err := os.ReadFile(logPath)
 	if err != nil {
@@ -251,7 +284,7 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(renames), "args=pane rename Worker|pane=pn_01234567-89ab-cdef-0123-456789abcdef|token="+strings.Repeat("a", 64)+"|socket=/tmp/test-zentty.sock") || !strings.Contains(string(renames), "args=pane close") {
+	if !strings.Contains(string(renames), "args=pane close") {
 		t.Fatalf("rename/close calls %q", renames)
 	}
 	for _, dir := range []string{filepath.Join(home, "hire"), filepath.Join(home, "hired")} {

@@ -249,7 +249,7 @@ func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string
 	if err = client.CreateLaunch(stateLaunch); err != nil {
 		return Started{}, err
 	}
-	args := []string{"split", "right", "--pane-id", paneID, "--worklane-id", worklaneID, "--pane-token", paneToken, "--", s.binary, "hire-run", "--home", s.homeDir, "--port", strconv.Itoa(s.port), id}
+	args := []string{"split", "right", "--pane-id", paneID, "--worklane-id", worklaneID, "--pane-token", paneToken, "--", s.binary, "hire-run", "--home", s.homeDir, "--local", id}
 	if err := s.deps.Split(ctx, cli, zentty.CommandEnv(socket), args); err != nil {
 		_ = client.DeleteLaunch(id)
 		return Started{}, errors.New("split-failed")
