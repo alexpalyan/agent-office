@@ -3,7 +3,6 @@ package hire
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -141,7 +140,7 @@ func TestWaitForLocalReadyFailureRemovesLaunchAndReady(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			id := strings.Repeat("b", 32)
-			if err := writeLocalLaunch(home, id, launchFile{Agent: "claude", Model: "default", Effort: "default", Role: "role", CreatedAt: time.Now().UTC()}); err != nil {
+			if err := WriteLegacyLaunch(home, id, launchFile{Agent: "claude", Model: "default", Effort: "default", Role: "role", CreatedAt: time.Now().UTC()}); err != nil {
 				t.Fatal(err)
 			}
 			ready := filepath.Join(home, "hire", id+".ready")
@@ -153,7 +152,7 @@ func TestWaitForLocalReadyFailureRemovesLaunchAndReady(t *testing.T) {
 				cancel()
 			}
 			defer cancel()
-			if _, err := waitForLocalReady(ctx, home, id, "wl_01234567-89ab-cdef-0123-456789abcdef", tc.timeout); err == nil || err.Error() != "launch-timeout" {
+			if _, err := waitForLegacyReady(ctx, home, id, "wl_01234567-89ab-cdef-0123-456789abcdef", tc.timeout); err == nil || err.Error() != "launch-timeout" {
 				t.Fatalf("wait result: %v", err)
 			}
 			for _, path := range []string{filepath.Join(home, "hire", id+".json"), ready} {
@@ -167,6 +166,7 @@ func TestWaitForLocalReadyFailureRemovesLaunchAndReady(t *testing.T) {
 
 func TestStartLocalUsesSplitStubAndReadyFile(t *testing.T) {
 	home := t.TempDir()
+	setupHireTestState(t, home)
 	cwd := t.TempDir()
 	socketDir, err := os.MkdirTemp("/tmp", "ao-")
 	if err != nil {
@@ -182,13 +182,23 @@ func TestStartLocalUsesSplitStubAndReadyFile(t *testing.T) {
 	const wl = "wl_01234567-89ab-cdef-0123-456789abcdef"
 	const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	var splitArgs []string
+	var captured launchFile
 	s := NewService(home, "/bin/agent-office", 3434, Dependencies{
 		LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
 		Now:      func() time.Time { return time.Now() },
 		Split: func(_ context.Context, _ string, _ []string, args []string) error {
 			splitArgs = append([]string(nil), args...)
 			id := args[len(args)-1]
-			return writeReady(home, id, "pn_abcdef01-2345-6789-abcd-ef0123456789")
+			client, _ := hiredStateClient(home)
+			stored, err := client.ClaimLaunch(id)
+			if err != nil {
+				return err
+			}
+			captured, err = launchFromState(stored)
+			if err != nil {
+				return err
+			}
+			return client.ReadyLaunch(id, "pn_abcdef01-2345-6789-abcd-ef0123456789")
 		},
 	})
 	req := Request{Agent: "claude", Model: "default", Effort: "default", Role: "developer", Task: "hello", WorklaneID: wl}
@@ -199,25 +209,16 @@ func TestStartLocalUsesSplitStubAndReadyFile(t *testing.T) {
 	if started.PaneID != "pn_abcdef01-2345-6789-abcd-ef0123456789" || started.WorklaneID != wl {
 		t.Fatalf("started %#v", started)
 	}
-	if len(splitArgs) < 12 || splitArgs[0] != "split" || splitArgs[1] != "right" || splitArgs[len(splitArgs)-2] != "--local" {
+	if len(splitArgs) < 12 || splitArgs[0] != "split" || splitArgs[1] != "right" || splitArgs[len(splitArgs)-3] != "--port" || splitArgs[len(splitArgs)-1] != started.LaunchID {
 		t.Fatalf("split args %q", splitArgs)
 	}
-	data, err := os.ReadFile(filepath.Join(home, "hire", started.LaunchID+".json"))
-	if err != nil {
-		t.Fatal(err)
+	if captured.CWD != cwd || captured.Title != "Worker" || !reflect.DeepEqual(captured.AgentArgs, []string{"--permission-mode", "acceptEdits"}) {
+		t.Fatalf("local launch missing cwd/title: %#v", captured)
 	}
-	var launch launchFile
-	if err := json.Unmarshal(data, &launch); err != nil {
-		t.Fatal(err)
-	}
-	if launch.CWD != cwd || launch.Title != "Worker" || !reflect.DeepEqual(launch.AgentArgs, []string{"--permission-mode", "acceptEdits"}) {
-		t.Fatalf("local launch missing cwd/title: %#v", launch)
-	}
-	if _, err := ConsumeLaunch(home, started.LaunchID, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(home, "hire", started.LaunchID+".ready")); !os.IsNotExist(err) {
-		t.Fatalf("ready file not cleaned: %v", err)
+	for _, dir := range []string{filepath.Join(home, "hire"), filepath.Join(home, "hired")} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("legacy launch directory %q exists: %v", dir, err)
+		}
 	}
 }
 
@@ -243,6 +244,7 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 	}
 	defer os.Chdir(old)
 	home := t.TempDir()
+	setupHireTestState(t, home)
 	cwd := t.TempDir()
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "agent.log")
@@ -256,7 +258,7 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := strings.Repeat("a", 32)
-	if err := writeLocalLaunch(home, id, launchFile{Agent: "claude", Model: "default", Effort: "default", Role: "developer role", Task: "work", CWD: cwd, Title: "Worker", CreatedAt: time.Now().UTC()}); err != nil {
+	if err := writePaneLaunchForTest(t, home, id, launchFile{Agent: "claude", Model: "default", Effort: "default", Role: "developer role", Task: "work", CWD: cwd, Title: "Worker", CreatedAt: time.Now().UTC()}, "wl_01234567-89ab-cdef-0123-456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
@@ -287,5 +289,10 @@ func TestRunLocalChangesDirectorySetsHiredAndRenames(t *testing.T) {
 	}
 	if !strings.Contains(string(renames), "args=pane rename Worker|pane=pn_01234567-89ab-cdef-0123-456789abcdef|token="+strings.Repeat("a", 64)+"|socket=/tmp/test-zentty.sock") || !strings.Contains(string(renames), "args=pane close") {
 		t.Fatalf("rename/close calls %q", renames)
+	}
+	for _, dir := range []string{filepath.Join(home, "hire"), filepath.Join(home, "hired")} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("legacy launch directory %q exists: %v", dir, err)
+		}
 	}
 }

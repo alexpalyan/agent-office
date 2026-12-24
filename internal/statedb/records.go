@@ -71,9 +71,11 @@ type Hired struct {
 	Origin         string `json:"origin"`
 }
 type HiredPatch struct {
-	TranscriptPath *string
-	LastAnswerAt   *int64
-	DismissingAt   *int64
+	TranscriptPath    *string
+	LastAnswerAt      *int64
+	DismissingAt      *int64
+	ClearLastAnswerAt bool
+	ClearDismissingAt bool
 }
 
 const hiredCols = `pane_id,launch_id,agent,worklane_id,pid,agent_pid,boot_time,created_at,transcript_path,last_answer_at,dismissing_at,origin`
@@ -90,14 +92,40 @@ func (d *DB) PutHired(h Hired) error {
 	if h.CreatedAt == 0 {
 		h.CreatedAt = nowMS()
 	}
-	_, e := d.sql.Exec(`INSERT INTO hired(`+hiredCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pane_id) DO UPDATE SET launch_id=excluded.launch_id,agent=excluded.agent,worklane_id=excluded.worklane_id,pid=excluded.pid,agent_pid=excluded.agent_pid,boot_time=excluded.boot_time,created_at=excluded.created_at,transcript_path=excluded.transcript_path,last_answer_at=excluded.last_answer_at,dismissing_at=excluded.dismissing_at,origin=excluded.origin`, h.PaneID, h.LaunchID, h.Agent, h.WorklaneID, h.PID, h.AgentPID, h.BootTime, h.CreatedAt, h.TranscriptPath, h.LastAnswerAt, h.DismissingAt, h.Origin)
+	res, e := d.sql.Exec(`INSERT INTO hired(`+hiredCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pane_id) DO UPDATE SET launch_id=excluded.launch_id,agent=excluded.agent,worklane_id=excluded.worklane_id,pid=excluded.pid,agent_pid=excluded.agent_pid,boot_time=excluded.boot_time,created_at=excluded.created_at,transcript_path=excluded.transcript_path,last_answer_at=excluded.last_answer_at,dismissing_at=excluded.dismissing_at WHERE hired.origin=excluded.origin`, h.PaneID, h.LaunchID, h.Agent, h.WorklaneID, h.PID, h.AgentPID, h.BootTime, h.CreatedAt, h.TranscriptPath, h.LastAnswerAt, h.DismissingAt, h.Origin)
+	if e != nil {
+		return e
+	}
+	n, e := res.RowsAffected()
+	if e == nil && n == 0 {
+		return ErrConflict
+	}
 	return e
 }
 func (d *DB) GetHired(paneID string) (*Hired, error) {
 	return scanHired(d.sql.QueryRow(`SELECT `+hiredCols+` FROM hired WHERE pane_id=?`, paneID))
 }
+func (d *DB) GetHiredForOrigin(origin, paneID string) (*Hired, error) {
+	return scanHired(d.sql.QueryRow(`SELECT `+hiredCols+` FROM hired WHERE pane_id=? AND origin=?`, paneID, origin))
+}
 func (d *DB) ListHired(origin, worklaneID string) ([]Hired, error) {
 	rows, e := d.sql.Query(`SELECT `+hiredCols+` FROM hired WHERE origin=? AND (?='' OR worklane_id=?) ORDER BY created_at`, origin, worklaneID, worklaneID)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []Hired{}
+	for rows.Next() {
+		h, e := scanHired(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, *h)
+	}
+	return out, rows.Err()
+}
+func (d *DB) ListAllHired(worklaneID string) ([]Hired, error) {
+	rows, e := d.sql.Query(`SELECT `+hiredCols+` FROM hired WHERE (?='' OR worklane_id=?) ORDER BY created_at`, worklaneID, worklaneID)
 	if e != nil {
 		return nil, e
 	}
@@ -116,8 +144,38 @@ func (d *DB) DeleteHired(paneID string) error {
 	_, e := d.sql.Exec(`DELETE FROM hired WHERE pane_id=?`, paneID)
 	return e
 }
+func (d *DB) DeleteHiredForOrigin(origin, paneID string) (bool, error) {
+	res, err := d.sql.Exec(`DELETE FROM hired WHERE pane_id=? AND origin=?`, paneID, origin)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+func (d *DB) DeleteHiredByPane(paneID string) (bool, error) {
+	res, err := d.sql.Exec(`DELETE FROM hired WHERE pane_id=?`, paneID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
 func (d *DB) UpdateHired(paneID string, expectedAgentPID int, patch HiredPatch) error {
-	res, e := d.sql.Exec(`UPDATE hired SET transcript_path=COALESCE(?,transcript_path),last_answer_at=COALESCE(?,last_answer_at),dismissing_at=COALESCE(?,dismissing_at) WHERE pane_id=? AND agent_pid=?`, patch.TranscriptPath, patch.LastAnswerAt, patch.DismissingAt, paneID, expectedAgentPID)
+	return d.UpdateHiredForOrigin("", paneID, expectedAgentPID, patch)
+}
+func (d *DB) UpdateHiredForOrigin(origin, paneID string, expectedAgentPID int, patch HiredPatch) error {
+	res, e := d.sql.Exec(`UPDATE hired SET transcript_path=COALESCE(?,transcript_path),last_answer_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,last_answer_at) END,dismissing_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,dismissing_at) END WHERE pane_id=? AND agent_pid=? AND origin=?`, patch.TranscriptPath, patch.ClearLastAnswerAt, patch.LastAnswerAt, patch.ClearDismissingAt, patch.DismissingAt, paneID, expectedAgentPID, origin)
+	if e != nil {
+		return e
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+func (d *DB) UpdateHiredByPane(paneID string, expectedAgentPID int, patch HiredPatch) error {
+	res, e := d.sql.Exec(`UPDATE hired SET transcript_path=COALESCE(?,transcript_path),last_answer_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,last_answer_at) END,dismissing_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,dismissing_at) END WHERE pane_id=? AND agent_pid=?`, patch.TranscriptPath, patch.ClearLastAnswerAt, patch.LastAnswerAt, patch.ClearDismissingAt, patch.DismissingAt, paneID, expectedAgentPID)
 	if e != nil {
 		return e
 	}
@@ -143,13 +201,17 @@ type Launch struct {
 	ReadyPaneID   string `json:"readyPaneId"`
 	ReadyAt       *int64 `json:"readyAt,omitempty"`
 	State         string `json:"state"`
+	Origin        string `json:"origin,omitempty"`
+	ClaimedAt     *int64 `json:"claimedAt,omitempty"`
+	CWD           string `json:"cwd,omitempty"`
+	Title         string `json:"title,omitempty"`
 }
 
-const launchCols = `launch_id,agent,model,effort,role_prompt,agent_args_json,task,bin_path,worklane_id,requested_by,created_at,ready_pane_id,ready_at,state`
+const launchCols = `launch_id,agent,model,effort,role_prompt,agent_args_json,task,bin_path,worklane_id,requested_by,created_at,ready_pane_id,ready_at,state,origin,claimed_at,cwd,title`
 
 func scanLaunch(r interface{ Scan(...any) error }) (*Launch, error) {
 	var l Launch
-	e := r.Scan(&l.LaunchID, &l.Agent, &l.Model, &l.Effort, &l.RolePrompt, &l.AgentArgsJSON, &l.Task, &l.BinPath, &l.WorklaneID, &l.RequestedBy, &l.CreatedAt, &l.ReadyPaneID, &l.ReadyAt, &l.State)
+	e := r.Scan(&l.LaunchID, &l.Agent, &l.Model, &l.Effort, &l.RolePrompt, &l.AgentArgsJSON, &l.Task, &l.BinPath, &l.WorklaneID, &l.RequestedBy, &l.CreatedAt, &l.ReadyPaneID, &l.ReadyAt, &l.State, &l.Origin, &l.ClaimedAt, &l.CWD, &l.Title)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -165,11 +227,21 @@ func (d *DB) PutLaunch(l Launch) error {
 	if l.State == "" {
 		l.State = "pending"
 	}
-	_, e := d.sql.Exec(`INSERT INTO launches(`+launchCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(launch_id) DO UPDATE SET agent=excluded.agent,model=excluded.model,effort=excluded.effort,role_prompt=excluded.role_prompt,agent_args_json=excluded.agent_args_json,task=excluded.task,bin_path=excluded.bin_path,worklane_id=excluded.worklane_id,requested_by=excluded.requested_by`, l.LaunchID, l.Agent, l.Model, l.Effort, l.RolePrompt, l.AgentArgsJSON, l.Task, l.BinPath, l.WorklaneID, l.RequestedBy, l.CreatedAt, l.ReadyPaneID, l.ReadyAt, l.State)
+	res, e := d.sql.Exec(`INSERT INTO launches(`+launchCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(launch_id) DO UPDATE SET agent=excluded.agent,model=excluded.model,effort=excluded.effort,role_prompt=excluded.role_prompt,agent_args_json=excluded.agent_args_json,task=excluded.task,bin_path=excluded.bin_path,worklane_id=excluded.worklane_id,requested_by=excluded.requested_by,cwd=excluded.cwd,title=excluded.title WHERE launches.origin=excluded.origin AND launches.state='pending' AND launches.claimed_at IS NULL`, l.LaunchID, l.Agent, l.Model, l.Effort, l.RolePrompt, l.AgentArgsJSON, l.Task, l.BinPath, l.WorklaneID, l.RequestedBy, l.CreatedAt, l.ReadyPaneID, l.ReadyAt, l.State, l.Origin, l.ClaimedAt, l.CWD, l.Title)
+	if e != nil {
+		return e
+	}
+	n, e := res.RowsAffected()
+	if e == nil && n == 0 {
+		return ErrConflict
+	}
 	return e
 }
 func (d *DB) GetLaunch(id string) (*Launch, error) {
 	return scanLaunch(d.sql.QueryRow(`SELECT `+launchCols+` FROM launches WHERE launch_id=?`, id))
+}
+func (d *DB) GetLaunchForOrigin(origin, id string) (*Launch, error) {
+	return scanLaunch(d.sql.QueryRow(`SELECT `+launchCols+` FROM launches WHERE launch_id=? AND origin=?`, id, origin))
 }
 func (d *DB) ListLaunches(state string) ([]Launch, error) {
 	rows, e := d.sql.Query(`SELECT `+launchCols+` FROM launches WHERE (?='' OR state=?) ORDER BY created_at`, state, state)
@@ -191,7 +263,18 @@ func (d *DB) DeleteLaunch(id string) error {
 	_, e := d.sql.Exec(`DELETE FROM launches WHERE launch_id=?`, id)
 	return e
 }
+func (d *DB) DeleteLaunchForOrigin(origin, id string) (bool, error) {
+	res, err := d.sql.Exec(`DELETE FROM launches WHERE launch_id=? AND origin=?`, id, origin)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
 func (d *DB) TransitionLaunch(id, state, paneID string) (bool, error) {
+	return d.TransitionLaunchForOrigin("", id, state, paneID)
+}
+func (d *DB) TransitionLaunchForOrigin(origin, id, state, paneID string) (bool, error) {
 	if state != "ready" && state != "failed" && state != "expired" {
 		return false, fmt.Errorf("invalid launch state %q", state)
 	}
@@ -199,12 +282,55 @@ func (d *DB) TransitionLaunch(id, state, paneID string) (bool, error) {
 	if state == "ready" {
 		ready = nowMS()
 	}
-	res, e := d.sql.Exec(`UPDATE launches SET state=?,ready_pane_id=?,ready_at=? WHERE launch_id=? AND state='pending'`, state, paneID, ready, id)
+	res, e := d.sql.Exec(`UPDATE launches SET state=?,ready_pane_id=?,ready_at=? WHERE launch_id=? AND origin=? AND state='pending'`, state, paneID, ready, id, origin)
 	if e != nil {
 		return false, e
 	}
 	n, _ := res.RowsAffected()
 	return n == 1, nil
+}
+
+// ClaimLaunch atomically returns a pending launch to exactly one caller.
+func (d *DB) ClaimLaunch(origin, id string, now time.Time, ttl time.Duration) (*Launch, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	launch, err := scanLaunch(tx.QueryRow(`SELECT `+launchCols+` FROM launches WHERE launch_id=? AND origin=?`, id, origin))
+	if err != nil {
+		return nil, err
+	}
+	if launch.State != "pending" || launch.ClaimedAt != nil {
+		return nil, ErrConflict
+	}
+	if ttl > 0 && (now.UnixMilli() < launch.CreatedAt || now.Sub(time.UnixMilli(launch.CreatedAt)) > ttl) {
+		_, err = tx.Exec(`UPDATE launches SET state='expired' WHERE launch_id=? AND origin=? AND state='pending' AND claimed_at IS NULL`, id, origin)
+		if err != nil {
+			return nil, err
+		}
+		if err = tx.Commit(); err != nil {
+			return nil, err
+		}
+		return nil, ErrExpired
+	}
+	claimedAt := now.UTC().UnixMilli()
+	res, err := tx.Exec(`UPDATE launches SET claimed_at=? WHERE launch_id=? AND origin=? AND state='pending' AND claimed_at IS NULL`, claimedAt, id, origin)
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 {
+		return nil, ErrConflict
+	}
+	launch.ClaimedAt = &claimedAt
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return launch, nil
 }
 
 type Prompt struct {

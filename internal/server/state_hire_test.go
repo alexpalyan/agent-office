@@ -1,0 +1,157 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/config"
+	"github.com/alexpalyan/agent-office/internal/hook"
+	"github.com/alexpalyan/agent-office/internal/i18n"
+	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/stateclient"
+	"github.com/alexpalyan/agent-office/internal/statedb"
+	"github.com/alexpalyan/agent-office/web"
+)
+
+func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewClientStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := store.CreatePairing("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientRecord, err := store.Join(pair.Code, tokens.OfficeToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Clients: store, Office: state.NewOffice(20, i18n.NewStore(web.Locales, "locales"), nil, nil), StateDB: db})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	clientHome := t.TempDir()
+	if err := auth.WriteClientConfig(clientHome, auth.ClientConfig{Name: clientRecord.Name, URL: ts.URL, Key: clientRecord.Key}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := stateclient.New(clientHome, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &hook.Client{BaseURL: ts.URL, Token: tokens.OfficeToken}
+	requesterPane := "pn_87654321-4321-4321-4321-cba987654321"
+	if err := db.PutHired(statedb.Hired{PaneID: requesterPane, Agent: "claude", WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", PID: 100, AgentPID: 101, BootTime: 100, CreatedAt: time.Now().UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	deniedLaunch := statedb.Launch{LaunchID: "00000000000000000000000000000000", Agent: "claude", Model: "default", RolePrompt: "role", Task: "blocked", WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", RequestedBy: requesterPane}
+	deniedBody, _ := json.Marshal(deniedLaunch)
+	status, _, err := owner.DoSigned(http.MethodPost, "/state/launches", deniedBody, time.Second)
+	if err != nil || status != http.StatusForbidden {
+		t.Fatalf("hired requester status=%d err=%v", status, err)
+	}
+	launch := statedb.Launch{LaunchID: "11111111111111111111111111111111", Agent: "claude", Model: "default", RolePrompt: "role", Task: "private task", WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", RequestedBy: "pn_11111111-1111-1111-1111-111111111111", State: "pending"}
+	launchBody, _ := json.Marshal(launch)
+	status, _, err = owner.DoSigned(http.MethodPost, "/state/launches", launchBody, time.Second)
+	if err != nil || status != http.StatusNoContent {
+		t.Fatalf("create launch status=%d err=%v", status, err)
+	}
+	if _, err := db.GetLaunch(launch.LaunchID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ClaimLaunch(launch.LaunchID); err == nil {
+		t.Fatal("client claimed the owner's launch")
+	}
+	claim, _, err := owner.DoSigned(http.MethodPost, "/state/launches/"+launch.LaunchID+"/claim", nil, time.Second)
+	if err != nil || claim != http.StatusOK {
+		t.Fatalf("owner claim status=%d err=%v", claim, err)
+	}
+	if _, err := client.ClaimLaunch(launch.LaunchID); err == nil {
+		t.Fatal("second claim succeeded")
+	}
+	paneID := "pn_12345678-1234-1234-1234-123456789abc"
+	recordBody, _ := json.Marshal(statedb.Hired{PaneID: paneID, LaunchID: launch.LaunchID, Agent: "claude", WorklaneID: launch.WorklaneID, PID: 100, AgentPID: 101, BootTime: 100, CreatedAt: time.Now().UnixMilli()})
+	status, _, err = owner.DoSigned(http.MethodPost, "/state/hired", recordBody, time.Second)
+	if err != nil || status != http.StatusNoContent {
+		t.Fatalf("hired write status=%d err=%v", status, err)
+	}
+	readyBody, _ := json.Marshal(map[string]string{"paneId": paneID})
+	status, _, err = owner.DoSigned(http.MethodPost, "/state/launches/"+launch.LaunchID+"/ready", readyBody, time.Second)
+	if err != nil || status != http.StatusNoContent {
+		t.Fatalf("ready status=%d err=%v", status, err)
+	}
+	if err := ownerHiredPatch(t, owner, paneID, 101, 1735000000000); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := db.GetHired(paneID)
+	if err != nil || stored.LastAnswerAt == nil || *stored.LastAnswerAt != 1735000000000 {
+		t.Fatalf("stored hired=%+v err=%v", stored, err)
+	}
+	conflictStatus, _, err := owner.DoSigned(http.MethodPatch, "/state/hired/"+paneID, []byte(`{"expectedAgentPid":999,"lastAnswerAt":1735000000001}`), time.Second)
+	if err != nil || conflictStatus != http.StatusConflict {
+		t.Fatalf("CAS conflict status=%d err=%v", conflictStatus, err)
+	}
+	stored, err = db.GetHired(paneID)
+	if err != nil || stored.LastAnswerAt == nil || *stored.LastAnswerAt != 1735000000000 {
+		t.Fatalf("CAS changed hired state: %+v err=%v", stored, err)
+	}
+	if _, err := client.GetHired(paneID); err == nil {
+		t.Fatal("client read owner's hired record")
+	}
+	if err := client.PatchHired(paneID, 101, statedb.HiredPatch{TranscriptPath: ptrString("/tmp/foreign")}); err == nil {
+		t.Fatal("client patched owner's hired record")
+	}
+	if err := client.PutHired(statedb.Hired{PaneID: paneID, Agent: "claude", WorklaneID: launch.WorklaneID, PID: 100, AgentPID: 102, BootTime: 100, CreatedAt: time.Now().UnixMilli()}); err == nil {
+		t.Fatal("client replaced pane owned by the office")
+	}
+	clientPaneID := "pn_22345678-1234-1234-1234-123456789abc"
+	if err := db.PutHired(statedb.Hired{PaneID: clientPaneID, Agent: "gemini", WorklaneID: launch.WorklaneID, PID: 200, AgentPID: 201, BootTime: 100, CreatedAt: time.Now().UnixMilli(), Origin: clientRecord.Name}); err != nil {
+		t.Fatal(err)
+	}
+	_, allRaw, err := owner.DoSigned(http.MethodGet, "/state/hired", nil, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all struct {
+		Hired []statedb.Hired `json:"hired"`
+	}
+	if err := json.Unmarshal(allRaw, &all); err != nil || len(all.Hired) != 3 {
+		t.Fatalf("office hired list=%+v err=%v", all, err)
+	}
+	_, localRaw, err := owner.DoSigned(http.MethodGet, "/state/hired?localOnly=true", nil, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(localRaw, &all); err != nil || len(all.Hired) != 2 {
+		t.Fatalf("office local hired list=%+v err=%v", all, err)
+	}
+}
+
+func ownerHiredPatch(t *testing.T, owner *hook.Client, pane string, expected int, at int64) error {
+	t.Helper()
+	status, _, err := owner.DoSigned(http.MethodPatch, "/state/hired/"+pane, []byte(`{"expectedAgentPid":`+itoa(expected)+`,"lastAnswerAt":`+itoa64(at)+`}`), time.Second)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent {
+		t.Fatalf("hired patch status=%d", status)
+	}
+	return nil
+}
+
+func itoa(v int) string          { return strconv.Itoa(v) }
+func itoa64(v int64) string      { return strconv.FormatInt(v, 10) }
+func ptrString(v string) *string { return &v }

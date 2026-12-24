@@ -2,7 +2,6 @@ package hire
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -161,7 +160,7 @@ func TestRunAgentSignalHelper(t *testing.T) {
 		if home := os.Getenv("AGENT_OFFICE_SIGNAL_HOME"); home != "" {
 			err = runTrackedAgentWithBootTime(home, "claude", os.Getenv("ZENTTY_WORKLANE_ID"), os.Getenv("ZENTTY_PANE_ID"), os.Args[0], []string{"-test.run=^TestRunAgentSignalHelper$"}, os.Environ(), func() (time.Time, error) {
 				return time.Unix(1, 0).UTC(), nil
-			})
+			}, "", nil)
 		} else {
 			err = runAgent(os.Args[0], []string{"-test.run=^TestRunAgentSignalHelper$"}, os.Environ())
 		}
@@ -193,6 +192,7 @@ func TestRunTrackedAgentKeepsRecordAfterWrapperSIGINT(t *testing.T) {
 	}
 	dir := t.TempDir()
 	home := filepath.Join(dir, "office")
+	setupHireTestState(t, home)
 	ready := filepath.Join(dir, "agent-ready")
 	disposition := filepath.Join(dir, "agent-sigint-disposition")
 	cli := filepath.Join(dir, "zentty")
@@ -228,11 +228,12 @@ func TestRunTrackedAgentKeepsRecordAfterWrapperSIGINT(t *testing.T) {
 	if _, err := os.Stat(ready); err != nil {
 		t.Fatalf("agent did not become ready: %v; output: %s", err, output.String())
 	}
-	recordPath := filepath.Join(hiredRecordsDir(home), "pn_01234567-89ab-cdef-0123-456789abcdef.json")
 	var record hiredPaneRecord
+	client, _ := hiredStateClient(home)
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if data, err := os.ReadFile(recordPath); err == nil && json.Unmarshal(data, &record) == nil {
+		if stored, err := client.GetHired("pn_01234567-89ab-cdef-0123-456789abcdef"); err == nil {
+			record = hiredFromState(stored)
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -244,7 +245,7 @@ func TestRunTrackedAgentKeepsRecordAfterWrapperSIGINT(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if _, err := os.Stat(recordPath); err != nil {
+	if _, err := client.GetHired("pn_01234567-89ab-cdef-0123-456789abcdef"); err != nil {
 		t.Fatalf("SIGINT removed live agent record: %v", err)
 	}
 	if err := syscall.Kill(record.AgentPID, syscall.SIGINT); err != nil {
@@ -260,8 +261,8 @@ func TestRunTrackedAgentKeepsRecordAfterWrapperSIGINT(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("tracked wrapper did not exit after its child")
 	}
-	if _, err := os.Lstat(recordPath); !os.IsNotExist(err) {
-		t.Fatalf("record not removed after agent exit: %v", err)
+	if _, err := client.GetHired("pn_01234567-89ab-cdef-0123-456789abcdef"); err == nil {
+		t.Fatal("record remains in server after agent exit")
 	}
 }
 

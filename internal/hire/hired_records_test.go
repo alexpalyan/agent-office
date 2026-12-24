@@ -2,7 +2,6 @@ package hire
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +20,10 @@ func TestHiredPaneRecordLifecycleAndPrivateStorage(t *testing.T) {
 		t.Skip("shell fixture is Unix-only")
 	}
 	home := t.TempDir()
+	setupHireTestState(t, home)
+	if _, err := os.Stat(hiredRecordsDir(home)); !os.IsNotExist(err) {
+		t.Fatalf("hired directory exists before run: %v", err)
+	}
 	bin := t.TempDir()
 	agent := filepath.Join(bin, "agent")
 	cli := filepath.Join(bin, "zentty")
@@ -38,29 +41,17 @@ func TestHiredPaneRecordLifecycleAndPrivateStorage(t *testing.T) {
 	t.Setenv("AGENT_STATUS", "0")
 
 	done := make(chan error, 1)
-	go func() { done <- runTrackedAgent(home, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ()) }()
-	path := filepath.Join(hiredRecordsDir(home), testHiredPane+".json")
+	go func() {
+		done <- runTrackedAgent(home, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ(), "", nil)
+	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		data, err := os.ReadFile(path)
+		client, _ := hiredStateClient(home)
+		stored, err := client.GetHired(testHiredPane)
 		if err == nil {
-			var record hiredPaneRecord
-			if err := json.Unmarshal(data, &record); err != nil {
-				t.Fatal(err)
-			}
+			record := hiredFromState(stored)
 			if record.Agent != "claude" || record.WorklaneID != testHiredWL || record.PID != os.Getpid() || record.AgentPID <= 1 || record.AgentPID == record.PID || record.BootTime.IsZero() || record.CreatedAt.IsZero() {
 				t.Fatalf("hired pane record = %#v", record)
-			}
-			if !strings.Contains(string(data), `"transcriptPath":""`) {
-				t.Fatalf("initial hired record has no empty transcriptPath field: %s", data)
-			}
-			fileInfo, err := os.Stat(path)
-			if err != nil || fileInfo.Mode().Perm() != 0o600 {
-				t.Fatalf("record mode/stat = %v, %v", fileInfo, err)
-			}
-			dirInfo, err := os.Stat(hiredRecordsDir(home))
-			if err != nil || dirInfo.Mode().Perm() != 0o700 {
-				t.Fatalf("record directory mode/stat = %v, %v", dirInfo, err)
 			}
 			break
 		}
@@ -72,15 +63,21 @@ func TestHiredPaneRecordLifecycleAndPrivateStorage(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatalf("record remains after agent exit: %v", err)
+	client, _ := hiredStateClient(home)
+	if _, err := client.GetHired(testHiredPane); err == nil {
+		t.Fatal("record remains in server after agent exit")
+	}
+	for _, dir := range []string{filepath.Join(home, "hired"), filepath.Join(home, "hire")} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("legacy state directory %q exists: %v", dir, err)
+		}
 	}
 	t.Setenv("AGENT_STATUS", "7")
-	if err := runTrackedAgent(home, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ()); err == nil {
+	if err := runTrackedAgent(home, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ(), "", nil); err == nil {
 		t.Fatal("nonzero agent exit returned success")
 	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatalf("record remains after nonzero agent exit: %v", err)
+	if _, err := client.GetHired(testHiredPane); err == nil {
+		t.Fatal("record remains in server after nonzero agent exit")
 	}
 }
 
@@ -111,16 +108,14 @@ func TestTrackedAgentContinuesWhenBootTimeOrRecordWriteFails(t *testing.T) {
 
 	bootFailureHome := filepath.Join(dir, "boot-failure-home")
 	bootFailure := func() (time.Time, error) { return time.Time{}, fmt.Errorf("unavailable") }
-	if err := runTrackedAgentWithBootTime(bootFailureHome, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ(), bootFailure); err != nil {
-		t.Fatalf("agent failed after boot-time lookup error: %v", err)
+	if err := runTrackedAgentWithBootTime(bootFailureHome, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ(), bootFailure, "", nil); err == nil {
+		t.Fatal("agent started without a boot time for its hired record")
 	}
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "ran" {
-		t.Fatalf("agent did not run after boot-time error: %q, %v", data, err)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("agent started after boot-time lookup error: %v", err)
 	}
 
-	if err := os.Remove(marker); err != nil {
-		t.Fatal(err)
-	}
+	_ = os.Remove(marker)
 	writeFailureHome := filepath.Join(dir, "write-failure-home")
 	if err := os.MkdirAll(writeFailureHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -136,14 +131,11 @@ func TestTrackedAgentContinuesWhenBootTimeOrRecordWriteFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runTrackedAgentWithBootTime(writeFailureHome, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ(), func() (time.Time, error) { return boot, nil }); err != nil {
-		t.Fatalf("agent failed after record-write error: %v", err)
+	if err := runTrackedAgentWithBootTime(writeFailureHome, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ(), func() (time.Time, error) { return boot, nil }, "", nil); err == nil || !strings.Contains(err.Error(), "server-unavailable") {
+		t.Fatalf("missing server result = %v, want server-unavailable", err)
 	}
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "ran" {
-		t.Fatalf("agent did not run after record-write error: %q, %v", data, err)
-	}
-	if info, err := os.Lstat(hiredRecordsDir(writeFailureHome)); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("record write failure removed/changed the symlink: %v, %v", info, err)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("agent started without a writable server record: %v", err)
 	}
 }
 
@@ -169,15 +161,7 @@ func TestLoadValidHiredRecordsRequiresLiveSameBootPaneAndRecentRecord(t *testing
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
-			if err := ensurePrivateDir(hiredRecordsDir(home)); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(hiredRecordsDir(home), testHiredPane+".json")
-			data, err := json.Marshal(tc.record)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, data, 0o600); err != nil {
+			if err := writeHiredPaneForTest(t, home, testHiredPane, tc.record); err != nil {
 				t.Fatal(err)
 			}
 			cli := writeHiredListCLI(t, tc.listOutput)
@@ -189,10 +173,13 @@ func TestLoadValidHiredRecordsRequiresLiveSameBootPaneAndRecentRecord(t *testing
 			if gotValid != tc.wantValid {
 				t.Fatalf("valid record=%t, want %t", gotValid, tc.wantValid)
 			}
-			_, statErr := os.Lstat(path)
-			gotRemoved := os.IsNotExist(statErr)
+			_, stateErr := hiredStateClient(home)
+			client, _ := hiredStateClient(home)
+			_, getErr := client.GetHired(testHiredPane)
+			_ = stateErr
+			gotRemoved := getErr != nil
 			if gotRemoved != tc.wantRemove {
-				t.Fatalf("record removed=%t, want %t (stat error %v)", gotRemoved, tc.wantRemove, statErr)
+				t.Fatalf("record removed=%t, want %t (state error %v)", gotRemoved, tc.wantRemove, getErr)
 			}
 		})
 	}
@@ -200,26 +187,11 @@ func TestLoadValidHiredRecordsRequiresLiveSameBootPaneAndRecentRecord(t *testing
 
 func TestHiredRecordSymlinkIsRemovedWithoutReadingTarget(t *testing.T) {
 	home := t.TempDir()
-	dir := hiredRecordsDir(home)
-	if err := ensurePrivateDir(dir); err != nil {
+	if err := os.Mkdir(filepath.Join(home, "hired"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(t.TempDir(), "outside.json")
-	if err := os.WriteFile(target, []byte(`{"agent":"claude"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, testHiredPane+".json")
-	if err := os.Symlink(target, path); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	if records, err := loadValidHiredRecords(home, "", "", time.Now().UTC()); err != nil || len(records) != 0 {
-		t.Fatalf("symlink yielded records=%#v err=%v", records, err)
-	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatalf("record symlink remains: %v", err)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Fatalf("symlink target was changed: %v", err)
+	if _, err := loadValidHiredRecords(home, "", "", time.Now().UTC()); err == nil || !strings.Contains(err.Error(), "server-unavailable") {
+		t.Fatalf("missing server error = %v", err)
 	}
 }
 
@@ -229,7 +201,7 @@ func TestReadTargetUsesValidHiredRecordWhenZenttyOmitsAgentTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+	if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	cliDir := t.TempDir()
@@ -252,7 +224,7 @@ func TestSetHiredPaneLastAnswerPersistsCodexTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, testHiredPane, hiredPaneRecord{Agent: "codex", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+	if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{Agent: "codex", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	listing := fmt.Sprintf(`[{"id":%q,"worklaneID":%q}]`, testHiredPane, testHiredWL)
@@ -261,12 +233,8 @@ func TestSetHiredPaneLastAnswerPersistsCodexTimestamp(t *testing.T) {
 	if !setHiredPaneLastAnswer(home, cli, "/tmp/hired-records-test.sock", testHiredPane, testHiredWL, os.Getpid(), at) {
 		t.Fatal("failed to store Codex answer timestamp")
 	}
-	raw, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), testHiredPane+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record hiredPaneRecord
-	if err = json.Unmarshal(raw, &record); err != nil || !record.LastAnswerAt.Equal(at) {
+	record := readHiredPaneForTest(t, home, testHiredPane)
+	if record.LastAnswerAt.UnixMilli() != at.UnixMilli() {
 		t.Fatalf("record LastAnswerAt=%s err=%v", record.LastAnswerAt, err)
 	}
 }
@@ -279,7 +247,7 @@ func TestWaitAndAnswerCanUseValidHiredRecordWhenAgentToolIsMissing(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+	if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	cli := writeAgentlessTargetCLI(t, "idle")
@@ -318,7 +286,7 @@ func TestListHiredAgentsScopesWorklaneAndOmitsOwnPane(t *testing.T) {
 	rows := make([]string, 0, len(panes))
 	for _, pane := range panes {
 		rows = append(rows, fmt.Sprintf(`{"id":%q,"worklaneID":%q,"controlToken":%q,"agentTool":%q,"agentStatus":"idle","title":%q}`, pane.id, pane.wl, strings.Repeat("a", 64), pane.agent, pane.title))
-		if err := writeHiredPaneRecord(home, pane.id, hiredPaneRecord{
+		if err := writeHiredPaneForTest(t, home, pane.id, hiredPaneRecord{
 			Agent: pane.agent, WorklaneID: pane.wl, PID: os.Getpid(), AgentPID: os.Getpid(),
 			BootTime: boot, CreatedAt: time.Now().UTC(),
 		}); err != nil {
@@ -359,7 +327,7 @@ func TestListHiredAgentsCleanupRemovesDeadAgentRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadPane := "pn_44444444-4444-4444-4444-444444444444"
-	if err := writeHiredPaneRecord(home, deadPane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, deadPane, hiredPaneRecord{
 		Agent: "claude", WorklaneID: testHiredWL, PID: 99999999, AgentPID: 99999999,
 		BootTime: boot, CreatedAt: time.Now().UTC(),
 	}); err != nil {
@@ -373,8 +341,9 @@ func TestListHiredAgentsCleanupRemovesDeadAgentRecord(t *testing.T) {
 	if err != nil || len(got) != 0 {
 		t.Fatalf("listed agents=%#v err=%v, want empty after stale cleanup", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(hiredRecordsDir(home), deadPane+".json")); !os.IsNotExist(err) {
-		t.Fatalf("dead agent record stat err=%v, want removed by cleanup", err)
+	client, _ := hiredStateClient(home)
+	if _, err := client.GetHired(deadPane); err == nil {
+		t.Fatal("dead agent record remains in server after cleanup")
 	}
 }
 

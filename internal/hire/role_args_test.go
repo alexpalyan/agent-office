@@ -105,10 +105,10 @@ func TestTamperedLaunchRoleArgsStopBeforeAgentLookupOrExecution(t *testing.T) {
 	home := t.TempDir()
 	id := strings.Repeat("a", 32)
 	created := time.Now().UTC()
-	if err := writeLaunch(home, id, launchFile{Agent: "gemini", Model: "default", Role: "role", AgentArgs: []string{"--yolo"}, Task: "synthetic", CreatedAt: created}); err != nil {
+	if err := WriteLegacyLaunch(home, id, launchFile{Agent: "gemini", Model: "default", Role: "role", AgentArgs: []string{"--yolo"}, Task: "synthetic", CreatedAt: created}); err != nil {
 		t.Fatal(err)
 	}
-	launch, err := ConsumeLaunch(home, id, created.Add(time.Second))
+	launch, err := ConsumeLegacyLaunch(home, id, created.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

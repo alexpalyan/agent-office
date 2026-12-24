@@ -2,7 +2,6 @@ package hire
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,7 +35,7 @@ func TestLaunchIsPrivateSingleUseAndExpires(t *testing.T) {
 	home := t.TempDir()
 	id := strings.Repeat("a", 32)
 	created := time.Now().UTC()
-	if err := writeLaunch(home, id, launchFile{Agent: "claude", Model: "default", Role: "role", Task: "hello\nworld", CreatedAt: created}); err != nil {
+	if err := WriteLegacyLaunch(home, id, launchFile{Agent: "claude", Model: "default", Role: "role", Task: "hello\nworld", CreatedAt: created}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "hire", id+".json")
@@ -47,20 +46,20 @@ func TestLaunchIsPrivateSingleUseAndExpires(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %o, want 600", info.Mode().Perm())
 	}
-	got, err := ConsumeLaunch(home, id, created.Add(time.Second))
+	got, err := ConsumeLegacyLaunch(home, id, created.Add(time.Second))
 	if err != nil || got.Task != "hello\nworld" {
-		t.Fatalf("ConsumeLaunch = %#v, %v", got, err)
+		t.Fatalf("ConsumeLegacyLaunch = %#v, %v", got, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("launch file remains: %v", err)
 	}
-	if _, err := ConsumeLaunch(home, id, created.Add(time.Second)); err == nil {
+	if _, err := ConsumeLegacyLaunch(home, id, created.Add(time.Second)); err == nil {
 		t.Fatal("second consume succeeded")
 	}
-	if err := writeLaunch(home, id, launchFile{Agent: "claude", Model: "default", Role: "role", CreatedAt: created}); err != nil {
+	if err := WriteLegacyLaunch(home, id, launchFile{Agent: "claude", Model: "default", Role: "role", CreatedAt: created}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ConsumeLaunch(home, id, created.Add(launchTTL+time.Second)); err == nil {
+	if _, err := ConsumeLegacyLaunch(home, id, created.Add(launchTTL+time.Second)); err == nil {
 		t.Fatal("expired launch succeeded")
 	}
 }
@@ -118,6 +117,7 @@ func TestBuildCommandPassesSourceModelIDsAsSeparateArguments(t *testing.T) {
 
 func TestStartAllowsOnlyLaunchTupleAfterSplitSeparator(t *testing.T) {
 	home := t.TempDir()
+	setupHireTestState(t, home)
 	var service *Service
 	focus := Focus{CLI: "/bin/zentty", Socket: "/tmp/zentty.sock", WorklaneID: "wl_01234567-89ab-cdef-0123-456789abcdef", PaneID: "pn_01234567-89ab-cdef-0123-456789abcdef", PaneToken: strings.Repeat("b", 64)}
 	service = NewService(home, "/private/agent-office", 3434, Dependencies{
@@ -141,12 +141,15 @@ func TestStartAllowsOnlyLaunchTupleAfterSplitSeparator(t *testing.T) {
 			if separator < 0 || !reflect.DeepEqual(args[separator+1:], want) {
 				t.Errorf("split argv after separator has untrusted extras: %#v", args)
 			}
-			data, readErr := os.ReadFile(filepath.Join(home, "hire", args[len(args)-1]+".json"))
-			var launch launchFile
-			if readErr != nil || json.Unmarshal(data, &launch) != nil || !reflect.DeepEqual(launch.AgentArgs, []string{"--permission-mode", "acceptEdits"}) {
-				t.Errorf("server launch role args=%q readErr=%v", launch.AgentArgs, readErr)
+			client, _ := hiredStateClient(home)
+			stored, claimErr := client.ClaimLaunch(args[len(args)-1])
+			value, decodeErr := launchFromState(stored)
+			if claimErr != nil || decodeErr != nil || !reflect.DeepEqual(value.AgentArgs, []string{"--permission-mode", "acceptEdits"}) {
+				t.Errorf("server launch role args=%q claimErr=%v decodeErr=%v", value.AgentArgs, claimErr, decodeErr)
 			}
-			service.Acknowledge(Ready{LaunchID: args[len(args)-1], PaneID: "pn_11111111-2222-3333-4444-555555555555", WorklaneID: focus.WorklaneID})
+			if err := client.ReadyLaunch(args[len(args)-1], "pn_11111111-2222-3333-4444-555555555555"); err != nil {
+				t.Errorf("mark launch ready: %v", err)
+			}
 			return nil
 		},
 	})
@@ -156,6 +159,11 @@ func TestStartAllowsOnlyLaunchTupleAfterSplitSeparator(t *testing.T) {
 	}
 	if started.PaneID == "" || started.WorklaneID != focus.WorklaneID {
 		t.Fatalf("unexpected result: %#v", started)
+	}
+	for _, dir := range []string{filepath.Join(home, "hire"), filepath.Join(home, "hired")} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("legacy hire state directory %q exists: %v", dir, err)
+		}
 	}
 }
 
@@ -205,14 +213,15 @@ func TestAgyRequiresPublishedComposedVariant(t *testing.T) {
 
 func TestHiredRunSurvivesServiceRestartAndMapsSession(t *testing.T) {
 	home := t.TempDir()
-	launchID := strings.Repeat("b", 32)
+	setupHireTestState(t, home)
 	paneID := "pn_01234567-89ab-cdef-0123-456789abcdef"
 	worklaneID := "wl_01234567-89ab-cdef-0123-456789abcdef"
-	s := NewService(home, "/bin/office", 3434, Dependencies{LookPath: func(string) (string, error) { return "", os.ErrNotExist }})
-	ch := make(chan Ready, 1)
-	s.pending[launchID] = pendingReady{worklaneID: worklaneID, agent: "claude", ch: ch}
-	if !s.Acknowledge(Ready{LaunchID: launchID, PaneID: paneID, WorklaneID: worklaneID}) {
-		t.Fatal("ready was rejected")
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneForTest(t, home, paneID, hiredPaneRecord{Agent: "claude", WorklaneID: worklaneID, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
 	}
 	if err := writeTestPaneSource(home, zentty.PaneRecord{SessionID: "claude-session", Tool: "claude", PaneID: paneID, Token: strings.Repeat("a", 64), Socket: "/tmp/zentty.sock", WorklaneID: worklaneID, CLI: "/usr/bin/zentty"}); err != nil {
 		t.Fatal(err)

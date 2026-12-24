@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func ConsumeLaunch(homeDir, id string, now time.Time) (launchFile, error) {
+func ConsumeLegacyLaunch(homeDir, id string, now time.Time) (launchFile, error) {
 	if !launchIDPattern.MatchString(id) {
 		return launchFile{}, errors.New("invalid launch id")
 	}
@@ -53,16 +53,16 @@ func ConsumeLaunch(homeDir, id string, now time.Time) (launchFile, error) {
 	return launch, nil
 }
 
-// ConsumeLocalLaunch reads and removes a local CLI launch while preserving cwd/title.
-func ConsumeLocalLaunch(homeDir, id string, now time.Time) (launchFile, error) {
-	launch, err := ConsumeLaunch(homeDir, id, now)
+// ConsumeLegacyLocalLaunch reads and removes a local CLI launch while preserving cwd/title.
+func ConsumeLegacyLocalLaunch(homeDir, id string, now time.Time) (launchFile, error) {
+	launch, err := ConsumeLegacyLaunch(homeDir, id, now)
 	if err != nil {
 		return launchFile{}, err
 	}
 	return launch, nil
 }
 
-func writeLocalLaunch(homeDir, id string, launch launchFile) error {
+func WriteLegacyLaunch(homeDir, id string, launch launchFile) error {
 	if !launchIDPattern.MatchString(id) {
 		return errors.New("invalid launch id")
 	}
@@ -77,7 +77,7 @@ func writeLocalLaunch(homeDir, id string, launch launchFile) error {
 	return writePrivateAtomic(filepath.Join(dir, id+".json"), data)
 }
 
-func writeReady(homeDir, id, paneID string) error {
+func WriteLegacyReady(homeDir, id, paneID string) error {
 	if !launchIDPattern.MatchString(id) || !paneIDRE.MatchString(paneID) {
 		return errors.New("invalid pane identity")
 	}
@@ -88,7 +88,7 @@ func writeReady(homeDir, id, paneID string) error {
 	return writePrivateAtomic(filepath.Join(dir, id+".ready"), []byte(paneID+"\n"))
 }
 
-func WriteRoleFile(homeDir, id, role string) (string, error) {
+func WriteLegacyRoleFile(homeDir, id, role string) (string, error) {
 	if !launchIDPattern.MatchString(id) || strings.TrimSpace(role) == "" {
 		return "", errors.New("invalid role file")
 	}
@@ -103,37 +103,34 @@ func WriteRoleFile(homeDir, id, role string) (string, error) {
 	return path, nil
 }
 
-func Cleanup(homeDir string, now time.Time) error {
-	dir := filepath.Join(homeDir, "hire")
-	if err := rejectSymlink(dir); err != nil {
-		return err
+func writeRoleTemp(role string) (string, error) {
+	if strings.TrimSpace(role) == "" {
+		return "", errors.New("invalid role file")
 	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	f, err := os.CreateTemp("", "agent-office-role-*.md")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.WriteString(role + "\n")
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
 	}
 	if err != nil {
-		return err
+		_ = os.Remove(path)
+		return "", err
 	}
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".ready") && launchIDPattern.MatchString(strings.TrimSuffix(entry.Name(), ".ready")) {
-			removeOlderThan(filepath.Join(dir, entry.Name()), now.Add(-launchTTL))
-			continue
-		}
-		if entry.IsDir() {
-			if entry.Name() == "roles" {
-				_ = cleanupOldFiles(filepath.Join(dir, entry.Name()), now)
-			} else if entry.Name() == "bin" {
-				_ = cleanupOldBinDirs(filepath.Join(dir, entry.Name()), now)
-			}
-			continue
-		}
-		if !launchIDPattern.MatchString(strings.TrimSuffix(entry.Name(), ".json")) || filepath.Ext(entry.Name()) != ".json" {
-			continue
-		}
-		removeOlderThan(filepath.Join(dir, entry.Name()), now.Add(-24*time.Hour))
-	}
-	return nil
+	return path, nil
+}
+
+func Cleanup(homeDir string, now time.Time) error {
+	return cleanupOldBinDirs(filepath.Join(homeDir, "hire", "bin"), now)
 }
 
 func cleanupOldBinDirs(dir string, now time.Time) error {

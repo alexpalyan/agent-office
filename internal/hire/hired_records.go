@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/stateclient"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
@@ -25,6 +26,7 @@ var bootTimeSecondsPattern = regexp.MustCompile(`\bsec\s*=\s*(\d+)`)
 var systemBootTime = readSystemBootTime
 
 type hiredPaneRecord struct {
+	LaunchID       string    `json:"launchId,omitempty"`
 	Agent          string    `json:"agent"`
 	WorklaneID     string    `json:"worklaneId"`
 	PID            int       `json:"pid"`
@@ -38,7 +40,7 @@ type hiredPaneRecord struct {
 
 func hiredRecordsDir(homeDir string) string { return filepath.Join(homeDir, "hired") }
 
-func writeHiredPaneRecord(homeDir, paneID string, record hiredPaneRecord) error {
+func WriteLegacyHiredPaneRecord(homeDir, paneID string, record hiredPaneRecord) error {
 	if !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(record.WorklaneID) || record.PID <= 1 || record.AgentPID <= 1 || record.BootTime.IsZero() || record.CreatedAt.IsZero() {
 		return errors.New("invalid hired pane record")
 	}
@@ -56,10 +58,60 @@ func writeHiredPaneRecord(homeDir, paneID string, record hiredPaneRecord) error 
 	return writePrivateAtomic(filepath.Join(dir, paneID+".json"), data)
 }
 
-func removeHiredPaneRecord(homeDir, paneID string) {
+func RemoveLegacyHiredPaneRecord(homeDir, paneID string) {
 	if paneIDRE.MatchString(paneID) {
 		_ = os.Remove(filepath.Join(hiredRecordsDir(homeDir), paneID+".json"))
 	}
+}
+
+func hiredStateClient(homeDir string) (*stateclient.Client, error) {
+	return stateclient.New(homeDir, 0)
+}
+
+func hiredToState(paneID string, r hiredPaneRecord) statedb.Hired {
+	h := statedb.Hired{PaneID: paneID, LaunchID: r.LaunchID, Agent: r.Agent, WorklaneID: r.WorklaneID, PID: r.PID, AgentPID: r.AgentPID, BootTime: r.BootTime.Unix(), CreatedAt: r.CreatedAt.UTC().UnixMilli(), TranscriptPath: r.TranscriptPath}
+	if !r.LastAnswerAt.IsZero() {
+		v := r.LastAnswerAt.UTC().UnixMilli()
+		h.LastAnswerAt = &v
+	}
+	if r.Dismissing {
+		v := time.Now().UTC().UnixMilli()
+		h.DismissingAt = &v
+	}
+	return h
+}
+
+func hiredFromState(h *statedb.Hired) hiredPaneRecord {
+	r := hiredPaneRecord{LaunchID: h.LaunchID, Agent: h.Agent, WorklaneID: h.WorklaneID, PID: h.PID, AgentPID: h.AgentPID, BootTime: time.Unix(h.BootTime, 0).UTC(), CreatedAt: time.UnixMilli(h.CreatedAt).UTC(), TranscriptPath: h.TranscriptPath, Dismissing: h.DismissingAt != nil}
+	if h.LastAnswerAt != nil {
+		r.LastAnswerAt = time.UnixMilli(*h.LastAnswerAt).UTC()
+	}
+	return r
+}
+
+func putHiredRecord(homeDir, paneID string, record hiredPaneRecord) error {
+	if !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(record.WorklaneID) || record.PID <= 1 || record.AgentPID <= 1 || record.BootTime.IsZero() || record.CreatedAt.IsZero() {
+		return errors.New("invalid hired pane record")
+	}
+	if _, ok := findSpec(record.Agent); !ok {
+		return errors.New("invalid hired pane agent")
+	}
+	c, err := hiredStateClient(homeDir)
+	if err != nil {
+		return err
+	}
+	return c.PutHired(hiredToState(paneID, record))
+}
+
+func deleteHiredRecord(homeDir, paneID string) error {
+	if !paneIDRE.MatchString(paneID) {
+		return errors.New("invalid pane id")
+	}
+	c, err := hiredStateClient(homeDir)
+	if err != nil {
+		return err
+	}
+	return c.DeleteHired(paneID)
 }
 
 func setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID string, expectedAgentPID int, dismissing bool) (hiredPaneRecord, bool) {
@@ -67,11 +119,17 @@ func setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID string, exp
 	if !ok || (expectedAgentPID > 1 && record.AgentPID != expectedAgentPID) {
 		return hiredPaneRecord{}, false
 	}
-	record.Dismissing = dismissing
-	data, err := json.Marshal(record)
-	if err != nil || writePrivateAtomic(filepath.Join(hiredRecordsDir(homeDir), paneID+".json"), data) != nil {
+	var at *int64
+	if dismissing {
+		value := time.Now().UTC().UnixMilli()
+		at = &value
+	}
+	patch := statedb.HiredPatch{DismissingAt: at, ClearDismissingAt: !dismissing}
+	client, err := hiredStateClient(homeDir)
+	if err != nil || client.PatchHired(paneID, record.AgentPID, patch) != nil {
 		return hiredPaneRecord{}, false
 	}
+	record.Dismissing = dismissing
 	return record, true
 }
 
@@ -80,22 +138,33 @@ func setHiredPaneLastAnswer(homeDir, cli, socket, paneID, worklaneID string, exp
 	if !ok || record.AgentPID != expectedAgentPID {
 		return false
 	}
-	record.LastAnswerAt = at.UTC()
-	data, err := json.Marshal(record)
-	return err == nil && writePrivateAtomic(filepath.Join(hiredRecordsDir(homeDir), paneID+".json"), data) == nil
-}
-
-func hiredPaneMarkedDismissing(homeDir, paneID string) bool {
-	if homeDir == "" || !paneIDRE.MatchString(paneID) || rejectSymlink(homeDir) != nil || rejectSymlink(hiredRecordsDir(homeDir)) != nil {
-		return false
-	}
-	f, err := openPrivateRegular(filepath.Join(hiredRecordsDir(homeDir), paneID+".json"))
+	client, err := hiredStateClient(homeDir)
 	if err != nil {
 		return false
 	}
-	defer f.Close()
-	var record hiredPaneRecord
-	return json.NewDecoder(io.LimitReader(f, 4096)).Decode(&record) == nil && record.Dismissing
+	patch := statedb.HiredPatch{}
+	if at.IsZero() {
+		patch.ClearLastAnswerAt = true
+	} else {
+		value := at.UTC().UnixMilli()
+		patch.LastAnswerAt = &value
+	}
+	return client.PatchHired(paneID, expectedAgentPID, patch) == nil
+}
+
+func hiredPaneMarkedDismissing(homeDir, paneID string) bool {
+	if homeDir == "" || !paneIDRE.MatchString(paneID) {
+		return false
+	}
+	client, err := hiredStateClient(homeDir)
+	if err != nil {
+		return false
+	}
+	record, err := client.GetHired(paneID)
+	if err != nil {
+		return false
+	}
+	return record.DismissingAt != nil
 }
 
 // UpdateHiredTranscriptPath stores a validated Gemini session path only in an
@@ -105,30 +174,18 @@ func UpdateHiredTranscriptPath(homeDir, paneID, path string) bool {
 	if err != nil || homeDir == "" || !paneIDRE.MatchString(paneID) || !transcript.IsGeminiSessionPath(path, userHome) {
 		return false
 	}
-	dir := hiredRecordsDir(homeDir)
-	if rejectSymlink(homeDir) != nil || rejectSymlink(dir) != nil {
-		return false
-	}
-	recordPath := filepath.Join(dir, paneID+".json")
-	f, err := openPrivateRegular(recordPath)
+	client, err := hiredStateClient(homeDir)
 	if err != nil {
 		return false
 	}
-	var record hiredPaneRecord
-	err = json.NewDecoder(io.LimitReader(f, 4096)).Decode(&record)
-	_ = f.Close()
-	if err != nil || record.Agent != "gemini" {
+	hired, err := client.GetHired(paneID)
+	if err != nil || hired.Agent != "gemini" {
 		return false
 	}
-	if record.TranscriptPath == path {
+	if hired.TranscriptPath == path {
 		return true
 	}
-	record.TranscriptPath = path
-	data, err := json.Marshal(record)
-	if err != nil || ensurePrivateDir(dir) != nil || writePrivateAtomic(recordPath, data) != nil {
-		return false
-	}
-	return true
+	return client.PatchHired(paneID, hired.AgentPID, statedb.HiredPatch{TranscriptPath: &path}) == nil
 }
 
 // CleanupHiredRecords removes records that can be proven stale. A record is
@@ -143,64 +200,33 @@ func loadValidHiredRecords(homeDir, cli, socket string, now time.Time) (map[stri
 	if homeDir == "" {
 		return valid, nil
 	}
-	if err := rejectSymlink(homeDir); err != nil {
-		return valid, err
-	}
-	dir := hiredRecordsDir(homeDir)
-	if err := rejectSymlink(dir); err != nil {
-		return valid, err
-	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return valid, nil
-	}
+	client, err := hiredStateClient(homeDir)
 	if err != nil {
 		return valid, err
 	}
-	dirInfo, err := os.Lstat(dir)
-	if err != nil || !dirInfo.IsDir() {
-		return valid, errors.New("invalid hired records directory")
-	}
-	if dirInfo.Mode().Perm() != 0o700 {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return valid, err
-		}
+	records, err := client.ListLocalHired("")
+	if err != nil {
+		return valid, err
 	}
 	bootTime, bootErr := systemBootTime()
 	paneCache := make(map[string]map[string]bool)
 	checkedWorklanes := make(map[string]bool)
-	for _, entry := range entries {
-		name := entry.Name()
-		paneID := strings.TrimSuffix(name, ".json")
-		if filepath.Ext(name) != ".json" || !paneIDRE.MatchString(paneID) || entry.IsDir() {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		if entry.Type()&os.ModeSymlink != 0 {
-			_ = os.Remove(path)
-			continue
-		}
-		f, openErr := openPrivateRegular(path)
-		if openErr != nil {
-			_ = os.Remove(path)
-			continue
-		}
-		var record hiredPaneRecord
-		decodeErr := json.NewDecoder(io.LimitReader(f, 4096)).Decode(&record)
-		_ = f.Close()
-		if decodeErr != nil || !validHiredRecordFields(paneID, record, now) {
-			_ = os.Remove(path)
+	for _, stored := range records {
+		paneID := stored.PaneID
+		record := hiredFromState(&stored)
+		if !paneIDRE.MatchString(paneID) || !validHiredRecordFields(paneID, record, now) {
+			_ = client.DeleteHired(paneID)
 			continue
 		}
 		if !processIsAlive(record.PID) {
-			_ = os.Remove(path)
+			_ = client.DeleteHired(paneID)
 			continue
 		}
 		if bootErr != nil {
 			continue
 		}
 		if record.BootTime.Unix() != bootTime.Unix() {
-			_ = os.Remove(path)
+			_ = client.DeleteHired(paneID)
 			continue
 		}
 		if !checkedWorklanes[record.WorklaneID] {
@@ -216,7 +242,7 @@ func loadValidHiredRecords(homeDir, cli, socket string, now time.Time) (map[stri
 			continue
 		}
 		if !panes[paneID] {
-			_ = os.Remove(path)
+			_ = client.DeleteHired(paneID)
 			continue
 		}
 		valid[paneID] = record
@@ -245,21 +271,16 @@ func readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID string) (hire
 	if homeDir == "" || !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(worklaneID) {
 		return hiredPaneRecord{}, false
 	}
-	if rejectSymlink(homeDir) != nil {
-		return hiredPaneRecord{}, false
-	}
-	dir := hiredRecordsDir(homeDir)
-	if rejectSymlink(dir) != nil {
-		return hiredPaneRecord{}, false
-	}
-	f, err := openPrivateRegular(filepath.Join(dir, paneID+".json"))
+	client, err := hiredStateClient(homeDir)
 	if err != nil {
 		return hiredPaneRecord{}, false
 	}
-	var record hiredPaneRecord
-	err = json.NewDecoder(io.LimitReader(f, 4096)).Decode(&record)
-	_ = f.Close()
-	if err != nil || record.WorklaneID != worklaneID {
+	stored, err := client.GetHired(paneID)
+	if err != nil {
+		return hiredPaneRecord{}, false
+	}
+	record := hiredFromState(stored)
+	if record.WorklaneID != worklaneID {
 		return hiredPaneRecord{}, false
 	}
 	bootTime, err := systemBootTime()
@@ -267,7 +288,7 @@ func readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID string) (hire
 		return hiredPaneRecord{}, false
 	}
 	if !validHiredRecordMetadata(paneID, record, time.Now().UTC(), bootTime, true) || !processIsAlive(record.PID) {
-		removeHiredPaneRecord(homeDir, paneID)
+		_ = client.DeleteHired(paneID)
 		return hiredPaneRecord{}, false
 	}
 	panes, err := listWorklanePaneIDs(context.Background(), cli, socket, worklaneID)
@@ -275,7 +296,7 @@ func readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID string) (hire
 		return hiredPaneRecord{}, false
 	}
 	if !panes[paneID] {
-		removeHiredPaneRecord(homeDir, paneID)
+		_ = client.DeleteHired(paneID)
 		return hiredPaneRecord{}, false
 	}
 	return record, true

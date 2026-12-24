@@ -45,7 +45,14 @@ func New(homeDir string, timeout time.Duration) (*Client, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	return &Client{hookClient: hook.NewClient(homeDir, rt.Port), Timeout: timeout}, nil
+	return NewWithPort(homeDir, rt.Port, timeout)
+}
+
+func NewWithPort(homeDir string, port int, timeout time.Duration) (*Client, error) {
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	return &Client{hookClient: hook.NewClient(homeDir, port), Timeout: timeout}, nil
 }
 
 func (c *Client) do(method, route string, body []byte, out any) error {
@@ -151,4 +158,114 @@ func (c *Client) PaneSource() *zentty.PaneSource {
 		Put:    func(p zentty.PaneRecord) error { return c.PutPane(PaneState(p)) },
 		Delete: func(session string) error { return c.DeletePane(session) },
 	}
+}
+
+func (c *Client) CreateLaunch(launch statedb.Launch) error {
+	body, err := json.Marshal(launch)
+	if err != nil {
+		return err
+	}
+	return c.do(http.MethodPost, "/state/launches", body, nil)
+}
+
+func (c *Client) ClaimLaunch(id string) (*statedb.Launch, error) {
+	var launch statedb.Launch
+	if err := c.do(http.MethodPost, "/state/launches/"+url.PathEscape(id)+"/claim", nil, &launch); err != nil {
+		return nil, err
+	}
+	return &launch, nil
+}
+
+func (c *Client) ReadyLaunch(id, paneID string) error {
+	body, err := json.Marshal(map[string]string{"paneId": paneID})
+	if err != nil {
+		return err
+	}
+	return c.do(http.MethodPost, "/state/launches/"+url.PathEscape(id)+"/ready", body, nil)
+}
+
+func (c *Client) FailLaunch(id string) error {
+	return c.do(http.MethodPost, "/state/launches/"+url.PathEscape(id)+"/failed", []byte(`{}`), nil)
+}
+
+func (c *Client) DeleteLaunch(id string) error {
+	return c.do(http.MethodDelete, "/state/launches/"+url.PathEscape(id), nil, nil)
+}
+
+type LaunchStatus struct {
+	State       string `json:"state"`
+	ReadyPaneID string `json:"readyPaneId"`
+}
+
+func (c *Client) GetLaunchStatus(id string) (*LaunchStatus, error) {
+	var status LaunchStatus
+	if err := c.do(http.MethodGet, "/state/launches/"+url.PathEscape(id)+"/status", nil, &status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
+func (c *Client) PutHired(h statedb.Hired) error {
+	body, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	return c.do(http.MethodPost, "/state/hired", body, nil)
+}
+
+func (c *Client) GetHired(paneID string) (*statedb.Hired, error) {
+	var h statedb.Hired
+	if err := c.do(http.MethodGet, "/state/hired/"+url.PathEscape(paneID), nil, &h); err != nil {
+		return nil, err
+	}
+	return &h, nil
+}
+
+func (c *Client) ListHired(worklaneID string) ([]statedb.Hired, error) {
+	route := "/state/hired"
+	if worklaneID != "" {
+		route += "?" + url.Values{"worklaneId": []string{worklaneID}}.Encode()
+	}
+	var response struct {
+		Hired []statedb.Hired `json:"hired"`
+	}
+	if err := c.do(http.MethodGet, route, nil, &response); err != nil {
+		return nil, err
+	}
+	return response.Hired, nil
+}
+
+// ListLocalHired returns records for the signed account when called by a client;
+// for the office key it limits results to the server's local account.
+func (c *Client) ListLocalHired(worklaneID string) ([]statedb.Hired, error) {
+	values := url.Values{"localOnly": []string{"true"}}
+	if worklaneID != "" {
+		values.Set("worklaneId", worklaneID)
+	}
+	var response struct {
+		Hired []statedb.Hired `json:"hired"`
+	}
+	if err := c.do(http.MethodGet, "/state/hired?"+values.Encode(), nil, &response); err != nil {
+		return nil, err
+	}
+	return response.Hired, nil
+}
+
+func (c *Client) PatchHired(paneID string, expectedAgentPID int, patch statedb.HiredPatch) error {
+	body, err := json.Marshal(struct {
+		ExpectedAgentPID  int     `json:"expectedAgentPid"`
+		TranscriptPath    *string `json:"transcriptPath,omitempty"`
+		LastAnswerAt      *int64  `json:"lastAnswerAt,omitempty"`
+		DismissingAt      *int64  `json:"dismissingAt,omitempty"`
+		ClearLastAnswerAt bool    `json:"clearLastAnswerAt,omitempty"`
+		ClearDismissingAt bool    `json:"clearDismissingAt,omitempty"`
+	}{expectedAgentPID, patch.TranscriptPath, patch.LastAnswerAt, patch.DismissingAt, patch.ClearLastAnswerAt, patch.ClearDismissingAt})
+	if err != nil {
+		return err
+	}
+	return c.do(http.MethodPatch, "/state/hired/"+url.PathEscape(paneID), body, nil)
+}
+
+func (c *Client) DeleteHired(paneID string) error {
+	return c.do(http.MethodDelete, "/state/hired/"+url.PathEscape(paneID), nil, nil)
 }

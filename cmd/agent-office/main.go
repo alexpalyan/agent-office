@@ -230,6 +230,7 @@ func runHook(args []string) {
 		return
 	}
 	c := hook.NewClient(hook.DefaultHomeDir(), hook.PortFromEnv())
+	c.UpdateHiredTranscript = func(paneID, path string) bool { return hire.UpdateHiredTranscriptPath(c.HomeDir, paneID, path) }
 	tool := args[0]
 	event := ""
 	if len(args) > 1 {

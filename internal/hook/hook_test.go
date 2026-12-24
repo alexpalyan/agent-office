@@ -115,6 +115,25 @@ func TestGeminiRelayStoresOnlyValidatedTranscriptForHiredPaneBeforeOfficeRunGate
 	t.Setenv("AGENT_OFFICE_RUN", "1")
 	t.Setenv("ZENTTY_PANE_ID", pane)
 	c := &Client{HomeDir: officeHome}
+	c.UpdateHiredTranscript = func(paneID, path string) bool {
+		if paneID != pane {
+			return false
+		}
+		data, err := os.ReadFile(recordPath)
+		if err != nil {
+			return false
+		}
+		var rec map[string]any
+		if json.Unmarshal(data, &rec) != nil {
+			return false
+		}
+		rec["transcriptPath"] = path
+		data, err = json.Marshal(rec)
+		if err != nil {
+			return false
+		}
+		return os.WriteFile(recordPath, data, 0o600) == nil
+	}
 	var output bytes.Buffer
 	RunRelay(c, "gemini", "SessionStart", strings.NewReader(`{"transcript_path":`+quoteJSON(transcriptPath)+`}`), &output)
 	var got struct {

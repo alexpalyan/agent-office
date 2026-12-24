@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -311,17 +310,12 @@ func inspectLocalHiredRecord(homeDir, paneID string) (hired bool, pid int, alive
 	if homeDir == "" || !paneIDRE.MatchString(paneID) {
 		return false, 0, false
 	}
-	if rejectSymlink(homeDir) != nil || rejectSymlink(hiredRecordsDir(homeDir)) != nil {
-		return false, 0, false
-	}
-	f, err := openPrivateRegular(filepath.Join(hiredRecordsDir(homeDir), paneID+".json"))
+	client, err := hiredStateClient(homeDir)
 	if err != nil {
 		return false, 0, false
 	}
-	var record hiredPaneRecord
-	decodeErr := json.NewDecoder(io.LimitReader(f, 4096)).Decode(&record)
-	_ = f.Close()
-	if decodeErr != nil {
+	record, err := client.GetHired(paneID)
+	if err != nil {
 		return false, 0, false
 	}
 	return true, record.AgentPID, processIsAlive(record.AgentPID)

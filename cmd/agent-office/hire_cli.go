@@ -105,7 +105,7 @@ func runHireCLI(args []string) {
 			}
 		}
 	}
-	req := hire.Request{Agent: parsed.Agent, Model: parsed.Model, Effort: effort, Role: role, Task: parsed.Task, WorklaneID: os.Getenv("ZENTTY_WORKLANE_ID")}
+	req := hire.Request{Agent: parsed.Agent, Model: parsed.Model, Effort: effort, Role: role, Task: parsed.Task, WorklaneID: os.Getenv("ZENTTY_WORKLANE_ID"), CWD: dir, Title: title, RequesterPaneID: os.Getenv("ZENTTY_PANE_ID")}
 	if err := setClientPaneSource(rt.HomeDir); err != nil {
 		hireCLIError(err.Error())
 		return

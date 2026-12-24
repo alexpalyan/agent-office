@@ -91,7 +91,7 @@ func TestGeminiEnterFailureRestoresLastAnswerAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path, LastAnswerAt: previous}); err != nil {
+	if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path, LastAnswerAt: previous}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -119,12 +119,8 @@ esac
 	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "Question?", false, false, home); err == nil {
 		t.Fatal("RunAnswer succeeded despite the Enter failure")
 	}
-	data, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), k6Pane+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record hiredPaneRecord
-	if json.Unmarshal(data, &record) != nil || !record.LastAnswerAt.Equal(previous) {
+	record := readHiredPaneForTest(t, home, k6Pane)
+	if record.LastAnswerAt.UnixMilli() != previous.UnixMilli() {
 		t.Fatalf("LastAnswerAt after Enter failure=%s, want restored %s", record.LastAnswerAt, previous)
 	}
 }
@@ -200,7 +196,7 @@ func TestGeminiAskUserAdvancesThroughReviewAndSubmits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path}); err != nil {
+	if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -287,7 +283,7 @@ func TestRunAnswerUsesRawNeedsInputAfterTranscriptResolvesGeminiIdle(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{
 		Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(),
 		BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path,
 	}); err != nil {
@@ -340,7 +336,7 @@ Antigravity CLI requires permission to read, edit, and execute files here.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+			if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{
 				Agent: "agy", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(),
 				BootTime: boot, CreatedAt: time.Now().UTC(),
 			}); err != nil {
@@ -404,7 +400,7 @@ func TestRunAnswerRefusalRestoresLastAnswerAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{
 		Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(),
 		BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path,
 	}); err != nil {
@@ -439,12 +435,8 @@ esac
 	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "first try", false, false, home); err == nil || err.Error() != "agent-busy" {
 		t.Fatalf("first RunAnswer error=%v, want agent-busy", err)
 	}
-	recordData, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), k6Pane+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record hiredPaneRecord
-	if json.Unmarshal(recordData, &record) != nil || !record.LastAnswerAt.IsZero() {
+	record := readHiredPaneForTest(t, home, k6Pane)
+	if !record.LastAnswerAt.IsZero() {
 		t.Fatalf("refused send retained LastAnswerAt: %+v", record)
 	}
 	if got := resolveHiredAgentState(&targetPane{ID: k6Pane, Agent: "gemini", AgentPID: os.Getpid(), HiredRecord: true, TranscriptPath: path}, ""); got != "idle" {
@@ -464,7 +456,7 @@ func TestRunAnswerZenttyFailureRestoresLastAnswerAtForNonCodex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{
 		Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
@@ -490,12 +482,8 @@ esac
 	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "message", false, false, home); err == nil || err.Error() != "zentty-failed" {
 		t.Fatalf("RunAnswer error=%v, want zentty-failed", err)
 	}
-	data, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), k6Pane+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record hiredPaneRecord
-	if json.Unmarshal(data, &record) != nil || !record.LastAnswerAt.IsZero() {
+	record := readHiredPaneForTest(t, home, k6Pane)
+	if !record.LastAnswerAt.IsZero() {
 		t.Fatalf("failed non-Codex send retained LastAnswerAt: %+v", record)
 	}
 }
@@ -509,7 +497,7 @@ func TestRunAnswerCodexZenttyFailureKeepsLastAnswerAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{
 		Agent: "codex", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
@@ -535,12 +523,8 @@ esac
 	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "codex", "", 0, "message", false, false, home); err == nil || err.Error() != "zentty-failed" {
 		t.Fatalf("RunAnswer error=%v, want zentty-failed", err)
 	}
-	data, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), k6Pane+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record hiredPaneRecord
-	if json.Unmarshal(data, &record) != nil || record.LastAnswerAt.IsZero() {
+	record := readHiredPaneForTest(t, home, k6Pane)
+	if record.LastAnswerAt.IsZero() {
 		t.Fatalf("Codex send failure restored LastAnswerAt: %+v", record)
 	}
 }
@@ -556,7 +540,7 @@ func TestRunAnswerSelectsScrolledGeminiCustomOption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{
 		Agent: "gemini", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: os.Getpid(),
 		BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: path,
 	}); err != nil {
@@ -831,7 +815,7 @@ func TestRunDismissUsesSIGTERMWhenClaudeStatusIsUnknown(t *testing.T) {
 		}
 	})
 	home := t.TempDir()
-	if err := writeHiredPaneRecord(home, k6Pane, hiredPaneRecord{Agent: "claude", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: child.Process.Pid, BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+	if err := writeHiredPaneForTest(t, home, k6Pane, hiredPaneRecord{Agent: "claude", WorklaneID: k6Worklane, PID: os.Getpid(), AgentPID: child.Process.Pid, BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -870,7 +854,7 @@ func TestDismissRunnerChildHelper(t *testing.T) {
 	}
 	if err := runTrackedAgentWithBootTime(os.Getenv("AGENT_OFFICE_TEST_HOME"), "gemini", k6Worklane, k6Pane, program, args, os.Environ(), func() (time.Time, error) {
 		return boot, nil
-	}); err != nil {
+	}, "", nil); err != nil {
 		t.Fatalf("tracked child: %v", err)
 	}
 }
@@ -884,9 +868,7 @@ func runDismissRunnerScenario(t *testing.T, ignoreExit bool) {
 	t.Setenv("AGENT_OFFICE_HIRED", "")
 	t.Setenv("ZENTTY_PANE_ID", "")
 	home := t.TempDir()
-	if err := os.MkdirAll(hiredRecordsDir(home), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	setupHireTestState(t, home)
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "exit-requested")
 	status := filepath.Join(dir, "status")
@@ -934,12 +916,15 @@ esac
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	recordPath := filepath.Join(hiredRecordsDir(home), k6Pane+".json")
 	var record hiredPaneRecord
+	client, _ := hiredStateClient(home)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(recordPath)
-		if err == nil && jsonUnmarshalRecord(data, &record) == nil && record.AgentPID > 1 {
+		stored, err := client.GetHired(k6Pane)
+		if err == nil {
+			record = hiredFromState(stored)
+		}
+		if err == nil && record.AgentPID > 1 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -957,8 +942,8 @@ esac
 	if err != nil || !strings.Contains(string(data), "pane close") || !strings.Contains(string(data), "pane send") {
 		t.Fatalf("dismiss calls=%q err=%v", data, err)
 	}
-	if _, err := os.Lstat(recordPath); !os.IsNotExist(err) {
-		t.Fatalf("hired record remains after dismissal: %v", err)
+	if _, err := client.GetHired(k6Pane); err == nil {
+		t.Fatal("hired record remains in server after dismissal")
 	}
 	if ignoreExit && !strings.Contains(string(data), "/quit") {
 		t.Fatalf("native Gemini exit command missing: %q", data)

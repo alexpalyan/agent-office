@@ -14,10 +14,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 var ErrConflict = errors.New("state conflict")
 var ErrNotFound = errors.New("state record not found")
+var ErrExpired = errors.New("state record expired")
 
 type DB struct {
 	sql     *sql.DB
@@ -89,6 +90,12 @@ CREATE INDEX prompt_queue_session_claimed ON prompt_queue(session_id,claimed_at)
 CREATE TABLE interrupts(session_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
 CREATE TABLE clients(name TEXT PRIMARY KEY, key TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE usage_limits(origin TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL, family TEXT NOT NULL, five_hour REAL, five_hour_resets_at REAL, seven_day REAL, seven_day_resets_at REAL, updated_at INTEGER NOT NULL, PRIMARY KEY(origin,agent,family));
+`, `
+ALTER TABLE launches ADD COLUMN origin TEXT NOT NULL DEFAULT '';
+ALTER TABLE launches ADD COLUMN claimed_at INTEGER;
+ALTER TABLE launches ADD COLUMN cwd TEXT NOT NULL DEFAULT '';
+ALTER TABLE launches ADD COLUMN title TEXT NOT NULL DEFAULT '';
+UPDATE schema_version SET version=2;
 `}
 
 func migrate(db *sql.DB) error {
