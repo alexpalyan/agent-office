@@ -97,6 +97,8 @@ func main() {
 		runWaitCLI(os.Args[2:])
 	case "answer":
 		runAnswerCLI(os.Args[2:])
+	case "interrupt":
+		runInterruptCLI(os.Args[2:])
 	case "dismiss":
 		runDismissCLI(os.Args[2:])
 	case "hired":
@@ -127,6 +129,8 @@ func printUsage() {
 	fmt.Println("  agent-office hire [options] <task> | --list")
 	fmt.Println("  agent-office wait <paneId> [--for states] [--timeout duration] [--tail lines]")
 	fmt.Println("  agent-office answer <paneId> --prompt <id> <n> [text] | -- <text>")
+	fmt.Println("  agent-office answer <paneId> --interrupt [--timeout duration] -- <text>")
+	fmt.Println("  agent-office interrupt <paneId> [--timeout duration]")
 	fmt.Println("  agent-office dismiss <paneId>")
 	fmt.Println("  agent-office hired")
 	fmt.Println("  agent-office mod-ping")

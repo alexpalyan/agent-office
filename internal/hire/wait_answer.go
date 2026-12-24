@@ -47,6 +47,13 @@ type answerResult struct {
 	Exited   bool   `json:"exited,omitempty"`
 }
 
+type AnswerResult = answerResult
+
+type interruptResult struct {
+	Status string `json:"status"`
+	PaneID string `json:"paneId,omitempty"`
+}
+
 var errPaneExitedAfterAnswer = errors.New("pane-exited-after-answer")
 
 type ScreenError struct {
@@ -1645,8 +1652,20 @@ func transcriptRead(path, home, agent string) string { // bounded and root-confi
 }
 
 func RunAnswer(ctx context.Context, cli, socket, wl, pane, agent string, promptExpected string, number int, text string, hasNumber, hasPrompt bool, homeDirs ...string) (answerResult, error) {
+	return runAnswer(ctx, cli, socket, wl, pane, agent, promptExpected, number, text, hasNumber, hasPrompt, false, homeDirs...)
+}
+
+func RunAnswerInterrupt(ctx context.Context, cli, socket, wl, pane, text string, timeout time.Duration, homeDir string) (answerResult, error) {
+	result, err := runInterrupt(ctx, cli, socket, wl, pane, timeout, homeDir)
+	if err != nil {
+		return answerResult{}, err
+	}
+	return runAnswer(ctx, cli, socket, wl, pane, "", "", 0, text, false, false, result.Status == "interrupted", homeDir)
+}
+
+func runAnswer(ctx context.Context, cli, socket, wl, pane, agent string, promptExpected string, number int, text string, hasNumber, hasPrompt, afterInterrupt bool, homeDirs ...string) (answerResult, error) {
 	homeDir := firstString(homeDirs)
-	res, meta, reason, err := runAnswerWithMeta(ctx, cli, socket, wl, pane, agent, promptExpected, number, text, hasNumber, hasPrompt, "answer", homeDir)
+	res, meta, reason, err := runAnswerWithMeta(ctx, cli, socket, wl, pane, agent, promptExpected, number, text, hasNumber, hasPrompt, "answer", homeDir, afterInterrupt)
 	logAnswerOutcome(meta, reason, err)
 	return res, err
 }
@@ -1687,7 +1706,7 @@ func logAnswerOutcome(meta *controlLogMeta, reason string, err error) {
 	writeControlLog(meta.homeDir, entry)
 }
 
-func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string, promptExpected string, number int, text string, hasNumber, hasPrompt bool, op, homeDir string) (answerResult, *controlLogMeta, string, error) {
+func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string, promptExpected string, number int, text string, hasNumber, hasPrompt bool, op, homeDir string, afterInterrupt ...bool) (answerResult, *controlLogMeta, string, error) {
 	proc := "cli"
 	if parent := controlLogMetaFromContext(ctx); parent != nil {
 		proc = parent.proc
@@ -1704,6 +1723,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		agent:    normalizeAgent(agent),
 	}
 	ctx = withControlLogMeta(ctx, meta)
+	acceptTranscriptIdle := len(afterInterrupt) > 0 && afterInterrupt[0]
 	if !validPaneID(pane) {
 		return answerResult{}, meta, "invalid-pane", errors.New("invalid-pane")
 	}
@@ -1826,6 +1846,11 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	}
 	if !menu && hasNumber {
 		return answerResult{}, meta, "no-menu-for-option", errors.New("prompt-changed")
+	}
+	if !menu && p.Status != "idle" {
+		if acceptTranscriptIdle && p.Status != "exited" {
+			p.Status = "idle"
+		}
 	}
 	if !menu && p.Status != "idle" {
 		return answerResult{}, meta, "status-not-idle", errors.New("agent-busy")

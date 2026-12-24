@@ -815,6 +815,33 @@ func TestCodexTranscriptPathStripsSessionPrefixAndIgnoresOldCompletion(t *testin
 	}
 }
 
+func TestInterruptTurnEndedUsesAgentCompletionSources(t *testing.T) {
+	home := t.TempDir()
+	codexDir := filepath.Join(home, ".codex", "sessions")
+	if err := os.MkdirAll(codexDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	codexPath := filepath.Join(codexDir, "rollout-test.jsonl")
+	if err := os.WriteFile(codexPath, []byte(`{"type":"event_msg","timestamp":"2026-12-18T12:00:02Z","payload":{"type":"turn_aborted"}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	codex := targetPane{ID: testHiredPane, Agent: "codex", SessionID: "codex:test", CodexTranscriptPath: codexPath, LastAnswerAt: time.Date(2026, 12, 18, 12, 0, 1, 0, time.UTC)}
+	if !interruptTurnEnded(&codex, "• Working (3s · esc to interrupt)\n›", home) {
+		t.Fatal("Codex turn_aborted was not recognized")
+	}
+	claudePath := filepath.Join(home, "claude.jsonl")
+	if err := os.WriteFile(claudePath, []byte(`{"type":"assistant","timestamp":"2026-12-18T12:00:02Z","message":{"stop_reason":"end_turn","content":[]}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	claude := targetPane{Agent: "claude", TranscriptPath: claudePath, TranscriptRoot: home}
+	if !interruptTurnEnded(&claude, "plain", home) {
+		t.Fatal("Claude end_turn was not recognized")
+	}
+	if !interruptTurnEnded(&claude, "[Request interrupted by user]", home) {
+		t.Fatal("Claude interruption screen was not recognized")
+	}
+}
+
 func TestRunAnswerUsesClaudeTranscriptWhenZenttyStatusIsMissing(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")
