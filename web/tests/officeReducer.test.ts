@@ -130,6 +130,40 @@ describe('Worklane desk allocation', () => {
     expect(agent(settle(state, e).state, 'snapshot-worker')!.room).toBe(worklaneRoomId(lane.id))
   })
 
+  it('walks snapshot agents in a Worklane to their own desks, not to the room door by the printer', () => {
+    const lane = { id: 'desk-lane', order: 1, isFocused: false, room: 'Desk room', paneCount: 3 }
+    const catalog = buildRoomCatalog([lane])
+    const e = env({ roomCatalog: catalog, openRooms: new Set([...openRoomSet([], true), worklaneRoomId(lane.id)]) })
+    const ids = ['a', 'b', 'c']
+    const { state } = reduceOffice(emptyOffice(), {
+      type: 'snapshot',
+      activeAgents: ids.map(id => ({ id: `w-${id}`, name: id, role: 'debugger', state: 'working', sessionId: `s-${id}` })),
+      sessions: ids.map(id => ({ id: `s-${id}`, project: 'office', worklaneId: lane.id, state: 'active', hooked: true })),
+      worklanes: [lane],
+    }, e)
+    const settled = settle(state, e).state
+    for (const a of settled.agents.filter(x => x.assignedRoom === worklaneRoomId(lane.id))) {
+      expect(a.room).toBe(worklaneRoomId(lane.id))
+      expect(a.targetPosition).toEqual(a.deskPosition)
+      expect(a.position).toEqual(a.deskPosition)
+    }
+  })
+
+  it('walks a subagent spawned live in a Worklane to a free desk of that room', () => {
+    const lane = { id: 'sub-lane', order: 1, isFocused: false, room: 'Sub room', paneCount: 1 }
+    const e = env({ roomCatalog: buildRoomCatalog([lane]), openRooms: new Set([...openRoomSet([], true), worklaneRoomId(lane.id)]) })
+    let state = reduceOffice(emptyOffice(), {
+      type: 'snapshot', activeAgents: [],
+      sessions: [{ id: 'sub-session', project: 'office', worklaneId: lane.id, state: 'active', hooked: true }],
+      worklanes: [lane],
+    }, e).state
+    state = settle(state, e).state
+    state = reduceOffice(state, { type: 'agent_spawned', agent: { id: 'sub-1', name: 'Sub', role: 'debugger', sessionId: 'sub-session' } }, e).state
+    const a = agent(settle(state, e).state, 'sub-1')!
+    expect(a.room).toBe(worklaneRoomId(lane.id))
+    expect(a.position).toEqual(a.deskPosition)
+  })
+
   it('moves office agents into a Worklane when its catalog arrives later, leaving unassigned agents in the office', () => {
     const lane = { id: 'late-lane', order: 2, isFocused: false, room: 'Late room', paneCount: 1 }
     const withoutCatalog = reduceOffice(emptyOffice(), {
