@@ -1,2 +1,5 @@
+some transcript line
 › Allow this action?
+  1. Allow
+  2. Cancel
 Press enter to confirm

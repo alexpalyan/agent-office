@@ -476,6 +476,14 @@ func TestParseCodexSendInputModalAndFallback(t *testing.T) {
 	if !ok || len(p.Options) != 2 || !strings.Contains(p.Question, "frobnicate") {
 		t.Fatalf("unknown modal=%+v ok=%v", p, ok)
 	}
+	data, err = os.ReadFile(filepath.Join("../control/testdata", "codex-enter-to-confirm-menu.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok = parseScreen("codex", string(data))
+	if !ok || len(p.Options) != 2 || p.Question != "› Allow this action?" {
+		t.Fatalf("known menu=%+v ok=%v", p, ok)
+	}
 }
 
 func TestScreenTrimOnlyBlankEdges(t *testing.T) {

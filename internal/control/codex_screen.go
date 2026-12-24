@@ -148,6 +148,46 @@ func normalizeComposerText(value string) string { return strings.Join(strings.Fi
 
 // ParseCodexMenu recognizes only active menus in the lower screen region.
 func ParseCodexMenu(text string) *ScreenMenu {
+	block, ok := activeCodexModalBlock(text)
+	if !ok {
+		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		visible := make([]string, 0, 12)
+		for _, line := range lines {
+			if strings.TrimSpace(line) != "" {
+				visible = append(visible, line)
+			}
+		}
+		if len(visible) > 12 {
+			visible = visible[len(visible)-12:]
+		}
+		block = strings.Join(visible, "\n")
+		if hasCodexInactiveTail(block) {
+			return nil
+		}
+	}
+	return parseCodexMenuBlock(block)
+}
+
+func hasCodexInactiveTail(text string) bool {
+	lines := strings.Split(text, "\n")
+	lastOption := -1
+	for i, line := range lines {
+		if isCodexMenuChoice(strings.TrimLeft(strings.TrimSpace(line), "›> ")) {
+			lastOption = i
+		}
+	}
+	if lastOption < 0 {
+		return false
+	}
+	for _, raw := range lines[lastOption+1:] {
+		if codexModalBoundary(strings.ToLower(strings.TrimSpace(raw))) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseCodexMenuBlock(text string) *ScreenMenu {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	visible := make([]string, 0, 12)
 	for _, line := range lines {
@@ -218,7 +258,7 @@ func ParseCodexModal(text string) *ScreenMenu {
 	if !ok {
 		return nil
 	}
-	if menu := ParseCodexMenu(block); menu != nil {
+	if menu := parseCodexMenuBlock(block); menu != nil {
 		return menu
 	}
 	lines := strings.Split(strings.ReplaceAll(block, "\r\n", "\n"), "\n")
@@ -277,7 +317,11 @@ func codexModalBoundary(line string) bool {
 	if isCodexMenuChoice(strings.TrimLeft(line, "›> ")) {
 		return false
 	}
-	return strings.HasPrefix(line, "›") || strings.Contains(line, "ask codex to do anything") || strings.Contains(line, "esc to interrupt") || strings.HasPrefix(line, "gpt-") || strings.HasPrefix(line, "codex ·") || strings.Contains(line, "model ·")
+	title := strings.TrimLeft(line, "›> ")
+	if strings.HasSuffix(strings.TrimSpace(title), "?") || strings.Contains(title, "allow this") || strings.Contains(title, "review requested") || strings.Contains(title, "would you like to") || strings.Contains(title, "allow computer use to use") {
+		return false
+	}
+	return line == "›" || strings.Contains(line, "ask codex to do anything") || strings.HasPrefix(line, "› ") || strings.Contains(line, "esc to interrupt") || strings.HasPrefix(line, "gpt-") || strings.HasPrefix(line, "codex ·") || strings.Contains(line, "model ·")
 }
 
 func firstModalQuestionOrOption(lines []string) int {

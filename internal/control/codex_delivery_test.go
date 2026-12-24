@@ -186,6 +186,17 @@ func TestParseCodexSendInputModal(t *testing.T) {
 		if menu := ParseCodexModal(string(data)); menu != nil {
 			t.Fatalf("%s parsed as active menu: %#v", file, menu)
 		}
+		if menu := ParseCodexMenu(string(data)); menu != nil {
+			t.Fatalf("%s parsed by ParseCodexMenu: %#v", file, menu)
+		}
+	}
+	data, err = os.ReadFile(filepath.Join("testdata", "codex-enter-to-confirm-menu.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	menu := ParseCodexMenu(string(data))
+	if menu == nil || len(menu.Options) != 2 || menu.Question != "› Allow this action?" {
+		t.Fatalf("enter-to-confirm menu = %#v", menu)
 	}
 }
 
