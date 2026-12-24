@@ -1,0 +1,139 @@
+package statedb
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestOpenMigrationsModesAndNewerSchema(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, e := Open(home)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var v int
+	if e = d.Raw().QueryRow("SELECT version FROM schema_version").Scan(&v); e != nil || v != SchemaVersion {
+		t.Fatalf("version %d err %v", v, e)
+	}
+	if e = d.Close(); e != nil {
+		t.Fatal(e)
+	}
+	d, e = Open(home)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_ = d.Close()
+	if st, e := os.Stat(filepath.Join(home, "state.db")); e != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("db mode %v err %v", st, e)
+	}
+	if st, e := os.Stat(home); e != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %v err %v", st, e)
+	}
+	raw, e := os.OpenFile(filepath.Join(home, "state.db"), os.O_RDWR, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw.Close()
+	d, e = Open(home)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, e = d.Raw().Exec("UPDATE schema_version SET version=?", SchemaVersion+1)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_ = d.Close()
+	if _, e = Open(home); e == nil || !contains(e.Error(), "state-schema-newer") {
+		t.Fatalf("newer schema error = %v", e)
+	}
+}
+func contains(s, sub string) bool { return strings.Contains(s, sub) }
+
+func TestPaneOriginAndHiredCAS(t *testing.T) {
+	d, e := Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close()
+	for _, origin := range []string{"", "client"} {
+		if e = d.PutPane(Pane{Origin: origin, SessionID: "same", PaneID: "pane", Token: "secret"}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	panes, e := d.ListPanes("")
+	if e != nil || len(panes) != 1 {
+		t.Fatalf("panes=%v err=%v", panes, e)
+	}
+	h := Hired{PaneID: "p", Agent: "a", AgentPID: 42}
+	if e = d.PutHired(h); e != nil {
+		t.Fatal(e)
+	}
+	v := "/tmp/log"
+	if e = d.UpdateHired("p", 42, HiredPatch{TranscriptPath: &v}); e != nil {
+		t.Fatal(e)
+	}
+	if e = d.UpdateHired("p", 43, HiredPatch{}); !errors.Is(e, ErrConflict) {
+		t.Fatalf("CAS error = %v", e)
+	}
+}
+
+func TestLaunchTransitionsAndConcurrentClaim(t *testing.T) {
+	d, e := Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close()
+	if e = d.PutLaunch(Launch{LaunchID: "l", Agent: "a"}); e != nil {
+		t.Fatal(e)
+	}
+	ok, e := d.TransitionLaunch("l", "ready", "p")
+	if e != nil || !ok {
+		t.Fatalf("transition=%v err=%v", ok, e)
+	}
+	ok, e = d.TransitionLaunch("l", "failed", "")
+	if e != nil || ok {
+		t.Fatalf("second transition=%v err=%v", ok, e)
+	}
+	for i := 0; i < 30; i++ {
+		if e = d.PutPrompt(Prompt{ID: fmt.Sprint(i), SessionID: "s", Text: "x", CreatedAt: int64(i + 1)}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var mu sync.Mutex
+	claimed := map[string]bool{}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				p, e := d.Claim("s")
+				if errors.Is(e, ErrNotFound) {
+					return
+				}
+				if e != nil {
+					t.Errorf("claim: %v", e)
+					return
+				}
+				mu.Lock()
+				if claimed[p.ID] {
+					t.Errorf("duplicate claim %s", p.ID)
+				}
+				claimed[p.ID] = true
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(claimed) != 30 {
+		t.Fatalf("claimed %d", len(claimed))
+	}
+}

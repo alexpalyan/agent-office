@@ -1,0 +1,369 @@
+package statedb
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+type Pane struct {
+	Origin     string `json:"origin"`
+	SessionID  string `json:"sessionId"`
+	Tool       string `json:"tool"`
+	PaneID     string `json:"paneId"`
+	WorklaneID string `json:"worklaneId"`
+	Socket     string `json:"socket"`
+	CLI        string `json:"cli"`
+	Token      string `json:"token"`
+	UpdatedAt  int64  `json:"updatedAt"`
+}
+
+func (d *DB) PutPane(v Pane) error {
+	if v.UpdatedAt == 0 {
+		v.UpdatedAt = nowMS()
+	}
+	_, e := d.sql.Exec(`INSERT INTO panes(origin,session_id,tool,pane_id,worklane_id,socket,cli,token,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,session_id) DO UPDATE SET tool=excluded.tool,pane_id=excluded.pane_id,worklane_id=excluded.worklane_id,socket=excluded.socket,cli=excluded.cli,token=excluded.token,updated_at=excluded.updated_at`, v.Origin, v.SessionID, v.Tool, v.PaneID, v.WorklaneID, v.Socket, v.CLI, v.Token, v.UpdatedAt)
+	return e
+}
+func (d *DB) GetPane(origin, sessionID string) (*Pane, error) {
+	var p Pane
+	e := d.sql.QueryRow(`SELECT origin,session_id,tool,pane_id,worklane_id,socket,cli,token,updated_at FROM panes WHERE origin=? AND session_id=?`, origin, sessionID).Scan(&p.Origin, &p.SessionID, &p.Tool, &p.PaneID, &p.WorklaneID, &p.Socket, &p.CLI, &p.Token, &p.UpdatedAt)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &p, e
+}
+func (d *DB) ListPanes(origin string) ([]Pane, error) {
+	rows, e := d.sql.Query(`SELECT origin,session_id,tool,pane_id,worklane_id,socket,cli,token,updated_at FROM panes WHERE origin=? ORDER BY updated_at`, origin)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []Pane{}
+	for rows.Next() {
+		var p Pane
+		if e = rows.Scan(&p.Origin, &p.SessionID, &p.Tool, &p.PaneID, &p.WorklaneID, &p.Socket, &p.CLI, &p.Token, &p.UpdatedAt); e != nil {
+			return nil, e
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+func (d *DB) DeletePane(origin, sessionID string) error {
+	_, e := d.sql.Exec(`DELETE FROM panes WHERE origin=? AND session_id=?`, origin, sessionID)
+	return e
+}
+
+type Hired struct {
+	PaneID         string `json:"paneId"`
+	LaunchID       string `json:"launchId"`
+	Agent          string `json:"agent"`
+	WorklaneID     string `json:"worklaneId"`
+	PID            int    `json:"pid"`
+	AgentPID       int    `json:"agentPid"`
+	BootTime       int64  `json:"bootTime"`
+	CreatedAt      int64  `json:"createdAt"`
+	TranscriptPath string `json:"transcriptPath"`
+	LastAnswerAt   *int64 `json:"lastAnswerAt,omitempty"`
+	DismissingAt   *int64 `json:"dismissingAt,omitempty"`
+	Origin         string `json:"origin"`
+}
+type HiredPatch struct {
+	TranscriptPath *string
+	LastAnswerAt   *int64
+	DismissingAt   *int64
+}
+
+const hiredCols = `pane_id,launch_id,agent,worklane_id,pid,agent_pid,boot_time,created_at,transcript_path,last_answer_at,dismissing_at,origin`
+
+func scanHired(r interface{ Scan(...any) error }) (*Hired, error) {
+	var h Hired
+	e := r.Scan(&h.PaneID, &h.LaunchID, &h.Agent, &h.WorklaneID, &h.PID, &h.AgentPID, &h.BootTime, &h.CreatedAt, &h.TranscriptPath, &h.LastAnswerAt, &h.DismissingAt, &h.Origin)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &h, e
+}
+func (d *DB) PutHired(h Hired) error {
+	if h.CreatedAt == 0 {
+		h.CreatedAt = nowMS()
+	}
+	_, e := d.sql.Exec(`INSERT INTO hired(`+hiredCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pane_id) DO UPDATE SET launch_id=excluded.launch_id,agent=excluded.agent,worklane_id=excluded.worklane_id,pid=excluded.pid,agent_pid=excluded.agent_pid,boot_time=excluded.boot_time,created_at=excluded.created_at,transcript_path=excluded.transcript_path,last_answer_at=excluded.last_answer_at,dismissing_at=excluded.dismissing_at,origin=excluded.origin`, h.PaneID, h.LaunchID, h.Agent, h.WorklaneID, h.PID, h.AgentPID, h.BootTime, h.CreatedAt, h.TranscriptPath, h.LastAnswerAt, h.DismissingAt, h.Origin)
+	return e
+}
+func (d *DB) GetHired(paneID string) (*Hired, error) {
+	return scanHired(d.sql.QueryRow(`SELECT `+hiredCols+` FROM hired WHERE pane_id=?`, paneID))
+}
+func (d *DB) ListHired(origin, worklaneID string) ([]Hired, error) {
+	rows, e := d.sql.Query(`SELECT `+hiredCols+` FROM hired WHERE origin=? AND (?='' OR worklane_id=?) ORDER BY created_at`, origin, worklaneID, worklaneID)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []Hired{}
+	for rows.Next() {
+		h, e := scanHired(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, *h)
+	}
+	return out, rows.Err()
+}
+func (d *DB) DeleteHired(paneID string) error {
+	_, e := d.sql.Exec(`DELETE FROM hired WHERE pane_id=?`, paneID)
+	return e
+}
+func (d *DB) UpdateHired(paneID string, expectedAgentPID int, patch HiredPatch) error {
+	res, e := d.sql.Exec(`UPDATE hired SET transcript_path=COALESCE(?,transcript_path),last_answer_at=COALESCE(?,last_answer_at),dismissing_at=COALESCE(?,dismissing_at) WHERE pane_id=? AND agent_pid=?`, patch.TranscriptPath, patch.LastAnswerAt, patch.DismissingAt, paneID, expectedAgentPID)
+	if e != nil {
+		return e
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
+type Launch struct {
+	LaunchID      string `json:"launchId"`
+	Agent         string `json:"agent"`
+	Model         string `json:"model"`
+	Effort        string `json:"effort"`
+	RolePrompt    string `json:"rolePrompt"`
+	AgentArgsJSON string `json:"agentArgsJson"`
+	Task          string `json:"task"`
+	BinPath       string `json:"binPath"`
+	WorklaneID    string `json:"worklaneId"`
+	RequestedBy   string `json:"requestedBy"`
+	CreatedAt     int64  `json:"createdAt"`
+	ReadyPaneID   string `json:"readyPaneId"`
+	ReadyAt       *int64 `json:"readyAt,omitempty"`
+	State         string `json:"state"`
+}
+
+const launchCols = `launch_id,agent,model,effort,role_prompt,agent_args_json,task,bin_path,worklane_id,requested_by,created_at,ready_pane_id,ready_at,state`
+
+func scanLaunch(r interface{ Scan(...any) error }) (*Launch, error) {
+	var l Launch
+	e := r.Scan(&l.LaunchID, &l.Agent, &l.Model, &l.Effort, &l.RolePrompt, &l.AgentArgsJSON, &l.Task, &l.BinPath, &l.WorklaneID, &l.RequestedBy, &l.CreatedAt, &l.ReadyPaneID, &l.ReadyAt, &l.State)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &l, e
+}
+func (d *DB) PutLaunch(l Launch) error {
+	if l.CreatedAt == 0 {
+		l.CreatedAt = nowMS()
+	}
+	if l.AgentArgsJSON == "" {
+		l.AgentArgsJSON = "[]"
+	}
+	if l.State == "" {
+		l.State = "pending"
+	}
+	_, e := d.sql.Exec(`INSERT INTO launches(`+launchCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(launch_id) DO UPDATE SET agent=excluded.agent,model=excluded.model,effort=excluded.effort,role_prompt=excluded.role_prompt,agent_args_json=excluded.agent_args_json,task=excluded.task,bin_path=excluded.bin_path,worklane_id=excluded.worklane_id,requested_by=excluded.requested_by`, l.LaunchID, l.Agent, l.Model, l.Effort, l.RolePrompt, l.AgentArgsJSON, l.Task, l.BinPath, l.WorklaneID, l.RequestedBy, l.CreatedAt, l.ReadyPaneID, l.ReadyAt, l.State)
+	return e
+}
+func (d *DB) GetLaunch(id string) (*Launch, error) {
+	return scanLaunch(d.sql.QueryRow(`SELECT `+launchCols+` FROM launches WHERE launch_id=?`, id))
+}
+func (d *DB) ListLaunches(state string) ([]Launch, error) {
+	rows, e := d.sql.Query(`SELECT `+launchCols+` FROM launches WHERE (?='' OR state=?) ORDER BY created_at`, state, state)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []Launch{}
+	for rows.Next() {
+		l, e := scanLaunch(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, *l)
+	}
+	return out, rows.Err()
+}
+func (d *DB) DeleteLaunch(id string) error {
+	_, e := d.sql.Exec(`DELETE FROM launches WHERE launch_id=?`, id)
+	return e
+}
+func (d *DB) TransitionLaunch(id, state, paneID string) (bool, error) {
+	if state != "ready" && state != "failed" && state != "expired" {
+		return false, fmt.Errorf("invalid launch state %q", state)
+	}
+	var ready any
+	if state == "ready" {
+		ready = nowMS()
+	}
+	res, e := d.sql.Exec(`UPDATE launches SET state=?,ready_pane_id=?,ready_at=? WHERE launch_id=? AND state='pending'`, state, paneID, ready, id)
+	if e != nil {
+		return false, e
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+type Prompt struct {
+	ID        string `json:"id"`
+	SessionID string `json:"sessionId"`
+	Text      string `json:"text"`
+	FromWho   string `json:"fromWho"`
+	CreatedAt int64  `json:"createdAt"`
+	ClaimedAt *int64 `json:"claimedAt,omitempty"`
+}
+
+func (d *DB) PutPrompt(p Prompt) error {
+	if p.CreatedAt == 0 {
+		p.CreatedAt = nowMS()
+	}
+	_, e := d.sql.Exec(`INSERT INTO prompt_queue VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,text=excluded.text,from_who=excluded.from_who,created_at=excluded.created_at`, p.ID, p.SessionID, p.Text, p.FromWho, p.CreatedAt, p.ClaimedAt)
+	return e
+}
+func scanPrompt(r interface{ Scan(...any) error }) (*Prompt, error) {
+	var p Prompt
+	e := r.Scan(&p.ID, &p.SessionID, &p.Text, &p.FromWho, &p.CreatedAt, &p.ClaimedAt)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &p, e
+}
+func (d *DB) GetPrompt(id string) (*Prompt, error) {
+	return scanPrompt(d.sql.QueryRow(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE id=?`, id))
+}
+func (d *DB) ListPrompts(sessionID string) ([]Prompt, error) {
+	rows, e := d.sql.Query(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE session_id=? ORDER BY created_at,id`, sessionID)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []Prompt{}
+	for rows.Next() {
+		p, e := scanPrompt(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+func (d *DB) DeletePrompt(id string) error {
+	_, e := d.sql.Exec(`DELETE FROM prompt_queue WHERE id=?`, id)
+	return e
+}
+func (d *DB) Claim(sessionID string) (*Prompt, error) {
+	tx, e := d.sql.Begin()
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+	p, e := scanPrompt(tx.QueryRow(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE session_id=? AND claimed_at IS NULL ORDER BY created_at,id LIMIT 1`, sessionID))
+	if e != nil {
+		return nil, e
+	}
+	at := time.Now().UTC().UnixMilli()
+	res, e := tx.Exec(`UPDATE prompt_queue SET claimed_at=? WHERE id=? AND claimed_at IS NULL`, at, p.ID)
+	if e != nil {
+		return nil, e
+	}
+	n, _ := res.RowsAffected()
+	if n != 1 {
+		return nil, ErrConflict
+	}
+	p.ClaimedAt = &at
+	if e = tx.Commit(); e != nil {
+		return nil, e
+	}
+	return p, nil
+}
+
+type Interrupt struct {
+	SessionID string `json:"sessionId"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+func (d *DB) PutInterrupt(v Interrupt) error {
+	if v.CreatedAt == 0 {
+		v.CreatedAt = nowMS()
+	}
+	_, e := d.sql.Exec(`INSERT INTO interrupts VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET created_at=excluded.created_at`, v.SessionID, v.CreatedAt)
+	return e
+}
+func (d *DB) GetInterrupt(id string) (*Interrupt, error) {
+	var v Interrupt
+	e := d.sql.QueryRow(`SELECT session_id,created_at FROM interrupts WHERE session_id=?`, id).Scan(&v.SessionID, &v.CreatedAt)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &v, e
+}
+func (d *DB) ListInterrupts() ([]Interrupt, error) {
+	rows, e := d.sql.Query(`SELECT session_id,created_at FROM interrupts ORDER BY created_at`)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []Interrupt{}
+	for rows.Next() {
+		var v Interrupt
+		if e = rows.Scan(&v.SessionID, &v.CreatedAt); e != nil {
+			return nil, e
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+func (d *DB) DeleteInterrupt(id string) error {
+	_, e := d.sql.Exec(`DELETE FROM interrupts WHERE session_id=?`, id)
+	return e
+}
+
+type Client struct {
+	ClientID   string `json:"clientId"`
+	Name       string `json:"name"`
+	KeyHash    string `json:"keyHash"`
+	PairedAt   int64  `json:"pairedAt"`
+	LastSeenAt *int64 `json:"lastSeenAt,omitempty"`
+}
+
+func (d *DB) PutClient(v Client) error {
+	if v.PairedAt == 0 {
+		v.PairedAt = nowMS()
+	}
+	_, e := d.sql.Exec(`INSERT INTO clients VALUES(?,?,?,?,?) ON CONFLICT(client_id) DO UPDATE SET name=excluded.name,key_hash=excluded.key_hash,paired_at=excluded.paired_at,last_seen_at=excluded.last_seen_at`, v.ClientID, v.Name, v.KeyHash, v.PairedAt, v.LastSeenAt)
+	return e
+}
+func (d *DB) GetClient(id string) (*Client, error) {
+	var v Client
+	e := d.sql.QueryRow(`SELECT client_id,name,key_hash,paired_at,last_seen_at FROM clients WHERE client_id=?`, id).Scan(&v.ClientID, &v.Name, &v.KeyHash, &v.PairedAt, &v.LastSeenAt)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &v, e
+}
+func (d *DB) ListClients() ([]Client, error) {
+	rows, e := d.sql.Query(`SELECT client_id,name,key_hash,paired_at,last_seen_at FROM clients ORDER BY paired_at`)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []Client{}
+	for rows.Next() {
+		var v Client
+		if e = rows.Scan(&v.ClientID, &v.Name, &v.KeyHash, &v.PairedAt, &v.LastSeenAt); e != nil {
+			return nil, e
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+func (d *DB) DeleteClient(id string) error {
+	_, e := d.sql.Exec(`DELETE FROM clients WHERE client_id=?`, id)
+	return e
+}
+
+// MarshalAgentArgsJSON validates or encodes launch arguments for callers.
+func MarshalAgentArgsJSON(v any) (string, error) { b, e := json.Marshal(v); return string(b), e }

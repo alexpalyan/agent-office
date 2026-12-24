@@ -20,6 +20,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/perms"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/tools"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
@@ -47,6 +48,7 @@ type Server struct {
 	companion        *CompanionHub
 	hire             HireService
 	worklanes        *zentty.WorklaneCatalog
+	stateDB          *statedb.DB
 	videoPaused      bool
 	promptLocksMu    sync.Mutex
 	promptLocks      map[string]*sessionPromptLock
@@ -67,6 +69,7 @@ type Options struct {
 	Hub       *Hub
 	Hire      HireService
 	Worklanes *zentty.WorklaneCatalog
+	StateDB   *statedb.DB
 }
 
 // New creates a new Server instance.
@@ -94,6 +97,7 @@ func New(rt config.Runtime, uiFS fs.FS, opts ...Options) *Server {
 		}
 		s.hire = opts[0].Hire
 		s.worklanes = opts[0].Worklanes
+		s.stateDB = opts[0].StateDB
 	}
 	if s.office != nil && s.office.RemoteTranscript == nil {
 		s.office.RemoteTranscript = func(origin, sessionID, client string) []transcript.Entry {
