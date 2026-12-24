@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatUsageAge, formatUsageCountdown, groupUsageLimits, hasUsageData, readSessionsExpanded, reduceMeters, shouldShowUsageLimit, sortUsageLimits, usageLimitLabel, usageLimitTone, usageLimitUpdatedLabel, usageRemaining, writeSessionsExpanded, type UsageLimit } from '../src/meters'
+import { formatUsageAge, formatUsageCountdown, groupUsageLimits, hasUsageData, readSessionsExpanded, reduceMeters, shouldShowUsageLimit, sortUsageLimits, usageLimitLabel, usageLimitTone, usageLimitUpdatedLabel, usagePaceTone, usageRemaining, writeSessionsExpanded, type UsageLimit } from '../src/meters'
 
 describe('office usage limits', () => {
   it('shows remaining availability and resets expired windows to full', () => {
@@ -13,6 +13,26 @@ describe('office usage limits', () => {
     expect(usageLimitTone(39)).toBe('warn')
     expect(usageLimitTone(20)).toBe('warn')
     expect(usageLimitTone(19)).toBe('danger')
+  })
+
+  it('colors quotas by projected use at reset', () => {
+    const week = 7 * 86400
+    const fiveHours = 5 * 3600
+    const now = 1_000_000
+    expect(usagePaceTone(85, now + 4 * 3600, week, 15, now)).toBe('ok')
+    expect(usagePaceTone(40, now + 4.5 * 3600, fiveHours, 60, now)).toBe('danger')
+    expect(usagePaceTone(50, now + 1800, 3600, 50, now)).toBe('ok')
+    expect(usagePaceTone(50.5, now + 1800, 3600, 49.5, now)).toBe('warn')
+    expect(usagePaceTone(65, now + 1800, 3600, 35, now)).toBe('warn')
+    expect(usagePaceTone(65.5, now + 1800, 3600, 34.5, now)).toBe('danger')
+  })
+
+  it('handles the start, missing reset, and expired quota windows', () => {
+    const now = 1_000
+    expect(usagePaceTone(0, now + 3600, 3600, 100, now)).toBe('ok')
+    expect(usagePaceTone(1, now + 3600, 3600, 99, now)).toBe('danger')
+    expect(usagePaceTone(19, undefined, 3600, 81, now)).toBe(usageLimitTone(81))
+    expect(usagePaceTone(99, now - 1, 3600, 100, now)).toBe('ok')
   })
 
   it('formats reset countdowns in minutes, hours, and days and omits past resets', () => {

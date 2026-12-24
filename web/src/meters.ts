@@ -292,6 +292,23 @@ export function usageLimitTone(remaining: number | null | undefined): Tone {
   return 'ok'
 }
 
+export const FIVE_HOUR_WINDOW_SECONDS = 5 * 60 * 60
+export const SEVEN_DAY_WINDOW_SECONDS = 7 * 24 * 60 * 60
+
+/** Color quota bars by projected use at reset, falling back when timing is unavailable. */
+export function usagePaceTone(used: number | undefined, resetsAt: number | undefined, windowSeconds: number, remaining: number | null | undefined, nowSeconds = Date.now() / 1000): Tone {
+  if (used == null || !Number.isFinite(used) || resetsAt == null || !Number.isFinite(resetsAt) || resetsAt <= nowSeconds) {
+    return usageLimitTone(remaining)
+  }
+  const elapsed = Math.max(0, Math.min(1, 1 - (resetsAt - nowSeconds) / windowSeconds))
+  if (used === 0) return 'ok'
+  if (elapsed === 0) return 'danger'
+  const projected = used / elapsed
+  if (projected <= 100) return 'ok'
+  if (projected <= 130) return 'warn'
+  return 'danger'
+}
+
 export function usageRemaining(used: number | undefined, resetsAt: number | undefined, nowSeconds = Date.now() / 1000): number | null {
   if (used == null || !Number.isFinite(used)) return null
   if (resetsAt != null && resetsAt > 0 && resetsAt <= nowSeconds) return 100
