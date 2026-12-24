@@ -153,29 +153,39 @@ func TestParseCodexMenusAndHideAlways(t *testing.T) {
 }
 
 func TestParseCodexSendInputModal(t *testing.T) {
-	for _, selected := range []string{"› 1. Yes, proceed (y)", "› 2. No, and tell Codex what to do differently (esc)"} {
-		first, second := "  1. Yes, proceed (y)", "  2. No, and tell Codex what to do differently (esc)"
-		if strings.HasPrefix(selected, "› 1.") {
-			first = "› " + strings.TrimSpace(first)
-		} else {
-			second = "› " + strings.TrimSpace(second)
+	for _, file := range []string{"codex-send-input-selected-1.txt", "codex-send-input-selected-2.txt", "codex-send-input-long.txt"} {
+		data, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
 		}
-		screen := "Would you like to send input to terminal 48839?\n\n  Environment: local\n  Reason: Send input to an existing terminal.\n  Input: \\\"dmesg | grep x\\\"\n\n" + first + "\n" + second + "\n  Press enter to confirm or esc to cancel"
+		screen := string(data)
 		menu := ParseCodexMenu(screen)
 		if menu == nil || len(menu.Options) != 2 || !strings.Contains(menu.Question, "Environment: local") || menu.Options[1].Label != "No, and tell Codex what to do differently (esc)" {
-			t.Fatalf("send-input menu = %#v", menu)
+			t.Fatalf("%s menu = %#v", file, menu)
 		}
-		if selectedCodexOption(menu.Options) != map[bool]int{true: 0, false: 1}[strings.HasPrefix(selected, "› 1.")] {
-			t.Fatalf("selected option = %#v", menu.Options)
+		wantSelected := 0
+		if file == "codex-send-input-selected-2.txt" {
+			wantSelected = 1
+		}
+		if selectedCodexOption(menu.Options) != wantSelected {
+			t.Fatalf("%s selected option = %#v", file, menu.Options)
 		}
 	}
-	long := "Would you like to send input to terminal 48839?\n  Environment: local\n  Reason: Send input\n  Input: " + strings.Repeat("long command ", 140) + "\n› 1. Yes, proceed\n  2. No, and tell Codex what to do differently\n  Press enter to confirm or esc to cancel"
-	if menu := ParseCodexMenu(long); menu == nil || !strings.Contains(menu.Question, "Would you like to send input") {
-		t.Fatalf("long menu = %#v", menu)
+	data, err := os.ReadFile(filepath.Join("testdata", "codex-unknown-modal.txt"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	unknown := "Would you like to frobnicate the widget?\n› 1. Yes\n  2. No\n  Press enter to confirm or esc to cancel"
-	if menu := ParseCodexMenu(unknown); menu == nil || !strings.Contains(menu.Question, "frobnicate") {
+	if menu := ParseCodexModal(string(data)); menu == nil || len(menu.Options) != 2 || !strings.Contains(menu.Question, "frobnicate") {
 		t.Fatalf("unknown menu = %#v", menu)
+	}
+	for _, file := range []string{"codex-idle-brief-in-transcript.txt", "codex-idle-numbered-transcript.txt"} {
+		data, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if menu := ParseCodexModal(string(data)); menu != nil {
+			t.Fatalf("%s parsed as active menu: %#v", file, menu)
+		}
 	}
 }
 

@@ -1,0 +1,58 @@
+  ## Імовірні причини (перевірити, не вірити на слово)                                                                                                                         
+                                                                                                                                                                               
+  1. ParseCodexMenu (internal/control/codex_screen.go): codexMenuIndex ловить «press enter to confirm», але lastMenuTitleBefore знає лише                                      
+     «review requested», «allow this», «allow computer use to use», «what should codex do». Заголовка не знайдено → меню починається з рядка                                   
+     підказки, нижче за варіанти → Options порожні → nil. Також вікно в останні 12 непорожніх рядків може відрізати заголовок довгого запиту.                                  
+                                                                                                                                                                               
+  2. Розбір запиту в wait (internal/hire/wait_answer.go, ~рядок 238) шукає лише «would you like to run the following command» та подібні.                                      
+  3. Перевірити, чи wait для Codex взагалі дивиться на екран, коли Zentty / rollout кажуть running. Якщо ні — це теж причина.                                                  
+                                                                                                                                                                               
+  ## Що зробити                                                                                                                                                                
+                                                                                                                                                                               
+  1. Конкретний запит: «Would you like to send input to terminal …?» з двома варіантами (без «don't ask again») → waiting з promptId,                                          
+     питанням (заголовок + Environment/Reason/Input, обрізати як інші) і варіантами; answer --prompt <id> 1 і 2 [text] працюють                                                
+     (варіант 2 — текстовий, як «tell Codex» в інших запитах).                                                                                                                 
+                                                                                                                                                                               
+  2. Загальний fallback: будь-який модальний блок Codex з «Press enter to confirm» / «esc to cancel» і нумерованими варіантами → waiting,                                      
+     навіть якщо заголовок незнайомий. Заголовком вважати найближчий непорожній рядок над першим варіантом, що закінчується на ?                                               
+     (або перший рядок блоку). Не плутати з композером, транскриптом і вже відповіденими меню (наявні тести на codex-old-* мають лишитися зеленими).                           
+                                                                                                                                                                               
+  3. Якщо варіантів розібрати не вдалося, але модальний блок явно є — однаково waiting (питання = текст блоку, options порожні),                                               
+     щоб керівник прокинувся; answer --prompt тоді відповідає зрозумілою помилкою, а не мовчить.                                                                               
+                                                                                                                                                                               
+  4. Одна спільна логіка для control і hire, без третьої копії ключових фраз.                                                                                                  
+                                                                                                                                                                               
+  ## Тести                                                                                                                                                                     
+                                                                                                                                                                               
+  • нові фікстури в internal/control/testdata/: запит вище (обраний 1-й варіант; обраний 2-й), той самий з довгим Input, що виходить за 12 рядків,                             
+    і вигаданий незнайомий запит (Would you like to frobnicate the widget? з «Press enter to confirm or esc to cancel»);                                                       
+                                                                                                                                                                               
+  • ParseCodexMenu і розбір у wait дають питання, варіанти, обраний, текстовий варіант;                                                                                        
+  • wait для Codex повертає waiting на такому екрані, навіть коли статус панелі running;                                                                                       
+  • наявні тести Codex/Claude/Gemini меню не ламаються.                                                                                                                        
+    go test ./..., go vet ./... зелені.                                                                                                                                        
+                                                                                                                                                                               
+  ## Правила                                                                                                                                                                   
+                                                                                                                                                                               
+  • Комітити можна в будь-який час до 2026-12-31 (власник у відпустці, хуки вимкнено). Без --no-verify, дати комітів не переписувати.                                          
+  • Коміти й PR англійською, без приватних шляхів, імен агентів і назв робочих проєктів.                                                                                       
+  • Порядок: закомітити → звіт і стоп. Після рев'ю (рев'юер напише) — ти сам: git push -u origin fix/codex-unknown-prompt,                                                     
+    gh pr create --base main з Closes #44 і описом (що, чому, як перевірено), gh pr checks, звіт із посиланням. Без force-push, без merge.                                     
+                                                                                                                                                                               
+ 
+▸ Worked for 4m 2s • 13:18                                                                                                                                                     
+ 
+• Implemented and committed as daf53bd (fix(codex): detect unknown approval prompts).
+ 
+  wait and Codex menu parsing now share modal detection, including unknown modal prompts with no parseable options. The parser recognizes the send-input prompt, keeps longer
+  prompt context, and preserves Codex command extraction.
+ 
+  Checks passed: go test ./... and go vet ./....
+ 
+  The branch is one commit ahead of origin/main. As requested, I stopped after the commit; I have not pushed or created a PR.
+ 
+                                                                                                                                                                               
+› Ask Codex to do anything                                                                                                                                                     
+                                                                                                                                                                               
+  GPT-6 Luna low · ~/Development/alexpalyan/agent-office-60 · Виправити невідомий запит Codex
+  ← for agents · ? for shortcuts                                                                                                                     ⚠ 3 warnings · f2 to view

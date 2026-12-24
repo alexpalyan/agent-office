@@ -1,0 +1,6 @@
+  The fixture says: Press enter to confirm or esc to cancel
+  1. first
+  2. second
+• Working (27s • esc to interrupt)
+
+› Ask Codex to do anything

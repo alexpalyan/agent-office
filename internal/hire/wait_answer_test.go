@@ -445,15 +445,36 @@ Press enter to confirm or esc to cancel`
 }
 
 func TestParseCodexSendInputModalAndFallback(t *testing.T) {
-	screen := "Would you like to send input to terminal 48839?\nEnvironment: local\nReason: Send input to an existing terminal.\nInput: \\\"dmesg | grep x\\\"\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\nPress enter to confirm or esc to cancel"
-	p, ok := parseScreen("codex", screen)
-	if !ok || len(p.Options) != 2 || p.Selected != 0 || !p.Options[1].Text || !strings.Contains(p.Question, "Input:") {
-		t.Fatalf("prompt=%+v ok=%v", p, ok)
+	for _, file := range []string{"codex-send-input-selected-1.txt", "codex-send-input-selected-2.txt", "codex-send-input-long.txt"} {
+		data, err := os.ReadFile(filepath.Join("../control/testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, ok := parseScreen("codex", string(data))
+		wantSelected := 0
+		if file == "codex-send-input-selected-2.txt" {
+			wantSelected = 1
+		}
+		if !ok || len(p.Options) != 2 || p.Selected != wantSelected || !p.Options[1].Text || !strings.Contains(p.Question, "Input:") {
+			t.Fatalf("%s prompt=%+v ok=%v", file, p, ok)
+		}
 	}
-	unknown := "Would you like to frobnicate the widget?\nPress enter to confirm or esc to cancel"
-	p, ok = parseScreen("codex", unknown)
-	if !ok || len(p.Options) != 0 || !strings.Contains(p.Question, "frobnicate") {
-		t.Fatalf("fallback=%+v ok=%v", p, ok)
+	for _, file := range []string{"codex-idle-brief-in-transcript.txt", "codex-idle-numbered-transcript.txt"} {
+		data, err := os.ReadFile(filepath.Join("../control/testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := parseScreen("codex", string(data)); ok {
+			t.Fatalf("%s incorrectly parsed as waiting", file)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join("../control/testdata", "codex-unknown-modal.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := parseScreen("codex", string(data))
+	if !ok || len(p.Options) != 2 || !strings.Contains(p.Question, "frobnicate") {
+		t.Fatalf("unknown modal=%+v ok=%v", p, ok)
 	}
 }
 

@@ -207,7 +207,7 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 			for i, o := range m.Options {
 				label := o.Label
 				low := strings.ToLower(label)
-				textOpt := strings.Contains(low, "tell codex") || strings.Contains(low, "tell ") || strings.Contains(low, "what to do differently")
+				textOpt := strings.Contains(low, "tell codex") || strings.Contains(low, "what to do differently")
 				p.Options = append(p.Options, WaitOption{N: i + 1, Label: label, Text: textOpt})
 				if o.Selected {
 					p.Selected = i
@@ -224,6 +224,7 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 			}
 			return p, true
 		}
+		return screenPrompt{}, false
 	}
 	if agent == "gemini" {
 		if p, ok := parseGeminiScreenMenu(screen); ok {
