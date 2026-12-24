@@ -156,7 +156,7 @@ func TestRunAnswerEmptyAgentStatusLogsEmptyFieldsAndReturnsAgentBusy(t *testing.
 
 	home := t.TempDir()
 	secretTranscript := filepath.Join(home, "secret-transcript-marker.jsonl")
-	if err := writeHiredPaneRecord(home, testLogPane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, testLogPane, hiredPaneRecord{
 		Agent:          "codex",
 		WorklaneID:     testLogWorklane,
 		PID:            os.Getpid(),
@@ -391,23 +391,13 @@ esac
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, testLogPane, hiredPaneRecord{Agent: "claude", WorklaneID: testLogWorklane, PID: os.Getpid(), AgentPID: child.Process.Pid, BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: transcriptPath}); err != nil {
+	if err := writeHiredPaneForTest(t, home, testLogPane, hiredPaneRecord{Agent: "claude", WorklaneID: testLogWorklane, PID: os.Getpid(), AgentPID: child.Process.Pid, BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: transcriptPath}); err != nil {
 		t.Fatal(err)
 	}
 	svc := NewService(home, "/bin/agent-office", 3434, Dependencies{
 		LookPath: func(string) (string, error) { return cli, nil },
 		Now:      time.Now,
 	})
-	if err := svc.writeHiredRun(hiredRun{
-		LaunchID:   strings.Repeat("a", 32),
-		PaneID:     testLogPane,
-		WorklaneID: testLogWorklane,
-		Agent:      "claude",
-		CreatedAt:  time.Now().UTC(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	err := svc.DismissSession(context.Background(), sessionID)
 	if err != nil {
 		t.Fatalf("DismissSession err=%v", err)
@@ -501,7 +491,7 @@ func TestRunDismissAndRunWaitControlLog(t *testing.T) {
 		case <-time.After(time.Second):
 		}
 	})
-	if err := writeHiredPaneRecord(home, testLogPane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, testLogPane, hiredPaneRecord{
 		Agent:      "codex",
 		WorklaneID: testLogWorklane,
 		PID:        os.Getpid(),

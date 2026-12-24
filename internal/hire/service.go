@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/agentbin"
+	"github.com/alexpalyan/agent-office/internal/stateclient"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
@@ -55,21 +58,18 @@ type Options struct {
 }
 
 type Request struct {
-	Agent      string `json:"agent"`
-	Model      string `json:"model"`
-	Effort     string `json:"effort"`
-	Role       string `json:"role"`
-	Task       string `json:"task"`
-	WorklaneID string `json:"worklaneId"`
+	Agent           string `json:"agent"`
+	Model           string `json:"model"`
+	Effort          string `json:"effort"`
+	Role            string `json:"role"`
+	Task            string `json:"task"`
+	WorklaneID      string `json:"worklaneId"`
+	CWD             string `json:"cwd,omitempty"`
+	Title           string `json:"title,omitempty"`
+	RequesterPaneID string `json:"requesterPaneId,omitempty"`
 }
 
 type Started struct {
-	LaunchID   string `json:"launchId"`
-	PaneID     string `json:"paneId"`
-	WorklaneID string `json:"worklaneId"`
-}
-
-type Ready struct {
 	LaunchID   string `json:"launchId"`
 	PaneID     string `json:"paneId"`
 	WorklaneID string `json:"worklaneId"`
@@ -104,8 +104,6 @@ type Service struct {
 	port             int
 	deps             Dependencies
 	launchMu         sync.Mutex
-	readyMu          sync.Mutex
-	pending          map[string]pendingReady
 	rolesWarn        sync.Once
 	modelsMu         sync.RWMutex
 	models           map[string][]Model
@@ -119,20 +117,6 @@ type Service struct {
 	codexWarn        sync.Once
 }
 
-type pendingReady struct {
-	worklaneID string
-	agent      string
-	ch         chan Ready
-}
-
-type hiredRun struct {
-	LaunchID   string    `json:"launchId"`
-	PaneID     string    `json:"paneId"`
-	WorklaneID string    `json:"worklaneId"`
-	Agent      string    `json:"agent"`
-	CreatedAt  time.Time `json:"createdAt"`
-}
-
 type launchFile struct {
 	Agent      string    `json:"agent"`
 	BinaryPath string    `json:"binaryPath,omitempty"`
@@ -144,6 +128,19 @@ type launchFile struct {
 	CWD        string    `json:"cwd,omitempty"`
 	Title      string    `json:"title,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
+}
+
+func launchToState(id string, value launchFile, worklaneID string) statedb.Launch {
+	args, _ := json.Marshal(value.AgentArgs)
+	return statedb.Launch{LaunchID: id, Agent: value.Agent, Model: value.Model, Effort: value.Effort, RolePrompt: value.Role, AgentArgsJSON: string(args), Task: value.Task, BinPath: value.BinaryPath, WorklaneID: worklaneID, CreatedAt: value.CreatedAt.UTC().UnixMilli(), State: "pending", CWD: value.CWD, Title: value.Title}
+}
+
+func launchFromState(value *statedb.Launch) (launchFile, error) {
+	var args []string
+	if err := json.Unmarshal([]byte(value.AgentArgsJSON), &args); err != nil {
+		return launchFile{}, errors.New("invalid launch arguments")
+	}
+	return launchFile{Agent: value.Agent, BinaryPath: value.BinPath, Model: value.Model, Effort: value.Effort, Role: value.RolePrompt, AgentArgs: args, Task: value.Task, CWD: value.CWD, Title: value.Title, CreatedAt: time.UnixMilli(value.CreatedAt).UTC()}, nil
 }
 
 func (s *Service) validateRequest(req Request) (agentSpec, Model, Role, error) {
@@ -243,36 +240,45 @@ func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string
 		return Started{}, errors.New("launch-failed")
 	}
 	launch := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: cwd, Title: title, CreatedAt: s.deps.Now().UTC()}
-	if err := writeLocalLaunch(s.homeDir, id, launch); err != nil {
-		return Started{}, errors.New("launch-failed")
+	client, err := stateclient.NewWithPort(s.homeDir, s.port, 0)
+	if err != nil {
+		return Started{}, err
+	}
+	stateLaunch := launchToState(id, launch, worklaneID)
+	stateLaunch.RequestedBy = paneID
+	if err = client.CreateLaunch(stateLaunch); err != nil {
+		return Started{}, err
 	}
 	args := []string{"split", "right", "--pane-id", paneID, "--worklane-id", worklaneID, "--pane-token", paneToken, "--", s.binary, "hire-run", "--home", s.homeDir, "--local", id}
 	if err := s.deps.Split(ctx, cli, zentty.CommandEnv(socket), args); err != nil {
-		_ = removeLaunch(s.homeDir, id)
+		_ = client.DeleteLaunch(id)
 		return Started{}, errors.New("split-failed")
 	}
-	return waitForLocalReady(ctx, s.homeDir, id, worklaneID, readyTimeout)
+	return waitForLaunchReady(ctx, client, id, worklaneID, readyTimeout)
 }
 
-func waitForLocalReady(ctx context.Context, homeDir, id, worklaneID string, timeout time.Duration) (Started, error) {
-	readyPath := filepath.Join(homeDir, "hire", id+".ready")
+func waitForLaunchReady(ctx context.Context, client *stateclient.Client, id, worklaneID string, timeout time.Duration) (Started, error) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if pane, err := readReady(readyPath); err == nil {
-			_ = os.Remove(readyPath)
-			return Started{LaunchID: id, PaneID: pane, WorklaneID: worklaneID}, nil
+		status, err := client.GetLaunchStatus(id)
+		if err != nil {
+			return Started{}, err
+		}
+		if status.State == "ready" {
+			return Started{LaunchID: id, PaneID: status.ReadyPaneID, WorklaneID: worklaneID}, nil
+		}
+		if status.State == "failed" || status.State == "expired" {
+			return Started{}, fmt.Errorf("launch-%s", status.State)
 		}
 		select {
 		case <-ctx.Done():
-			_ = os.Remove(readyPath)
-			_ = removeLaunch(homeDir, id)
+			_ = client.FailLaunch(id)
 			return Started{}, errors.New("launch-timeout")
 		case <-deadline.C:
-			_ = os.Remove(readyPath)
-			_ = removeLaunch(homeDir, id)
+			_ = client.FailLaunch(id)
 			return Started{}, errors.New("launch-timeout")
 		case <-ticker.C:
 		}
@@ -287,23 +293,6 @@ func envValue(env []string, key string) string {
 		}
 	}
 	return ""
-}
-
-func readReady(path string) (string, error) {
-	f, err := openPrivateRegular(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 128))
-	if err != nil {
-		return "", err
-	}
-	pane := strings.TrimSpace(string(b))
-	if !paneIDRE.MatchString(pane) {
-		return "", errors.New("invalid ready pane")
-	}
-	return pane, nil
 }
 
 // ListOptions exposes agent/model/role catalogs without inspecting Zentty.
@@ -371,7 +360,7 @@ func NewService(homeDir, binary string, port int, deps Dependencies) *Service {
 	for _, spec := range agentSpecs {
 		models[spec.id] = cloneModels(spec.models)
 	}
-	s := &Service{homeDir: homeDir, binary: binary, port: port, deps: deps, pending: make(map[string]pendingReady), models: models}
+	s := &Service{homeDir: homeDir, binary: binary, port: port, deps: deps, models: models}
 	s.scheduleAgyRefresh(true)
 	return s
 }
@@ -469,79 +458,59 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if s.binary == "" {
 		return Started{}, errors.New("launch-failed")
 	}
-	data := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CreatedAt: s.deps.Now().UTC()}
-	if err := writeLaunch(s.homeDir, id, data); err != nil {
-		return Started{}, errors.New("launch-failed")
+	data := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: req.CWD, Title: req.Title, CreatedAt: s.deps.Now().UTC()}
+	if data.CWD == "" {
+		data.CWD = focus.CWD
 	}
-	ch := make(chan Ready, 1)
-	s.readyMu.Lock()
-	s.pending[id] = pendingReady{worklaneID: focus.WorklaneID, agent: req.Agent, ch: ch}
-	s.readyMu.Unlock()
-	defer func() {
-		s.readyMu.Lock()
-		delete(s.pending, id)
-		s.readyMu.Unlock()
-		_ = removeLaunch(s.homeDir, id)
-	}()
+	if data.Title == "" {
+		data.Title = focus.WorklaneTitle
+	}
+	stateLaunch := launchToState(id, data, focus.WorklaneID)
+	stateLaunch.RequestedBy = req.RequesterPaneID
+	if stateLaunch.RequestedBy == "" {
+		stateLaunch.RequestedBy = focus.PaneID
+	}
+	client, err := stateclient.NewWithPort(s.homeDir, s.port, 0)
+	if err != nil {
+		return Started{}, err
+	}
+	if err = client.CreateLaunch(stateLaunch); err != nil {
+		return Started{}, err
+	}
 	args := []string{"split", "right", "--worklane-id", focus.WorklaneID, "--pane-token", focus.PaneToken, "--", s.binary, "hire-run", "--home", s.homeDir, "--port", strconv.Itoa(s.port), id}
 	if err := s.deps.Split(ctx, focus.CLI, zentty.CommandEnv(focus.Socket), args); err != nil {
+		_ = client.DeleteLaunch(id)
 		return Started{}, errors.New("split-failed")
 	}
-	timer := time.NewTimer(readyTimeout)
-	defer timer.Stop()
-	select {
-	case ready := <-ch:
-		return Started{LaunchID: id, PaneID: ready.PaneID, WorklaneID: ready.WorklaneID}, nil
-	case <-ctx.Done():
-		return Started{}, errors.New("launch-timeout")
-	case <-timer.C:
-		return Started{}, errors.New("launch-timeout")
-	}
+	return waitForLaunchReady(ctx, client, id, focus.WorklaneID, readyTimeout)
 }
 
 func validServerRuntime(homeDir string, port int) bool {
 	return filepath.IsAbs(homeDir) && !strings.ContainsAny(homeDir, "\r\n\x00") && port >= 1 && port <= 65535
 }
 
-func (s *Service) Acknowledge(ready Ready) bool {
-	if !launchIDPattern.MatchString(ready.LaunchID) || !paneIDRE.MatchString(ready.PaneID) || !worklaneRE.MatchString(ready.WorklaneID) {
-		return false
-	}
-	s.readyMu.Lock()
-	pending, ok := s.pending[ready.LaunchID]
-	if ok && pending.worklaneID != ready.WorklaneID {
-		ok = false
-	}
-	if ok {
-		run := hiredRun{LaunchID: ready.LaunchID, PaneID: ready.PaneID, WorklaneID: ready.WorklaneID, Agent: pending.agent, CreatedAt: s.deps.Now().UTC()}
-		if err := s.writeHiredRun(run); err != nil {
-			ok = false
-		}
-	}
-	if ok {
-		select {
-		case pending.ch <- ready:
-		default:
-			ok = false
-		}
-	}
-	s.readyMu.Unlock()
-	return ok
-}
-
 // HiredSessions returns active pane-backed sessions created by this office.
 func (s *Service) HiredSessions() map[string]bool {
-	runs := s.readHiredRuns()
 	out := make(map[string]bool)
 	records, err := zentty.ReadPaneRecords(filepath.Join(s.homeDir, zentty.DirName))
 	if err != nil {
 		return out
 	}
-	for _, run := range runs {
-		for _, record := range records {
-			if record.PaneID == run.PaneID && record.WorklaneID == run.WorklaneID {
-				out[record.SessionID] = true
-			}
+	client, err := stateclient.NewWithPort(s.homeDir, s.port, 0)
+	if err != nil {
+		return out
+	}
+	hired, err := client.ListHired("")
+	if err != nil {
+		return out
+	}
+	byPane := make(map[string]bool, len(hired))
+	for _, h := range hired {
+		byPane[h.PaneID] = true
+	}
+	for _, record := range records {
+		if byPane[record.PaneID] {
+			out[record.SessionID] = true
 		}
 	}
 	return out
@@ -552,12 +521,12 @@ func (s *Service) IsOfficeHiredSession(sessionID string) bool {
 	if err != nil || !ok {
 		return false
 	}
-	for _, run := range s.readHiredRuns() {
-		if run.PaneID == record.PaneID && run.WorklaneID == record.WorklaneID {
-			return true
-		}
+	client, err := stateclient.NewWithPort(s.homeDir, s.port, 0)
+	if err != nil {
+		return false
 	}
-	return false
+	hired, err := client.GetHired(record.PaneID)
+	return err == nil && hired.WorklaneID == record.WorklaneID
 }
 
 func (s *Service) DismissSession(ctx context.Context, sessionID string) error {
@@ -601,46 +570,6 @@ func agentExitCommand(agent string) string {
 	default:
 		return ""
 	}
-}
-
-func (s *Service) writeHiredRun(run hiredRun) error {
-	dir := filepath.Join(s.homeDir, "hire", "runs")
-	if err := ensurePrivateDir(dir); err != nil {
-		return err
-	}
-	data, err := json.Marshal(run)
-	if err != nil {
-		return err
-	}
-	return writePrivateAtomic(filepath.Join(dir, run.LaunchID+".json"), data)
-}
-
-func (s *Service) readHiredRuns() []hiredRun {
-	dir := filepath.Join(s.homeDir, "hire", "runs")
-	if err := rejectSymlink(dir); err != nil {
-		return nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	var out []hiredRun
-	for _, entry := range entries {
-		if entry.IsDir() || !launchIDPattern.MatchString(strings.TrimSuffix(entry.Name(), ".json")) || filepath.Ext(entry.Name()) != ".json" {
-			continue
-		}
-		f, err := openPrivateRegular(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		var run hiredRun
-		decodeErr := json.NewDecoder(io.LimitReader(f, 4096)).Decode(&run)
-		_ = f.Close()
-		if decodeErr == nil && run.LaunchID == strings.TrimSuffix(entry.Name(), ".json") && paneIDRE.MatchString(run.PaneID) && worklaneRE.MatchString(run.WorklaneID) {
-			out = append(out, run)
-		}
-	}
-	return out
 }
 
 func (s *Service) RoleFile(launchID string) (string, error) {
@@ -705,26 +634,4 @@ func shortID(id string) string {
 		return id[len(id)-8:]
 	}
 	return id
-}
-
-func writeLaunch(homeDir, id string, value launchFile) error {
-	if !launchIDPattern.MatchString(id) {
-		return errors.New("invalid launch id")
-	}
-	dir := filepath.Join(homeDir, "hire")
-	if err := ensurePrivateDir(dir); err != nil {
-		return err
-	}
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	return writePrivateAtomic(filepath.Join(dir, id+".json"), data)
-}
-
-func removeLaunch(homeDir, id string) error {
-	if !launchIDPattern.MatchString(id) {
-		return errors.New("invalid launch id")
-	}
-	return os.Remove(filepath.Join(homeDir, "hire", id+".json"))
 }

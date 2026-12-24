@@ -856,16 +856,19 @@ func knownPaneRecord(homeDir, pane, worklaneID string) bool {
 			return true
 		}
 	}
-	if !paneIDRE.MatchString(pane) || rejectSymlink(homeDir) != nil || rejectSymlink(hiredRecordsDir(homeDir)) != nil {
+	if !paneIDRE.MatchString(pane) {
 		return false
 	}
-	f, err := openPrivateRegular(filepath.Join(hiredRecordsDir(homeDir), pane+".json"))
+	client, err := hiredStateClient(homeDir)
 	if err != nil {
 		return false
 	}
-	defer f.Close()
-	var record hiredPaneRecord
-	if json.NewDecoder(io.LimitReader(f, 4096)).Decode(&record) != nil || record.WorklaneID != worklaneID {
+	stored, err := client.GetHired(pane)
+	if err != nil {
+		return false
+	}
+	record := hiredFromState(stored)
+	if record.WorklaneID != worklaneID {
 		return false
 	}
 	return validHiredRecordFields(pane, record, time.Now().UTC())

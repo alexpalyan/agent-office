@@ -35,7 +35,6 @@ func (h *testHireService) Start(_ context.Context, request hire.Request) (hire.S
 	h.request = request
 	return h.started, h.startErr
 }
-func (*testHireService) Acknowledge(hire.Ready) bool                    { return false }
 func (h *testHireService) HiredSessions() map[string]bool               { return h.hired }
 func (h *testHireService) IsOfficeHiredSession(id string) bool          { return h.hired[id] }
 func (h *testHireService) DismissSession(context.Context, string) error { return h.dismissErr }

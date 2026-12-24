@@ -747,7 +747,7 @@ func TestRunAnswerPersistsLastAnswerAtForAgy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHiredPaneRecord(home, testHiredPane, hiredPaneRecord{
+	if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{
 		Agent: "agy", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(),
 		BootTime: boot, CreatedAt: time.Now().UTC(),
 	}); err != nil {
@@ -775,12 +775,8 @@ esac
 	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, "agy", "", 0, "continue", false, false, home); err != nil {
 		t.Fatalf("RunAnswer: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(hiredRecordsDir(home), testHiredPane+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record hiredPaneRecord
-	if json.Unmarshal(data, &record) != nil || record.LastAnswerAt.IsZero() {
+	record := readHiredPaneForTest(t, home, testHiredPane)
+	if record.LastAnswerAt.IsZero() {
 		t.Fatalf("AGY LastAnswerAt was not persisted: %+v", record)
 	}
 }
@@ -861,7 +857,7 @@ func TestRunAnswerUsesClaudeTranscriptWhenZenttyStatusIsMissing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writeHiredPaneRecord(home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: transcriptPath}); err != nil {
+			if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), TranscriptPath: transcriptPath}); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
@@ -903,12 +899,8 @@ esac
 			if tc.status == "idle" && strings.Contains(string(data), "pane send --force") {
 				t.Fatalf("send unexpectedly forced with live Zentty status: %q", data)
 			}
-			recordData, readErr := os.ReadFile(filepath.Join(hiredRecordsDir(home), testHiredPane+".json"))
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			var updated hiredPaneRecord
-			if json.Unmarshal(recordData, &updated) != nil || updated.LastAnswerAt.IsZero() {
+			updated := readHiredPaneForTest(t, home, testHiredPane)
+			if updated.LastAnswerAt.IsZero() {
 				t.Fatalf("LastAnswerAt not persisted for plain answer: %+v", updated)
 			}
 			entries := readControlLogEntries(t, home)
@@ -1037,7 +1029,7 @@ func TestPaneResolutionDistinguishesIncompleteUnknownAndExited(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	if err := writeHiredPaneRecord(home, fullPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+	if err := writeHiredPaneForTest(t, home, fullPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	events = nil

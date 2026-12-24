@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestOpenMigrationsModesAndNewerSchema(t *testing.T) {
@@ -196,5 +198,44 @@ func TestLaunchTransitionsAndConcurrentClaim(t *testing.T) {
 	wg.Wait()
 	if len(claimed) != 30 {
 		t.Fatalf("claimed %d", len(claimed))
+	}
+}
+
+func TestClaimLaunchExpiresAndCanBeClaimedOnlyOnce(t *testing.T) {
+	d, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	now := time.Now().UTC()
+	if err := d.PutLaunch(Launch{LaunchID: "expired", Agent: "claude", CreatedAt: now.Add(-3 * time.Minute).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ClaimLaunch("", "expired", now, 2*time.Minute); !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired claim error=%v", err)
+	}
+	expired, err := d.GetLaunch("expired")
+	if err != nil || expired.State != "expired" {
+		t.Fatalf("expired launch=%+v err=%v", expired, err)
+	}
+	if err := d.PutLaunch(Launch{LaunchID: "one-shot", Agent: "claude", CreatedAt: now.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := d.ClaimLaunch("", "one-shot", now, 2*time.Minute); err == nil {
+				wins.Add(1)
+			} else if !errors.Is(err, ErrConflict) {
+				t.Errorf("claim error=%v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := wins.Load(); got != 1 {
+		t.Fatalf("claim winners=%d, want 1", got)
 	}
 }

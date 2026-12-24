@@ -1,12 +1,10 @@
 package hire
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -18,7 +16,7 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/agentbin"
-	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/stateclient"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
@@ -53,34 +51,47 @@ func ParseLocalRunnerArgs(args []string) (string, string, error) {
 }
 
 func RunLocal(homeDir, launchID string) error {
-	launch, err := ConsumeLocalLaunch(homeDir, launchID, time.Now())
+	client, err := stateclient.New(homeDir, 0)
 	if err != nil {
-		return errors.New("invalid or expired launch")
+		return errors.New("server-unavailable")
+	}
+	stored, err := client.ClaimLaunch(launchID)
+	if err != nil {
+		return err
+	}
+	launch, err := launchFromState(stored)
+	if err != nil {
+		_ = client.FailLaunch(launchID)
+		return err
 	}
 	cwd, err := ValidateWorkingDirectory(launch.CWD, "")
 	if err != nil {
+		_ = client.FailLaunch(launchID)
 		return errors.New("working directory is unavailable")
 	}
 	if err := os.Chdir(cwd); err != nil {
+		_ = client.FailLaunch(launchID)
 		return errors.New("could not enter working directory")
 	}
 	if launch.Title != "" {
-		_ = renameOwnPane(launch.Title)
+		if err := renameOwnPane(launch.Title); err != nil {
+			log.Printf("[hire-run] could not rename pane to %q: %v", launch.Title, err)
+		}
 	}
 	program, args, extraEnv, err := prepareAgentLaunch(homeDir, launchID, launch)
 	if err != nil {
+		_ = client.FailLaunch(launchID)
 		return err
+	}
+	if rolePath := extraEnv["AGENT_OFFICE_ROLE_FILE"]; rolePath != "" {
+		defer os.Remove(rolePath)
 	}
 	if launch.BinaryPath != "" {
 		defer removePrivateAgentBin(homeDir, launchID)
 	}
 	paneID := os.Getenv("ZENTTY_PANE_ID")
-	if err := writeReady(homeDir, launchID, paneID); err != nil {
-		removeRoleFile(homeDir, launchID)
-		return errors.New("could not report new pane identity")
-	}
 	extraEnv["AGENT_OFFICE_HIRED"] = "1"
-	return runTrackedAgent(homeDir, launch.Agent, os.Getenv("ZENTTY_WORKLANE_ID"), paneID, program, args, mergedEnv(os.Environ(), extraEnv))
+	return runTrackedAgent(homeDir, launch.Agent, os.Getenv("ZENTTY_WORKLANE_ID"), paneID, program, args, mergedEnv(os.Environ(), extraEnv), launchID, client)
 }
 
 func renameOwnPane(title string) error {
@@ -114,22 +125,31 @@ func Run(homeDir string, port int, launchID string) error {
 	if !validServerRuntime(homeDir, port) {
 		return errors.New("invalid office runtime configuration")
 	}
-	launch, err := ConsumeLaunch(homeDir, launchID, time.Now())
+	client, err := stateclient.NewWithPort(homeDir, port, 0)
 	if err != nil {
-		return errors.New("invalid or expired launch")
+		return errors.New("server-unavailable")
+	}
+	stored, err := client.ClaimLaunch(launchID)
+	if err != nil {
+		return err
+	}
+	launch, err := launchFromState(stored)
+	if err != nil {
+		_ = client.FailLaunch(launchID)
+		return err
 	}
 	program, args, extraEnv, err := prepareAgentLaunch(homeDir, launchID, launch)
 	if err != nil {
+		_ = client.FailLaunch(launchID)
 		return err
+	}
+	if rolePath := extraEnv["AGENT_OFFICE_ROLE_FILE"]; rolePath != "" {
+		defer os.Remove(rolePath)
 	}
 	if launch.BinaryPath != "" {
 		defer removePrivateAgentBin(homeDir, launchID)
 	}
-	if err := notifyReady(homeDir, port, launchID); err != nil {
-		removeRoleFile(homeDir, launchID)
-		return errors.New("could not report the new pane to Agent Office")
-	}
-	return runTrackedAgent(homeDir, launch.Agent, os.Getenv("ZENTTY_WORKLANE_ID"), os.Getenv("ZENTTY_PANE_ID"), program, args, mergedEnv(os.Environ(), extraEnv))
+	return runTrackedAgent(homeDir, launch.Agent, os.Getenv("ZENTTY_WORKLANE_ID"), os.Getenv("ZENTTY_PANE_ID"), program, args, mergedEnv(os.Environ(), extraEnv), launchID, client)
 }
 
 func removeRoleFile(homeDir, launchID string) {
@@ -166,7 +186,7 @@ func prepareAgentLaunch(homeDir, launchID string, launch launchFile) (string, []
 	rolePath := ""
 	if launch.Agent == "claude" {
 		var err error
-		rolePath, err = WriteRoleFile(homeDir, launchID, launch.Role)
+		rolePath, err = writeRoleTemp(launch.Role)
 		if err != nil {
 			return "", nil, nil, errors.New("could not prepare role file")
 		}
@@ -177,6 +197,9 @@ func prepareAgentLaunch(homeDir, launchID string, launch launchFile) (string, []
 			_ = os.Remove(rolePath)
 		}
 		return "", nil, nil, err
+	}
+	if rolePath != "" {
+		extraEnv["AGENT_OFFICE_ROLE_FILE"] = rolePath
 	}
 	if launch.BinaryPath != "" {
 		binDir, err := preparePrivateAgentBin(homeDir, launchID, spec.binary, launch.BinaryPath)
@@ -276,31 +299,35 @@ func runAgent(program string, args, env []string) error {
 	return runAgentLifecycle(program, args, env, nil, nil)
 }
 
-func runTrackedAgent(homeDir, agent, worklaneID, paneID, program string, args, env []string) error {
-	return runTrackedAgentWithBootTime(homeDir, agent, worklaneID, paneID, program, args, env, systemBootTime)
+func runTrackedAgent(homeDir, agent, worklaneID, paneID, program string, args, env []string, launchID string, client *stateclient.Client) error {
+	return runTrackedAgentWithBootTime(homeDir, agent, worklaneID, paneID, program, args, env, systemBootTime, launchID, client)
 }
 
-func runTrackedAgentWithBootTime(homeDir, agent, worklaneID, paneID, program string, args, env []string, bootTimeSource func() (time.Time, error)) error {
+func runTrackedAgentWithBootTime(homeDir, agent, worklaneID, paneID, program string, args, env []string, bootTimeSource func() (time.Time, error), launchID string, client *stateclient.Client) error {
 	bootTime, err := bootTimeSource()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "hire-run: could not read system boot time; continuing without hired-pane record")
-		return runAgent(program, args, env)
+		return fmt.Errorf("could not determine system boot time: %w", err)
 	}
-	recordWritten := false
 	return runAgentLifecycle(program, args, env, func(agentPID int) error {
-		err := writeHiredPaneRecord(homeDir, paneID, hiredPaneRecord{
-			Agent: agent, WorklaneID: worklaneID, PID: os.Getpid(), AgentPID: agentPID, BootTime: bootTime, CreatedAt: time.Now().UTC(),
+		err := putHiredRecord(homeDir, paneID, hiredPaneRecord{
+			LaunchID: launchID, Agent: agent, WorklaneID: worklaneID, PID: os.Getpid(), AgentPID: agentPID, BootTime: bootTime, CreatedAt: time.Now().UTC(),
 		})
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "hire-run: could not write hired-pane record; continuing without it")
-			return nil
+			if client != nil {
+				_ = client.FailLaunch(launchID)
+			}
+			return fmt.Errorf("could not write hired-pane record: %w", err)
 		}
-		recordWritten = true
+		if client != nil {
+			if err := client.ReadyLaunch(launchID, paneID); err != nil {
+				_ = deleteHiredRecord(homeDir, paneID)
+				_ = client.FailLaunch(launchID)
+				return fmt.Errorf("could not mark launch ready: %w", err)
+			}
+		}
 		return nil
 	}, func() {
-		if recordWritten {
-			removeHiredPaneRecord(homeDir, paneID)
-		}
+		_ = deleteHiredRecord(homeDir, paneID)
 	}, func() bool { return hiredPaneMarkedDismissing(homeDir, paneID) })
 }
 
@@ -429,39 +456,6 @@ func buildCommand(launch launchFile, rolePath, program string) ([]string, map[st
 	}
 	_ = program
 	return args, env, nil
-}
-
-func notifyReady(homeDir string, port int, launchID string) error {
-	paneID := os.Getenv("ZENTTY_PANE_ID")
-	worklaneID := os.Getenv("ZENTTY_WORKLANE_ID")
-	if !launchIDPattern.MatchString(launchID) || !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(worklaneID) {
-		return errors.New("missing Zentty panel identity")
-	}
-	token := auth.ReadSecretFile(filepath.Join(homeDir, auth.AuthTokenFile))
-	if token == "" {
-		return errors.New("missing office token")
-	}
-	payload, err := json.Marshal(Ready{LaunchID: launchID, PaneID: paneID, WorklaneID: worklaneID})
-	if err != nil {
-		return err
-	}
-	url := fmt.Sprintf("http://127.0.0.1:%d/hire/ready", port)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		return errors.New("office rejected panel identity")
-	}
-	return nil
 }
 
 func mergedEnv(base []string, extra map[string]string) []string {

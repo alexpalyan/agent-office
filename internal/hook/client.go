@@ -28,14 +28,15 @@ const (
 
 // Client sends signed loopback requests to the Agent Office server.
 type Client struct {
-	HomeDir   string
-	ClaudeDir string
-	BaseURL   string
-	Token     string
-	IsClient  bool
-	HTTP      *http.Client
-	Timeout   time.Duration
-	Now       func() time.Time
+	HomeDir               string
+	ClaudeDir             string
+	BaseURL               string
+	Token                 string
+	IsClient              bool
+	HTTP                  *http.Client
+	Timeout               time.Duration
+	Now                   func() time.Time
+	UpdateHiredTranscript func(paneID, path string) bool
 }
 
 func (c *Client) requestTimeout() time.Duration {

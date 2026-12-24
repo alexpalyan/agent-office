@@ -3,9 +3,6 @@ package hire
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -24,27 +21,30 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 		return nil, errors.New("no-worklane")
 	}
 	if err := CleanupHiredRecords(homeDir, cli, socket); err != nil {
-		return nil, errors.New("hired-list-failed")
+		return nil, err
 	}
-	if homeDir == "" || rejectSymlink(homeDir) != nil || rejectSymlink(hiredRecordsDir(homeDir)) != nil {
-		return []HiredAgent{}, nil
-	}
-	entries, err := os.ReadDir(hiredRecordsDir(homeDir))
-	if errors.Is(err, os.ErrNotExist) {
-		return []HiredAgent{}, nil
-	}
+	client, err := hiredStateClient(homeDir)
 	if err != nil {
-		return nil, errors.New("hired-list-failed")
+		return nil, errors.New("server-unavailable")
 	}
-	result := make([]HiredAgent, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		paneID := strings.TrimSuffix(name, ".json")
-		if filepath.Ext(name) != ".json" || !paneIDRE.MatchString(paneID) || entry.IsDir() || paneID == ownPaneID {
+	stored, err := client.ListHired(worklaneID)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]HiredAgent, 0, len(stored))
+	for _, value := range stored {
+		paneID := value.PaneID
+		if paneID == ownPaneID {
 			continue
 		}
-		record, ok := readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID)
-		if !ok {
+		record := hiredFromState(&value)
+		if !processIsAlive(record.PID) {
+			_ = client.DeleteHired(paneID)
+			continue
+		}
+		boot, bootErr := systemBootTime()
+		if bootErr == nil && record.BootTime.Unix() != boot.Unix() {
+			_ = client.DeleteHired(paneID)
 			continue
 		}
 		pane, err := readTargetWithHired(ctx, cli, socket, worklaneID, paneID, homeDir)
@@ -53,10 +53,7 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 		}
 		screen, _ := readScreen(ctx, cli, socket, worklaneID, paneID, pane.Token, 80)
 		state := resolveHiredAgentState(&pane, screen)
-		result = append(result, HiredAgent{
-			PaneID: paneID, Agent: record.Agent, Title: pane.Title,
-			State: state, StartedAt: record.CreatedAt.UTC(),
-		})
+		result = append(result, HiredAgent{PaneID: paneID, Agent: record.Agent, Title: pane.Title, State: state, StartedAt: record.CreatedAt.UTC()})
 	}
 	return result, nil
 }

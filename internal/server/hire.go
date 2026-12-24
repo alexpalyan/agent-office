@@ -15,7 +15,6 @@ import (
 type HireService interface {
 	Options(context.Context) hire.Options
 	Start(context.Context, hire.Request) (hire.Started, error)
-	Acknowledge(hire.Ready) bool
 }
 
 type WorklaneHireOptions interface {
@@ -68,7 +67,7 @@ func (s *Server) handlePostHire(w http.ResponseWriter, r *http.Request, body []b
 			status = http.StatusConflict
 		case "worklane-closed", "ambiguous-worklane":
 			status = http.StatusBadRequest
-		case "split-failed", "launch-failed":
+		case "split-failed", "launch-failed", "server-unavailable":
 			status = http.StatusBadGateway
 		case "launch-timeout":
 			status = http.StatusGatewayTimeout
@@ -77,15 +76,6 @@ func (s *Server) handlePostHire(w http.ResponseWriter, r *http.Request, body []b
 		return
 	}
 	writeJSON(w, http.StatusOK, started)
-}
-
-func (s *Server) handlePostHireReady(w http.ResponseWriter, _ *http.Request, body []byte) {
-	var ready hire.Ready
-	if !decodeStrictJSON(body, &ready) || s.hire == nil || !s.hire.Acknowledge(ready) {
-		writeJSON(w, http.StatusConflict, map[string]string{"reason": "unknown-launch"})
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handlePostHireDismiss(w http.ResponseWriter, r *http.Request, body []byte) {
