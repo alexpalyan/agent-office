@@ -282,3 +282,26 @@ func TestClaudeLastTurnEndedUsesLatestMainChainRow(t *testing.T) {
 		t.Fatal("unfinished latest turn reported ended")
 	}
 }
+
+func TestClaudeLastTurnEndedRecognizesInterruptRowsAfterTimestamp(t *testing.T) {
+	for _, name := range []string{"claude-interrupted-tool-use.jsonl", "claude-interrupted-turn.jsonl"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			data, err := os.ReadFile(filepath.Join("testdata", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "session.jsonl")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			after := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+			if !ClaudeLastTurnEndedAfter(path, []string{root}, after) {
+				t.Fatal("new Claude interruption was not treated as end of turn")
+			}
+			if ClaudeLastTurnEndedAfter(path, []string{root}, after.Add(3*time.Millisecond)) {
+				t.Fatal("interruption older than threshold was accepted")
+			}
+		})
+	}
+}

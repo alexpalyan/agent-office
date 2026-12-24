@@ -103,8 +103,28 @@ func isClaudeUserPrompt(kind string, sidechain bool, content json.RawMessage) bo
 	return len(blocks) == 0
 }
 
+func isClaudeInterruptedTurn(content json.RawMessage) bool {
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return strings.Contains(text, "[Request interrupted by user")
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(content, &blocks) != nil {
+		return false
+	}
+	for _, block := range blocks {
+		if block.Type == "text" && strings.Contains(block.Text, "[Request interrupted by user") {
+			return true
+		}
+	}
+	return false
+}
+
 // ClaudeLastTurnEnded reports whether the latest main-chain transcript row
-// is an assistant end_turn. A later tool/user/assistant row makes it false.
+// ends the turn, either with assistant end_turn or a user interrupt marker.
 func ClaudeLastTurnEnded(path string, allowedRoots []string) bool {
 	return ClaudeLastTurnEndedAfter(path, allowedRoots, time.Time{})
 }
@@ -130,6 +150,16 @@ func ClaudeLastTurnEndedAfter(path string, allowedRoots []string, after time.Tim
 			} `json:"message"`
 		}
 		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if row.Type == "user" && !row.IsSidechain && !row.IsMeta && isClaudeInterruptedTurn(row.Message.Content) {
+			lastType, lastStop, lastSidechain = "assistant", "end_turn", false
+			if after.After(time.Time{}) {
+				parsed, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+				if err != nil || !parsed.After(after) {
+					lastType, lastStop = "", ""
+				}
+			}
 			continue
 		}
 		if row.IsSidechain || row.IsMeta || (row.Type == "user" && !isClaudeUserPrompt(row.Type, row.IsSidechain, row.Message.Content)) {

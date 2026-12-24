@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-12-24T14:00:00.002Z","toolUseResult":"User rejected tool use","message":{"content":[{"type":"tool_result","content":"The user doesn't want to proceed with this tool use. The tool was rejected."}]}}
+{"type":"user","timestamp":"2026-12-24T14:00:00.002Z","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}
