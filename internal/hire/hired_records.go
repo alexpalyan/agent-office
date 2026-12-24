@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -36,32 +35,6 @@ type hiredPaneRecord struct {
 	TranscriptPath string    `json:"transcriptPath"`
 	LastAnswerAt   time.Time `json:"lastAnswerAt,omitempty"`
 	Dismissing     bool      `json:"dismissing,omitempty"`
-}
-
-func hiredRecordsDir(homeDir string) string { return filepath.Join(homeDir, "hired") }
-
-func WriteLegacyHiredPaneRecord(homeDir, paneID string, record hiredPaneRecord) error {
-	if !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(record.WorklaneID) || record.PID <= 1 || record.AgentPID <= 1 || record.BootTime.IsZero() || record.CreatedAt.IsZero() {
-		return errors.New("invalid hired pane record")
-	}
-	if _, ok := findSpec(record.Agent); !ok {
-		return errors.New("invalid hired pane agent")
-	}
-	dir := hiredRecordsDir(homeDir)
-	if err := ensurePrivateDir(dir); err != nil {
-		return err
-	}
-	data, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	return writePrivateAtomic(filepath.Join(dir, paneID+".json"), data)
-}
-
-func RemoveLegacyHiredPaneRecord(homeDir, paneID string) {
-	if paneIDRE.MatchString(paneID) {
-		_ = os.Remove(filepath.Join(hiredRecordsDir(homeDir), paneID+".json"))
-	}
 }
 
 func hiredStateClient(homeDir string) (*stateclient.Client, error) {

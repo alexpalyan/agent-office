@@ -31,39 +31,6 @@ func TestCleanupRemovesOldPrivateAgentBinDirs(t *testing.T) {
 	}
 }
 
-func TestLaunchIsPrivateSingleUseAndExpires(t *testing.T) {
-	home := t.TempDir()
-	id := strings.Repeat("a", 32)
-	created := time.Now().UTC()
-	if err := WriteLegacyLaunch(home, id, launchFile{Agent: "claude", Model: "default", Role: "role", Task: "hello\nworld", CreatedAt: created}); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(home, "hire", id+".json")
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o, want 600", info.Mode().Perm())
-	}
-	got, err := ConsumeLegacyLaunch(home, id, created.Add(time.Second))
-	if err != nil || got.Task != "hello\nworld" {
-		t.Fatalf("ConsumeLegacyLaunch = %#v, %v", got, err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("launch file remains: %v", err)
-	}
-	if _, err := ConsumeLegacyLaunch(home, id, created.Add(time.Second)); err == nil {
-		t.Fatal("second consume succeeded")
-	}
-	if err := WriteLegacyLaunch(home, id, launchFile{Agent: "claude", Model: "default", Role: "role", CreatedAt: created}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ConsumeLegacyLaunch(home, id, created.Add(launchTTL+time.Second)); err == nil {
-		t.Fatal("expired launch succeeded")
-	}
-}
-
 func TestBuildCommandKeepsTaskOutOfSplitArguments(t *testing.T) {
 	task := "hello\n$(touch /tmp/should-not-run); --flag"
 	role := "Do the role"

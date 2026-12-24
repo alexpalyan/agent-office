@@ -1,9 +1,7 @@
 package hire
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,97 +9,6 @@ import (
 	"syscall"
 	"time"
 )
-
-func ConsumeLegacyLaunch(homeDir, id string, now time.Time) (launchFile, error) {
-	if !launchIDPattern.MatchString(id) {
-		return launchFile{}, errors.New("invalid launch id")
-	}
-	path := filepath.Join(homeDir, "hire", id+".json")
-	f, err := openPrivateRegular(path)
-	if err != nil {
-		return launchFile{}, err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(f, 32*1024+1))
-	closeErr := f.Close()
-	removeErr := os.Remove(path)
-	if readErr != nil {
-		return launchFile{}, readErr
-	}
-	if closeErr != nil {
-		return launchFile{}, closeErr
-	}
-	if removeErr != nil {
-		return launchFile{}, removeErr
-	}
-	if len(data) > 32*1024 {
-		return launchFile{}, errors.New("launch file too large")
-	}
-	var launch launchFile
-	if err := json.Unmarshal(data, &launch); err != nil {
-		return launchFile{}, err
-	}
-	if launch.CreatedAt.IsZero() || now.Sub(launch.CreatedAt) < 0 || now.Sub(launch.CreatedAt) > launchTTL {
-		return launchFile{}, errors.New("launch file expired")
-	}
-	if len([]rune(launch.Task)) > MaxTaskRunes || strings.IndexByte(launch.Task, 0) >= 0 {
-		return launchFile{}, errors.New("invalid task")
-	}
-	_, ok := findSpec(launch.Agent)
-	if !ok || !modelIDRE.MatchString(launch.Model) || strings.TrimSpace(launch.Role) == "" {
-		return launchFile{}, errors.New("invalid launch data")
-	}
-	return launch, nil
-}
-
-// ConsumeLegacyLocalLaunch reads and removes a local CLI launch while preserving cwd/title.
-func ConsumeLegacyLocalLaunch(homeDir, id string, now time.Time) (launchFile, error) {
-	launch, err := ConsumeLegacyLaunch(homeDir, id, now)
-	if err != nil {
-		return launchFile{}, err
-	}
-	return launch, nil
-}
-
-func WriteLegacyLaunch(homeDir, id string, launch launchFile) error {
-	if !launchIDPattern.MatchString(id) {
-		return errors.New("invalid launch id")
-	}
-	dir := filepath.Join(homeDir, "hire")
-	if err := ensurePrivateDir(dir); err != nil {
-		return err
-	}
-	data, err := json.Marshal(launch)
-	if err != nil {
-		return err
-	}
-	return writePrivateAtomic(filepath.Join(dir, id+".json"), data)
-}
-
-func WriteLegacyReady(homeDir, id, paneID string) error {
-	if !launchIDPattern.MatchString(id) || !paneIDRE.MatchString(paneID) {
-		return errors.New("invalid pane identity")
-	}
-	dir := filepath.Join(homeDir, "hire")
-	if err := ensurePrivateDir(dir); err != nil {
-		return err
-	}
-	return writePrivateAtomic(filepath.Join(dir, id+".ready"), []byte(paneID+"\n"))
-}
-
-func WriteLegacyRoleFile(homeDir, id, role string) (string, error) {
-	if !launchIDPattern.MatchString(id) || strings.TrimSpace(role) == "" {
-		return "", errors.New("invalid role file")
-	}
-	dir := filepath.Join(homeDir, "hire", "roles")
-	if err := ensurePrivateDir(dir); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, id+".md")
-	if err := writePrivateAtomic(path, []byte(role+"\n")); err != nil {
-		return "", err
-	}
-	return path, nil
-}
 
 func writeRoleTemp(role string) (string, error) {
 	if strings.TrimSpace(role) == "" {
@@ -155,33 +62,6 @@ func cleanupOldBinDirs(dir string, now time.Time) error {
 		}
 	}
 	return nil
-}
-
-func cleanupOldFiles(dir string, now time.Time) error {
-	if err := rejectSymlink(dir); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" {
-			continue
-		}
-		removeOlderThan(filepath.Join(dir, entry.Name()), now.Add(-24*time.Hour))
-	}
-	return nil
-}
-
-func removeOlderThan(path string, cutoff time.Time) {
-	info, err := os.Lstat(path)
-	if err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
-		_ = os.Remove(path)
-	}
 }
 
 func openPrivateRegular(path string) (*os.File, error) {

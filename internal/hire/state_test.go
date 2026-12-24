@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -192,10 +194,17 @@ func writeHiredPaneForTest(t *testing.T, home, pane string, record hiredPaneReco
 	if err := putHiredRecord(home, pane, record); err != nil {
 		return err
 	}
-	// Existing behavior tests use an explicit legacy fixture for file assertions;
-	// production paths never call this helper or the legacy writer.
-	return WriteLegacyHiredPaneRecord(home, pane, record)
+	if err := ensurePrivateDir(hiredRecordsDir(home)); err != nil {
+		return err
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(hiredRecordsDir(home), pane+".json"), data, 0o600)
 }
+
+func hiredRecordsDir(home string) string { return filepath.Join(home, "hired") }
 
 func readHiredPaneForTest(t *testing.T, home, pane string) hiredPaneRecord {
 	t.Helper()

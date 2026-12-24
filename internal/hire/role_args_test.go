@@ -104,20 +104,13 @@ func TestBuiltInRoleArgsAreIncludedInJSONCatalog(t *testing.T) {
 func TestTamperedLaunchRoleArgsStopBeforeAgentLookupOrExecution(t *testing.T) {
 	home := t.TempDir()
 	id := strings.Repeat("a", 32)
-	created := time.Now().UTC()
-	if err := WriteLegacyLaunch(home, id, launchFile{Agent: "gemini", Model: "default", Role: "role", AgentArgs: []string{"--yolo"}, Task: "synthetic", CreatedAt: created}); err != nil {
-		t.Fatal(err)
-	}
-	launch, err := ConsumeLegacyLaunch(home, id, created.Add(time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
 	marker := filepath.Join(home, "agent-ran")
 	program := filepath.Join(home, "gemini")
 	if err := os.WriteFile(program, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", home)
+	launch := launchFile{Agent: "gemini", Model: "default", Role: "role", AgentArgs: []string{"--yolo"}, Task: "synthetic", CreatedAt: time.Now().UTC()}
 	if _, _, _, err := prepareAgentLaunch(home, id, launch); !errors.Is(err, errInvalidRoleArgs) {
 		t.Fatalf("prepareAgentLaunch error=%v, want invalid-role-args", err)
 	}

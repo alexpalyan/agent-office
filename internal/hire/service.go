@@ -285,32 +285,6 @@ func waitForLaunchReady(ctx context.Context, client *stateclient.Client, id, wor
 	}
 }
 
-// waitForLegacyReady is retained for the S6 migration tests only. Runtime launch paths poll state.db.
-func waitForLegacyReady(ctx context.Context, homeDir, id, worklaneID string, timeout time.Duration) (Started, error) {
-	readyPath := filepath.Join(homeDir, "hire", id+".ready")
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if pane, err := ReadLegacyReady(readyPath); err == nil {
-			_ = os.Remove(readyPath)
-			return Started{LaunchID: id, PaneID: pane, WorklaneID: worklaneID}, nil
-		}
-		select {
-		case <-ctx.Done():
-			_ = os.Remove(readyPath)
-			_ = os.Remove(filepath.Join(homeDir, "hire", id+".json"))
-			return Started{}, errors.New("launch-timeout")
-		case <-deadline.C:
-			_ = os.Remove(readyPath)
-			_ = os.Remove(filepath.Join(homeDir, "hire", id+".json"))
-			return Started{}, errors.New("launch-timeout")
-		case <-ticker.C:
-		}
-	}
-}
-
 func envValue(env []string, key string) string {
 	for _, item := range env {
 		k, v, ok := strings.Cut(item, "=")
@@ -319,23 +293,6 @@ func envValue(env []string, key string) string {
 		}
 	}
 	return ""
-}
-
-func ReadLegacyReady(path string) (string, error) {
-	f, err := openPrivateRegular(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 128))
-	if err != nil {
-		return "", err
-	}
-	pane := strings.TrimSpace(string(b))
-	if !paneIDRE.MatchString(pane) {
-		return "", errors.New("invalid ready pane")
-	}
-	return pane, nil
 }
 
 // ListOptions exposes agent/model/role catalogs without inspecting Zentty.

@@ -128,42 +128,6 @@ func TestValidateWorkingDirectoryAndTitle(t *testing.T) {
 	}
 }
 
-func TestWaitForLocalReadyFailureRemovesLaunchAndReady(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		ctx     func() (context.Context, context.CancelFunc)
-		timeout time.Duration
-	}{
-		{name: "timeout", ctx: func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) }, timeout: 15 * time.Millisecond},
-		{name: "context", ctx: func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) }, timeout: time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			id := strings.Repeat("b", 32)
-			if err := WriteLegacyLaunch(home, id, launchFile{Agent: "claude", Model: "default", Effort: "default", Role: "role", CreatedAt: time.Now().UTC()}); err != nil {
-				t.Fatal(err)
-			}
-			ready := filepath.Join(home, "hire", id+".ready")
-			if err := os.WriteFile(ready, []byte("bad-pane\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := tc.ctx()
-			if tc.name == "context" {
-				cancel()
-			}
-			defer cancel()
-			if _, err := waitForLegacyReady(ctx, home, id, "wl_01234567-89ab-cdef-0123-456789abcdef", tc.timeout); err == nil || err.Error() != "launch-timeout" {
-				t.Fatalf("wait result: %v", err)
-			}
-			for _, path := range []string{filepath.Join(home, "hire", id+".json"), ready} {
-				if _, err := os.Lstat(path); !os.IsNotExist(err) {
-					t.Fatalf("left %s after failed wait: %v", filepath.Base(path), err)
-				}
-			}
-		})
-	}
-}
-
 func TestStartLocalUsesSplitStubAndReadyFile(t *testing.T) {
 	home := t.TempDir()
 	setupHireTestState(t, home)

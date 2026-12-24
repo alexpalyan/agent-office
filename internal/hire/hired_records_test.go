@@ -185,11 +185,8 @@ func TestLoadValidHiredRecordsRequiresLiveSameBootPaneAndRecentRecord(t *testing
 	}
 }
 
-func TestHiredRecordSymlinkIsRemovedWithoutReadingTarget(t *testing.T) {
+func TestHiredStateUnavailableWithoutServer(t *testing.T) {
 	home := t.TempDir()
-	if err := os.Mkdir(filepath.Join(home, "hired"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := loadValidHiredRecords(home, "", "", time.Now().UTC()); err == nil || !strings.Contains(err.Error(), "server-unavailable") {
 		t.Fatalf("missing server error = %v", err)
 	}
