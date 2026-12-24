@@ -88,6 +88,7 @@ CREATE TABLE prompt_queue(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, text TE
 CREATE INDEX prompt_queue_session_claimed ON prompt_queue(session_id,claimed_at);
 CREATE TABLE interrupts(session_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
 CREATE TABLE clients(name TEXT PRIMARY KEY, key TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE usage_limits(origin TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL, family TEXT NOT NULL, five_hour REAL, five_hour_resets_at REAL, seven_day REAL, seven_day_resets_at REAL, updated_at INTEGER NOT NULL, PRIMARY KEY(origin,agent,family));
 `}
 
 func migrate(db *sql.DB) error {

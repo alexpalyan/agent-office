@@ -111,6 +111,41 @@ func TestClientMatchesClientStoreKey(t *testing.T) {
 	}
 }
 
+func TestUsageLimitUpsertNullableValuesAndDeleteByOrigin(t *testing.T) {
+	d, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	five := 12.5
+	want := UsageLimit{Origin: "work", Agent: "claude", Family: "claude", FiveHour: &five, UpdatedAt: 123}
+	if err := d.PutUsageLimit(want); err != nil {
+		t.Fatal(err)
+	}
+	// An upsert can also persist SQL NULL values, matching state.UsageLimit pointers.
+	if err := d.PutUsageLimit(UsageLimit{Origin: "work", Agent: "codex", Family: "codex", UpdatedAt: 124}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutUsageLimit(UsageLimit{Origin: "", Agent: "claude", Family: "claude", UpdatedAt: 125}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ListUsageLimits("work")
+	if err != nil || len(rows) != 2 || rows[1].FiveHour != nil {
+		t.Fatalf("limits=%+v err=%v", rows, err)
+	}
+	if err := d.DeleteUsageLimits("work"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = d.ListUsageLimits("work")
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("remaining limits=%+v err=%v", rows, err)
+	}
+	rows, err = d.ListUsageLimits("")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("other origin limits=%+v err=%v", rows, err)
+	}
+}
+
 func TestLaunchTransitionsAndConcurrentClaim(t *testing.T) {
 	d, e := Open(t.TempDir())
 	if e != nil {

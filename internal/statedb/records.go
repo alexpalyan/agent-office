@@ -363,5 +363,46 @@ func (d *DB) DeleteClient(name string) error {
 	return e
 }
 
+type UsageLimit struct {
+	Origin           string   `json:"origin,omitempty"`
+	Agent            string   `json:"agent"`
+	Family           string   `json:"family"`
+	FiveHour         *float64 `json:"fiveHour,omitempty"`
+	FiveHourResetsAt *float64 `json:"fiveHourResetsAt,omitempty"`
+	SevenDay         *float64 `json:"sevenDay,omitempty"`
+	SevenDayResetsAt *float64 `json:"sevenDayResetsAt,omitempty"`
+	UpdatedAt        int64    `json:"updatedAt"`
+}
+
+func (d *DB) PutUsageLimit(v UsageLimit) error {
+	if v.UpdatedAt == 0 {
+		v.UpdatedAt = nowMS()
+	}
+	_, err := d.sql.Exec(`INSERT INTO usage_limits(origin,agent,family,five_hour,five_hour_resets_at,seven_day,seven_day_resets_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(origin,agent,family) DO UPDATE SET five_hour=excluded.five_hour,five_hour_resets_at=excluded.five_hour_resets_at,seven_day=excluded.seven_day,seven_day_resets_at=excluded.seven_day_resets_at,updated_at=excluded.updated_at`, v.Origin, v.Agent, v.Family, v.FiveHour, v.FiveHourResetsAt, v.SevenDay, v.SevenDayResetsAt, v.UpdatedAt)
+	return err
+}
+
+func (d *DB) ListUsageLimits(origin string) ([]UsageLimit, error) {
+	rows, err := d.sql.Query(`SELECT origin,agent,family,five_hour,five_hour_resets_at,seven_day,seven_day_resets_at,updated_at FROM usage_limits WHERE origin=? ORDER BY agent,family`, origin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	limits := []UsageLimit{}
+	for rows.Next() {
+		var v UsageLimit
+		if err := rows.Scan(&v.Origin, &v.Agent, &v.Family, &v.FiveHour, &v.FiveHourResetsAt, &v.SevenDay, &v.SevenDayResetsAt, &v.UpdatedAt); err != nil {
+			return nil, err
+		}
+		limits = append(limits, v)
+	}
+	return limits, rows.Err()
+}
+
+func (d *DB) DeleteUsageLimits(origin string) error {
+	_, err := d.sql.Exec(`DELETE FROM usage_limits WHERE origin=?`, origin)
+	return err
+}
+
 // MarshalAgentArgsJSON validates or encodes launch arguments for callers.
 func MarshalAgentArgsJSON(v any) (string, error) { b, e := json.Marshal(v); return string(b), e }
