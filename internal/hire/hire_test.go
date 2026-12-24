@@ -94,9 +94,10 @@ func TestBuildCommandResumesEachSupportedAgent(t *testing.T) {
 		{agent: "codex", launch: launchFile{Agent: "codex", Model: "default", Role: "role", ResumeLatest: true}, want: []string{"resume", "--last", "-c", `developer_instructions="role"`}},
 		{agent: "codex", launch: launchFile{Agent: "codex", Model: "default", Role: "role", ResumeSessionID: "codex:01234567-89ab-cdef-0123-456789abcdef"}, want: []string{"resume", "01234567-89ab-cdef-0123-456789abcdef", "-c", `developer_instructions="role"`}},
 		{agent: "codex", launch: launchFile{Agent: "codex", Model: "default", Role: "role", ResumeSessionID: "codex:01234567-89ab-cdef-0123-456789abcdef", Task: "Continue with this task"}, want: []string{"resume", "01234567-89ab-cdef-0123-456789abcdef", "-c", `developer_instructions="role"`, "--", "Continue with this task"}},
-		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", ResumeLatest: true}, want: []string{"--continue"}},
-		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", ResumeSessionID: "antigravity:01234567-89ab-cdef-0123-456789abcdef"}, want: []string{"--conversation", "01234567-89ab-cdef-0123-456789abcdef"}},
-		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeSessionID: "antigravity:01234567-89ab-cdef-0123-456789abcdef", Task: "Continue with this task"}, want: []string{"--conversation", "01234567-89ab-cdef-0123-456789abcdef", "--prompt-interactive", "Role:\nrole\n\nTask:\nContinue with this task"}},
+		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeLatest: true}, want: []string{"--continue"}},
+		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeSessionID: "antigravity:01234567-89ab-cdef-0123-456789abcdef"}, want: []string{"--conversation", "01234567-89ab-cdef-0123-456789abcdef"}},
+		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeLatest: true, Task: "Continue with this task"}, want: []string{"--continue", "--prompt-interactive", "Continue with this task"}},
+		{agent: "agy", launch: launchFile{Agent: "agy", Model: "default", Role: "role", ResumeSessionID: "antigravity:01234567-89ab-cdef-0123-456789abcdef", Task: "Continue with this task"}, want: []string{"--conversation", "01234567-89ab-cdef-0123-456789abcdef", "--prompt-interactive", "Continue with this task"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.agent+"/"+tc.want[len(tc.want)-1], func(t *testing.T) {

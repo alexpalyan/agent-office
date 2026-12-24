@@ -464,17 +464,16 @@ func buildCommand(launch launchFile, rolePath, program string) ([]string, map[st
 			args = append(args, "--prompt-interactive", "Role:\n"+launch.Role+"\n\nTask:\n"+launch.Task)
 		}
 	case "agy":
+		resuming := launch.ResumeLatest || launch.ResumeSessionID != ""
 		if launch.ResumeLatest {
 			args = append(args, "--continue")
 		} else if launch.ResumeSessionID != "" {
 			args = append(args, "--conversation", strings.TrimPrefix(launch.ResumeSessionID, "antigravity:"))
 		}
-		// AGY has no supported system-prompt file/config flag here, so pass the
-		// saved role and follow-up task in its first interactive message.
-		if launch.Task != "" || launch.Role != "" && (launch.ResumeLatest || launch.ResumeSessionID != "") {
-			prompt := "Role:\n" + launch.Role
-			if launch.Task != "" {
-				prompt += "\n\nTask:\n" + launch.Task
+		if launch.Task != "" {
+			prompt := launch.Task
+			if !resuming {
+				prompt = "Role:\n" + launch.Role + "\n\nTask:\n" + launch.Task
 			}
 			args = append(args, "--prompt-interactive", prompt)
 		}
