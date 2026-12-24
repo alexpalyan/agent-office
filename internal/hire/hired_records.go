@@ -325,6 +325,19 @@ func processIsAlive(pid int) bool {
 	return err == nil || errors.Is(err, os.ErrPermission)
 }
 
+// processConfirmedDead only returns true when the OS confirms that this PID
+// does not exist. Unknown PID and permission errors are treated as live.
+func processConfirmedDead(pid int) bool {
+	if pid <= 1 {
+		return false
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return errors.Is(process.Signal(syscall.Signal(0)), syscall.ESRCH)
+}
+
 func readSystemBootTime() (time.Time, error) {
 	var raw []byte
 	var err error

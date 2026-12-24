@@ -299,17 +299,13 @@ func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []st
 		return Started{}, err
 	}
 	bootTime, bootErr := systemBootTime()
-	if state.Hired.EndedAt == nil && bootErr != nil {
-		return Started{}, errors.New("already-running")
-	}
-	alive := bootErr == nil && state.Hired.BootTime == bootTime.Unix() && processIsAlive(state.Hired.AgentPID)
-	if alive {
-		panes, listErr := listWorklanePaneIDs(ctx, cli, socket, state.Hired.WorklaneID)
-		if listErr != nil || panes[sourcePaneID] {
+	if state.Hired.EndedAt == nil {
+		if bootErr != nil || state.Hired.BootTime <= 0 {
 			return Started{}, errors.New("already-running")
 		}
-	}
-	if state.Hired.EndedAt == nil {
+		if state.Hired.BootTime == bootTime.Unix() && !processConfirmedDead(state.Hired.AgentPID) {
+			return Started{}, errors.New("already-running")
+		}
 		if err := client.DeleteHired(sourcePaneID); err != nil {
 			return Started{}, err
 		}

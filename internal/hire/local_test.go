@@ -434,3 +434,54 @@ func TestRehireLocalRejectsRunningUnknownAndHiredCaller(t *testing.T) {
 		t.Fatalf("hired caller error=%v", err)
 	}
 }
+
+func TestRehireLocalKeepsLiveHireWithoutSession(t *testing.T) {
+	home := t.TempDir()
+	setupHireTestState(t, home)
+	db := hireTestDB(home)
+	if db == nil {
+		t.Fatal("missing test state DB")
+	}
+	socketDir, err := os.MkdirTemp("/tmp", "ao-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(socketDir)
+	socket, err := net.Listen("unix", filepath.Join(socketDir, "zentty.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	const paneID = "pn_11234567-89ab-cdef-0123-456789abcdef"
+	const worklane = "wl_11234567-89ab-cdef-0123-456789abcdef"
+	launchID := strings.Repeat("d", 32)
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutLaunch(statedb.Launch{LaunchID: launchID, Agent: "claude", Model: "default", WorklaneID: worklane, CreatedAt: time.Now().UnixMilli(), State: "ready", Origin: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutHired(statedb.Hired{PaneID: paneID, LaunchID: launchID, Agent: "claude", WorklaneID: worklane, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot.Unix(), CreatedAt: time.Now().UnixMilli(), Origin: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	splitCalled := false
+	svc := NewService(home, "/bin/agent-office", 3434, Dependencies{
+		LookPath: func(string) (string, error) { return "/bin/zentty", nil },
+		Split: func(context.Context, string, []string, []string) error {
+			splitCalled = true
+			return nil
+		},
+	})
+	env := []string{"ZENTTY_PANE_ID=pn_21234567-89ab-cdef-0123-456789abcdef", "ZENTTY_PANE_TOKEN=" + strings.Repeat("a", 64), "ZENTTY_WORKLANE_ID=wl_21234567-89ab-cdef-0123-456789abcdef", "ZENTTY_INSTANCE_SOCKET=" + socket.Addr().String(), "ZENTTY_CLI_BIN=/bin/zentty"}
+	if _, err := svc.RehireLocal(context.Background(), paneID, env); err == nil || err.Error() != "already-running" {
+		t.Fatalf("live pane without a session error=%v, want already-running", err)
+	}
+	stored, err := db.GetHiredForOrigin("test", paneID)
+	if err != nil || stored.EndedAt != nil {
+		t.Fatalf("live hired record changed: record=%+v err=%v", stored, err)
+	}
+	if splitCalled {
+		t.Fatal("rehire split a new pane while source agent was alive")
+	}
+}
