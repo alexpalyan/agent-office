@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/control"
@@ -107,10 +106,13 @@ func interruptTurnEndedAfter(p *targetPane, screen, homeDir string, after time.T
 			}
 		}
 		parsed := control.ParseCodexScreen(screen)
-		return (parsed.Kind == control.CodexScreenInterrupted || parsed.Kind == control.CodexScreenEmptyInput) && parsed.ComposerEmpty
+		if parsed.Kind == control.CodexScreenInterrupted {
+			return true
+		}
+		return parsed.Kind == control.CodexScreenEmptyInput
 	case "claude":
 		path, roots := claudeTranscriptPath(*p)
-		return strings.Contains(strings.ToLower(screen), "request interrupted by user") || path != "" && transcript.ClaudeLastTurnEndedAfter(path, roots, after)
+		return path != "" && transcript.ClaudeLastTurnEndedAfter(path, roots, after)
 	case "gemini":
 		state, _, known := geminiTranscriptSnapshot(p.TranscriptPath, screen, time.Now().UTC(), p.LastAnswerAt)
 		return known && state == geminiIdle

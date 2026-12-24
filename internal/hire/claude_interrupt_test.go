@@ -22,3 +22,10 @@ func TestHiredClaudeResolverTreatsNewInterruptTranscriptAsIdle(t *testing.T) {
 		t.Fatalf("state=%q source=%q; want transcript idle", got, p.StateSource)
 	}
 }
+
+func TestInterruptClaudeDoesNotTrustOldScreenText(t *testing.T) {
+	p := &targetPane{Agent: "claude"}
+	if interruptTurnEnded(p, "old output: [Request interrupted by user]", t.TempDir()) {
+		t.Fatal("old Claude screen text was accepted without a fresh transcript row")
+	}
+}
