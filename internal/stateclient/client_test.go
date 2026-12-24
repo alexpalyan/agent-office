@@ -3,11 +3,17 @@ package stateclient
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/statedb"
 )
@@ -35,7 +41,7 @@ func TestSignedPaneCalls(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c := &Client{BaseURL: srv.URL, Token: token, Timeout: time.Second}
+	c := testClient(srv.URL, token, time.Second)
 	if e := c.PutPane(statedb.Pane{SessionID: "s"}); e != nil {
 		t.Fatal(e)
 	}
@@ -52,7 +58,7 @@ func TestUnavailableAndAPIReason(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	target := closed.URL
 	closed.Close()
-	c := &Client{BaseURL: target, Timeout: time.Second}
+	c := testClient(target, "token", time.Second)
 	if e := c.DeletePane("x"); e != ErrServerUnavailable {
 		t.Fatalf("closed port error=%v", e)
 	}
@@ -61,7 +67,7 @@ func TestUnavailableAndAPIReason(t *testing.T) {
 		_, _ = w.Write([]byte(`{"reason":"forbidden-origin"}`))
 	}))
 	defer srv.Close()
-	c.BaseURL = srv.URL
+	c.hookClient.BaseURL = srv.URL
 	e := c.DeletePane("x")
 	if e == nil || e.Error() != "forbidden-origin" {
 		t.Fatalf("API error=%v", e)
@@ -82,8 +88,47 @@ func TestTimeoutIsServerUnavailable(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-	c := &Client{BaseURL: srv.URL, Timeout: 10 * time.Millisecond}
+	c := testClient(srv.URL, "token", 10*time.Millisecond)
 	if e := c.DeletePane("x"); e != ErrServerUnavailable {
 		t.Fatalf("timeout error=%v", e)
+	}
+}
+
+func testClient(baseURL, token string, timeout time.Duration) *Client {
+	return &Client{hookClient: &hook.Client{BaseURL: baseURL, Token: token, Now: time.Now}, Timeout: timeout}
+}
+
+func TestNewUsesConfiguredNonstandardPort(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		token := strings.Repeat("a", 64)
+		if r.Header.Get("X-Office-Signature") != hook.SignBytes(token, r.Method, r.URL.RequestURI(), r.Header.Get("X-Office-Timestamp"), body) {
+			http.Error(w, "bad signature", 401)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.Listener = listener
+	srv.Start()
+	defer srv.Close()
+	if port == config.DefaultPort {
+		t.Fatal("test listener unexpectedly uses default port")
+	}
+	home := t.TempDir()
+	if err := auth.WriteSecretFile(filepath.Join(home, auth.AuthTokenFile), strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_OFFICE_PORT", strconv.Itoa(port))
+	c, err := New(home, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeletePane("session"); err != nil {
+		t.Fatalf("request to configured port failed: %v", err)
 	}
 }
