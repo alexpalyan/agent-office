@@ -25,7 +25,7 @@ import {
   formatDuration, formatClockTime, electricityLevel, electricityPeriod,
   sessionLabel, modelLabel, CLUTTER_THRESHOLD, type SessionStatus,
   isEstimated, estimateMarker, formatMemory, estimateTip, needsStatusLineTip, STATUS_LINE_INSTALL,
-  usageLimitTone, usageRemaining, formatUsageCountdown, usageLimitUpdatedLabel, groupUsageLimits, shouldShowUsageLimit, usageLimitLabel, readSessionsExpanded, writeSessionsExpanded, type UsageLimit,
+  usagePaceTone, FIVE_HOUR_WINDOW_SECONDS, SEVEN_DAY_WINDOW_SECONDS, usageRemaining, formatUsageCountdown, usageLimitUpdatedLabel, groupUsageLimits, shouldShowUsageLimit, usageLimitLabel, readSessionsExpanded, writeSessionsExpanded, type UsageLimit,
 } from '../meters'
 import { currentLanguage, t, useT } from '../i18n'
 
@@ -106,15 +106,15 @@ function UsageRows({ rows, hover }: { rows: UsageLimit[]; hover: (lines: string[
   const tr = useT()
   const visibleRows = rows.filter(shouldShowUsageLimit)
   if (visibleRows.length === 0) return null
-  const bar = (used?: number, reset?: number) => {
+  const bar = (used: number | undefined, reset: number | undefined, windowSeconds: number) => {
     const remaining = usageRemaining(used, reset)
-    const tone = usageLimitTone(remaining)
+    const tone = usagePaceTone(used, reset, windowSeconds, remaining)
     return <span className={`usage-window tone-${tone}`}><span className="usage-bar"><span className="usage-bar-fill" style={{ width: `${remaining ?? 0}%` }} /></span><span className="usage-pct">{remaining == null ? '–' : `${Math.round(remaining)}%`}</span></span>
   }
   const groups = groupUsageLimits(visibleRows)
   const renderRow = (limit: UsageLimit) => <div key={`${limit.origin ?? ''}:${limit.agent}:${limit.family}`} className="usage-row" {...hover(() => usageTipLines(limit))}>
     <span className="usage-name">{usageLimitLabel(limit.agent, limit.family)}</span>
-    {bar(limit.fiveHour, limit.fiveHourResetsAt)}{bar(limit.sevenDay, limit.sevenDayResetsAt)}
+    {bar(limit.fiveHour, limit.fiveHourResetsAt, FIVE_HOUR_WINDOW_SECONDS)}{bar(limit.sevenDay, limit.sevenDayResetsAt, SEVEN_DAY_WINDOW_SECONDS)}
   </div>
   return <section className="meters-usage" aria-label={tr('ui.meters.usageTitle')} data-testid="usage-limits">
     <div className="usage-head"><span /> <span>{tr('ui.meters.usage5h')}</span><span>{tr('ui.meters.usageWeek')}</span></div>
