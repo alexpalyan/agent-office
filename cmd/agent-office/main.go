@@ -50,37 +50,8 @@ func prepareWorklaneCatalog(ctx context.Context, office *state.Office, catalog *
 	}
 }
 
-func paneRecordFromDB(p statedb.Pane) zentty.PaneRecord {
-	return zentty.PaneRecord{SessionID: p.SessionID, Tool: p.Tool, PaneID: p.PaneID, Token: p.Token, Socket: p.Socket, WorklaneID: p.WorklaneID, CLI: p.CLI, UpdatedAt: time.UnixMilli(p.UpdatedAt).UTC()}
-}
-
-func paneFromRecord(p zentty.PaneRecord) statedb.Pane {
-	return statedb.Pane{SessionID: p.SessionID, Tool: p.Tool, PaneID: p.PaneID, WorklaneID: p.WorklaneID, Socket: p.Socket, CLI: p.CLI, Token: p.Token, UpdatedAt: p.UpdatedAt.UnixMilli()}
-}
-
 func setDBPaneSource(db *statedb.DB) {
-	zentty.SetPaneSource(&zentty.PaneSource{
-		Get: func(session string) (zentty.PaneRecord, bool, error) {
-			p, e := db.GetPane("", session)
-			if e != nil {
-				return zentty.PaneRecord{}, false, e
-			}
-			return paneRecordFromDB(*p), true, nil
-		},
-		List: func() ([]zentty.PaneRecord, error) {
-			panes, e := db.ListPanes("")
-			if e != nil {
-				return nil, e
-			}
-			out := make([]zentty.PaneRecord, 0, len(panes))
-			for _, p := range panes {
-				out = append(out, paneRecordFromDB(p))
-			}
-			return out, nil
-		},
-		Put:    func(p zentty.PaneRecord) error { return db.PutPane(paneFromRecord(p)) },
-		Delete: func(session string) error { return db.DeletePane("", session) },
-	})
+	zentty.SetPaneSource(db.PaneSource())
 }
 
 func setClientPaneSource(homeDir string) error {
@@ -91,32 +62,7 @@ func setClientPaneSource(homeDir string) error {
 	if _, err = client.ListPanes("", ""); err != nil {
 		return err
 	}
-	zentty.SetPaneSource(&zentty.PaneSource{
-		Get: func(session string) (zentty.PaneRecord, bool, error) {
-			p, e := client.GetPane(session)
-			if e != nil {
-				var apiErr *stateclient.APIError
-				if errors.As(e, &apiErr) && apiErr.Status == http.StatusNotFound {
-					return zentty.PaneRecord{}, false, nil
-				}
-				return zentty.PaneRecord{}, false, e
-			}
-			return paneRecordFromDB(*p), true, nil
-		},
-		List: func() ([]zentty.PaneRecord, error) {
-			panes, e := client.ListPanes("", "")
-			if e != nil {
-				return nil, e
-			}
-			out := make([]zentty.PaneRecord, 0, len(panes))
-			for _, p := range panes {
-				out = append(out, paneRecordFromDB(p))
-			}
-			return out, nil
-		},
-		Put:    func(p zentty.PaneRecord) error { return client.PutPane(paneFromRecord(p)) },
-		Delete: func(session string) error { return client.DeletePane(session) },
-	})
+	zentty.SetPaneSource(client.PaneSource())
 	return nil
 }
 

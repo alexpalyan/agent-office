@@ -11,6 +11,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/statedb"
+	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 const DefaultTimeout = 2 * time.Second
@@ -113,4 +114,41 @@ func (c *Client) ListPanes(paneID, worklaneID string) ([]statedb.Pane, error) {
 		return nil, err
 	}
 	return response.Panes, nil
+}
+
+func PaneRecord(p statedb.Pane) zentty.PaneRecord {
+	return zentty.PaneRecord{SessionID: p.SessionID, Tool: p.Tool, PaneID: p.PaneID, Token: p.Token, Socket: p.Socket, WorklaneID: p.WorklaneID, CLI: p.CLI, UpdatedAt: time.UnixMilli(p.UpdatedAt).UTC()}
+}
+
+func PaneState(p zentty.PaneRecord) statedb.Pane {
+	return statedb.Pane{SessionID: p.SessionID, Tool: p.Tool, PaneID: p.PaneID, Token: p.Token, Socket: p.Socket, WorklaneID: p.WorklaneID, CLI: p.CLI, UpdatedAt: p.UpdatedAt.UnixMilli()}
+}
+
+func (c *Client) PaneSource() *zentty.PaneSource {
+	return &zentty.PaneSource{
+		Get: func(session string) (zentty.PaneRecord, bool, error) {
+			p, err := c.GetPane(session)
+			if err != nil {
+				var apiErr *APIError
+				if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+					return zentty.PaneRecord{}, false, nil
+				}
+				return zentty.PaneRecord{}, false, err
+			}
+			return PaneRecord(*p), true, nil
+		},
+		List: func() ([]zentty.PaneRecord, error) {
+			panes, err := c.ListPanes("", "")
+			if err != nil {
+				return nil, err
+			}
+			out := make([]zentty.PaneRecord, 0, len(panes))
+			for _, p := range panes {
+				out = append(out, PaneRecord(p))
+			}
+			return out, nil
+		},
+		Put:    func(p zentty.PaneRecord) error { return c.PutPane(PaneState(p)) },
+		Delete: func(session string) error { return c.DeletePane(session) },
+	}
 }
