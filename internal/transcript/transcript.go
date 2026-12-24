@@ -104,9 +104,17 @@ func isClaudeUserPrompt(kind string, sidechain bool, content json.RawMessage) bo
 }
 
 func isClaudeInterruptedTurn(content json.RawMessage) bool {
+	isMarker := func(value string) bool {
+		switch strings.TrimSpace(value) {
+		case "[Request interrupted by user]", "[Request interrupted by user for tool use]":
+			return true
+		default:
+			return false
+		}
+	}
 	var text string
 	if json.Unmarshal(content, &text) == nil {
-		return strings.Contains(text, "[Request interrupted by user")
+		return isMarker(text)
 	}
 	var blocks []struct {
 		Type string `json:"type"`
@@ -116,7 +124,7 @@ func isClaudeInterruptedTurn(content json.RawMessage) bool {
 		return false
 	}
 	for _, block := range blocks {
-		if block.Type == "text" && strings.Contains(block.Text, "[Request interrupted by user") {
+		if block.Type == "text" && isMarker(block.Text) {
 			return true
 		}
 	}

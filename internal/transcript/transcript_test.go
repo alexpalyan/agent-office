@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -301,6 +302,29 @@ func TestClaudeLastTurnEndedRecognizesInterruptRowsAfterTimestamp(t *testing.T) 
 			}
 			if ClaudeLastTurnEndedAfter(path, []string{root}, after.Add(3*time.Millisecond)) {
 				t.Fatal("interruption older than threshold was accepted")
+			}
+		})
+	}
+}
+
+func TestClaudeLastTurnEndedDoesNotTreatQuotedInterruptMarkerAsCompletion(t *testing.T) {
+	for name, content := range map[string]json.RawMessage{
+		"string":     json.RawMessage(`"The task mentions [Request interrupted by user] as an example."`),
+		"text block": json.RawMessage(`[{"type":"text","text":"The task mentions [Request interrupted by user for tool use] as an example."}]`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "session.jsonl")
+			row, err := json.Marshal(map[string]any{"type": "user", "timestamp": "2026-12-24T14:00:00.002Z", "message": map[string]any{"content": content}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(row, '\n'), 0600); err != nil {
+				t.Fatal(err)
+			}
+			after := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+			if ClaudeLastTurnEndedAfter(path, []string{root}, after) {
+				t.Fatal("quoted interrupt marker was treated as completion")
 			}
 		})
 	}
