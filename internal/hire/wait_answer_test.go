@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -590,6 +591,118 @@ esac
 	_, err = RunAnswer(ctx, cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "claude", promptID(prompt), 2, "", true, true)
 	if err == nil || err.Error() != "prompt-not-answered" {
 		t.Fatalf("RunAnswer err=%v, want prompt-not-answered", err)
+	}
+}
+
+func TestClaudeConversationPermissionTextIsNotPrompt(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	data, err := os.ReadFile(filepath.Join("testdata", "claude-false-menu.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := string(data)
+	if prompt, ok := parseScreen("claude", screen); ok {
+		t.Fatalf("conversation parsed as a prompt: %+v", prompt)
+	}
+	hired := targetPane{Agent: "claude", AgentPID: os.Getpid(), HiredRecord: true, Status: "idle", RawAgentStatus: "idle"}
+	if state := resolveHiredAgentState(&hired, screen); state != "idle" {
+		t.Fatalf("hired state=%q, want idle", state)
+	}
+
+	cliDir := t.TempDir()
+	statusPath := filepath.Join(cliDir, "status")
+	screenPath := filepath.Join(cliDir, "screen")
+	cli := filepath.Join(cliDir, "zentty")
+	if err := os.WriteFile(statusPath, []byte("idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(screenPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Claude Code","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "pane read") cat %q ;;
+  "pane send") printf running > %q ;;
+  *) exit 0 ;;
+esac
+`, statusPath, screenPath, statusPath)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var waited WaitResult
+	if err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, time.Second, func(result WaitResult) error {
+		waited = result
+		return nil
+	}); err != nil {
+		t.Fatalf("RunWait err=%v", err)
+	}
+	if waited.Event != "idle" {
+		t.Fatalf("RunWait event=%q, want idle", waited.Event)
+	}
+	answer, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "claude", "", 0, "/clear", false, false)
+	if err != nil || answer.Status != "answered" {
+		t.Fatalf("RunAnswer result=%+v err=%v, want text answer", answer, err)
+	}
+}
+
+func TestDismissClaudeConversationPermissionTextDoesNotNeedMenuOption(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	data, err := os.ReadFile(filepath.Join("testdata", "claude-false-menu.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootTime := time.Unix(1_700_000_000, 0).UTC()
+	oldBootTime := systemBootTime
+	systemBootTime = func() (time.Time, error) { return bootTime, nil }
+	t.Cleanup(func() { systemBootTime = oldBootTime })
+	child := exec.Command("/bin/sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	childDone := make(chan error, 1)
+	go func() { childDone <- child.Wait() }()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		select {
+		case <-childDone:
+		case <-time.After(time.Second):
+		}
+	})
+
+	home := t.TempDir()
+	if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{
+		Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: child.Process.Pid,
+		BootTime: bootTime, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	statusPath := filepath.Join(tmp, "status")
+	screenPath := filepath.Join(tmp, "screen")
+	cli := filepath.Join(tmp, "zentty")
+	if err := os.WriteFile(statusPath, []byte("idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(screenPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Claude Code","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") cat %q ;;
+  "pane send") kill -TERM %d; printf exited > %q ;;
+  *) exit 0 ;;
+esac
+`, testHiredPane, testHiredWL, strings.Repeat("a", 64), statusPath, testHiredPane, testHiredWL, screenPath, child.Process.Pid, statusPath)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunDismiss(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, home); err != nil {
+		t.Fatalf("RunDismiss err=%v, want dismiss without prompt-needs-option", err)
 	}
 }
 

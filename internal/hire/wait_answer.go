@@ -286,6 +286,9 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	if start < 0 {
 		return screenPrompt{}, false
 	}
+	if agent == "claude" && claudeFallbackContainsConversation(lines, start) {
+		return screenPrompt{}, false
+	}
 	question := strings.TrimSpace(lines[start])
 	if strings.Contains(strings.ToLower(question), "ask ·") {
 		for _, l := range lines[start+1:] {
@@ -345,6 +348,22 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	}
 	command := codexCommand(lines[start:])
 	return screenPrompt{Question: question, Command: command, Options: opts, Selected: selected}, true
+}
+
+func claudeFallbackContainsConversation(lines []string, start int) bool {
+	for _, raw := range lines[start:] {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "⏺") {
+			return true
+		}
+		if strings.HasPrefix(line, "❯") {
+			option := strings.TrimSpace(strings.TrimLeft(line, "❯ "))
+			if !numberedPromptOptionPattern.MatchString(option) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func parseAgyTrustMenu(screen string) (screenPrompt, bool) {
