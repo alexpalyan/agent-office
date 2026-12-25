@@ -60,6 +60,32 @@ func TestAgentExitCommands(t *testing.T) {
 	}
 }
 
+func TestRunAgentLifecycleGatesAgentUntilStartedHookSucceeds(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("start gate uses the Unix process model")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "agent-ran")
+	agent := filepath.Join(dir, "agent")
+	if err := os.WriteFile(agent, []byte("#!/bin/sh\nprintf ran > \"$AGENT_MARKER\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_MARKER", marker)
+	wantErr := fmt.Errorf("record write failed")
+	err := runAgentLifecycle(agent, nil, os.Environ(), func(int) error {
+		if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+			t.Fatalf("agent ran before start hook completed: %v", statErr)
+		}
+		return wantErr
+	}, nil)
+	if err != wantErr {
+		t.Fatalf("runAgentLifecycle error=%v, want %v", err, wantErr)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("agent ran after start hook failed: %v", err)
+	}
+}
+
 func TestFindAgentExecutablePrefersZenttyWrapperDirectories(t *testing.T) {
 	root := t.TempDir()
 	wrapperRoot := filepath.Join(root, "wrappers")
