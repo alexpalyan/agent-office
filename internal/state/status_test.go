@@ -3,10 +3,26 @@ package state
 import (
 	"testing"
 	"time"
+
+	"github.com/alexpalyan/agent-office/internal/statedb"
 )
 
-func TestAgentStatusEmptySnapshotClearsExistingAgents(t *testing.T) {
+func newPersistentStatusStore(t *testing.T) (*StatusStore, *statedb.DB) {
+	t.Helper()
+	db, err := statedb.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
 	store := NewStatusStore(nil)
+	if err := store.BindUsageDB(db); err != nil {
+		t.Fatal(err)
+	}
+	return store, db
+}
+
+func TestAgentStatusEmptySnapshotClearsExistingAgents(t *testing.T) {
+	store, _ := newPersistentStatusStore(t)
 	store.Ingest(map[string]any{
 		"type":      "agent_status",
 		"sessionId": "session-1",
@@ -30,7 +46,7 @@ func TestAgentStatusEmptySnapshotClearsExistingAgents(t *testing.T) {
 }
 
 func TestUsageLimitWindowsSurvivePartialSessionReportsAndExpiry(t *testing.T) {
-	store := NewStatusStore(nil)
+	store, _ := newPersistentStatusStore(t)
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	store.now = func() time.Time { return now }
 	reset := float64(1796911800)
@@ -62,7 +78,7 @@ func TestUsageLimitWindowsSurvivePartialSessionReportsAndExpiry(t *testing.T) {
 }
 
 func TestUsageReportsAreIsolatedByOrigin(t *testing.T) {
-	store := NewStatusStore(nil)
+	store, _ := newPersistentStatusStore(t)
 	store.Ingest(map[string]any{"type": "usage_report", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(5)}})
 	store.Ingest(map[string]any{"type": "usage_report", "agent": "codex", "family": "codex", "rateLimits": map[string]any{"fiveHour": float64(7)}})
 	store.Ingest(map[string]any{"type": "usage_report", "origin": "work", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(10)}})
@@ -79,8 +95,41 @@ func TestUsageReportsAreIsolatedByOrigin(t *testing.T) {
 	}
 }
 
-func TestRemoveUsageLimitsByOrigin(t *testing.T) {
+func TestUsageLimitsPersistAcrossStatusStoreRestart(t *testing.T) {
+	db, err := statedb.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	first := NewStatusStore(nil)
+	if err := first.BindUsageDB(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.IngestChecked(map[string]any{"type": "usage_report", "origin": "work", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(31), "fiveHourResetsAt": float64(2000)}}); err != nil {
+		t.Fatal(err)
+	}
+	second := NewStatusStore(nil)
+	if err := second.BindUsageDB(db); err != nil {
+		t.Fatal(err)
+	}
+	rows := second.Summary().UsageLimits
+	if len(rows) != 1 || rows[0].Origin != "work" || rows[0].FiveHour == nil || *rows[0].FiveHour != 31 || rows[0].FiveHourResetsAt == nil || *rows[0].FiveHourResetsAt != 2000 {
+		t.Fatalf("usage limits did not reload: %+v", rows)
+	}
+}
+
+func TestUsageReportWithoutStateDBFailsInsteadOfUsingMemory(t *testing.T) {
 	store := NewStatusStore(nil)
+	if _, err := store.IngestChecked(map[string]any{"type": "usage_report", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(30)}}); err == nil {
+		t.Fatal("usage report without state DB unexpectedly succeeded")
+	}
+	if got := store.Summary().UsageLimits; len(got) != 0 {
+		t.Fatalf("usage report fell back to memory: %+v", got)
+	}
+}
+
+func TestRemoveUsageLimitsByOrigin(t *testing.T) {
+	store, _ := newPersistentStatusStore(t)
 	store.Ingest(map[string]any{"type": "usage_report", "origin": "work", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(10)}})
 	store.Ingest(map[string]any{"type": "usage_report", "origin": "work", "agent": "codex", "family": "codex", "rateLimits": map[string]any{"fiveHour": float64(10)}})
 	store.Ingest(map[string]any{"type": "usage_report", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(10)}})
@@ -111,7 +160,7 @@ func TestUsageReportValidationWhitelist(t *testing.T) {
 }
 
 func TestUsageLimitSummaryOrder(t *testing.T) {
-	store := NewStatusStore(nil)
+	store, _ := newPersistentStatusStore(t)
 	for _, row := range [][2]string{{"antigravity", "third-party"}, {"codex", "codex"}, {"antigravity", "gemini"}, {"claude", "claude"}} {
 		store.Ingest(map[string]any{"type": "usage_report", "agent": row[0], "family": row[1], "rateLimits": map[string]any{"fiveHour": float64(10)}})
 	}
@@ -128,7 +177,7 @@ func TestUsageLimitSummaryOrder(t *testing.T) {
 }
 
 func TestUsageLimitMergeKeepsNewestMonotonicWindowValues(t *testing.T) {
-	store := NewStatusStore(nil)
+	store, _ := newPersistentStatusStore(t)
 	now := time.UnixMilli(10_000)
 	store.now = func() time.Time { return now }
 	report := func(limits map[string]any) map[string]any {

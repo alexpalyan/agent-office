@@ -66,12 +66,20 @@ type PairingRecord struct {
 	Status    string `json:"status"` // "pending" | "joined" | "expired"
 }
 
-// ClientStore manages paired clients in clients.json and active one-time pairing codes.
+// ClientRepository persists paired clients. Pairing codes remain in memory.
+type ClientRepository interface {
+	GetClient(name string) (ClientRecord, bool, error)
+	ListClients() ([]ClientRecord, error)
+	PutClient(record ClientRecord) error
+	DeleteClient(name string) error
+}
+
+// ClientStore manages paired clients in the configured repository and active
+// one-time pairing codes.
 type ClientStore struct {
 	mu       sync.Mutex
-	homeDir  string
+	repo     ClientRepository
 	now      func() time.Time
-	clients  []ClientRecord
 	pairings map[string]*pairingEntry
 	waiters  map[string][]chan struct{}
 }
@@ -80,20 +88,18 @@ type pairingEntry struct {
 	rec PairingRecord
 }
 
-// NewClientStore loads clients.json (if present) from homeDir.
-func NewClientStore(homeDir string) (*ClientStore, error) {
-	s := &ClientStore{
-		homeDir:  homeDir,
+// NewClientStore requires persistent storage. It never loads or writes the
+// legacy clients.json file.
+func NewClientStore(repo ClientRepository) (*ClientStore, error) {
+	if repo == nil {
+		return nil, errors.New("client store unavailable")
+	}
+	return &ClientStore{
+		repo:     repo,
 		now:      time.Now,
 		pairings: make(map[string]*pairingEntry),
 		waiters:  make(map[string][]chan struct{}),
-	}
-	if homeDir != "" {
-		if err := s.load(); err != nil {
-			return nil, err
-		}
-	}
-	return s, nil
+	}, nil
 }
 
 // SetNow overrides the clock for tests.
@@ -107,40 +113,6 @@ func (s *ClientStore) SetNow(fn func() time.Time) {
 	}
 }
 
-func (s *ClientStore) load() error {
-	path := filepath.Join(s.homeDir, ClientsFile)
-	raw, err := readPrivateFileNoFollow(path, 1<<20)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	var list []ClientRecord
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return fmt.Errorf("clients.json: %w", err)
-	}
-	for _, c := range list {
-		if !ClientNamePattern.MatchString(c.Name) || !tokenPattern.MatchString(c.Key) {
-			return fmt.Errorf("clients.json: invalid record for %q", c.Name)
-		}
-	}
-	s.clients = list
-	return nil
-}
-
-func (s *ClientStore) saveLocked() error {
-	if s.homeDir == "" {
-		return nil
-	}
-	data, err := json.MarshalIndent(s.clients, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return writePrivateFileAtomic(filepath.Join(s.homeDir, ClientsFile), data)
-}
-
 // CreatePairing issues a new one-time pairing code (48 bits from crypto/rand, valid 5m) for client name.
 func (s *ClientStore) CreatePairing(name string) (PairingRecord, error) {
 	name = strings.TrimSpace(name)
@@ -152,10 +124,10 @@ func (s *ClientStore) CreatePairing(name string) (PairingRecord, error) {
 	defer s.mu.Unlock()
 	s.prunePairingsLocked()
 
-	for _, c := range s.clients {
-		if c.Name == name {
-			return PairingRecord{}, ErrClientExists
-		}
+	if _, exists, err := s.repo.GetClient(name); err != nil {
+		return PairingRecord{}, err
+	} else if exists {
+		return PairingRecord{}, ErrClientExists
 	}
 
 	id, err := RandomHex(12)
@@ -220,10 +192,10 @@ func (s *ClientStore) Join(code string, forbiddenKeys ...string) (ClientRecord, 
 		return ClientRecord{}, ErrBadPairingCode
 	}
 
-	for _, c := range s.clients {
-		if c.Name == matched.rec.Name {
-			return ClientRecord{}, ErrClientExists
-		}
+	if _, exists, err := s.repo.GetClient(matched.rec.Name); err != nil {
+		return ClientRecord{}, err
+	} else if exists {
+		return ClientRecord{}, ErrClientExists
 	}
 
 	key, err := s.mintUniqueKeyLocked(forbiddenKeys...)
@@ -236,9 +208,7 @@ func (s *ClientStore) Join(code string, forbiddenKeys ...string) (ClientRecord, 
 		Key:       key,
 		CreatedAt: s.now().UnixMilli(),
 	}
-	s.clients = append(s.clients, rec)
-	if err := s.saveLocked(); err != nil {
-		s.clients = s.clients[:len(s.clients)-1]
+	if err := s.repo.PutClient(rec); err != nil {
 		return ClientRecord{}, err
 	}
 
@@ -249,6 +219,10 @@ func (s *ClientStore) Join(code string, forbiddenKeys ...string) (ClientRecord, 
 }
 
 func (s *ClientStore) mintUniqueKeyLocked(forbiddenKeys ...string) (string, error) {
+	clients, err := s.repo.ListClients()
+	if err != nil {
+		return "", err
+	}
 	for {
 		key, err := RandomHex(ClientKeyBytes)
 		if err != nil {
@@ -262,7 +236,7 @@ func (s *ClientStore) mintUniqueKeyLocked(forbiddenKeys ...string) (string, erro
 			}
 		}
 		if !collision {
-			for _, c := range s.clients {
+			for _, c := range clients {
 				if ConstantTimeEqual(key, c.Key) {
 					collision = true
 					break
@@ -337,37 +311,33 @@ func (s *ClientStore) prunePairingsLocked() {
 }
 
 // List returns public metadata for all paired clients.
-func (s *ClientStore) List() []ClientPublicInfo {
+func (s *ClientStore) List() ([]ClientPublicInfo, error) {
+	clients, err := s.repo.ListClients()
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]ClientPublicInfo, 0, len(s.clients))
-	for _, c := range s.clients {
+	out := make([]ClientPublicInfo, 0, len(clients))
+	for _, c := range clients {
 		out = append(out, ClientPublicInfo{
 			Name:      c.Name,
 			CreatedAt: c.CreatedAt,
 		})
 	}
-	return out
+	return out, nil
 }
 
-// Revoke removes client name from clients.json and returns true if it existed.
+// Revoke removes a paired client from persistent storage.
 func (s *ClientStore) Revoke(name string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	idx := -1
-	for i, c := range s.clients {
-		if c.Name == name {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
+	if _, exists, err := s.repo.GetClient(name); err != nil {
+		return false, err
+	} else if !exists {
 		return false, nil
 	}
-	prev := append([]ClientRecord(nil), s.clients...)
-	s.clients = append(s.clients[:idx], s.clients[idx+1:]...)
-	if err := s.saveLocked(); err != nil {
-		s.clients = prev
+	if err := s.repo.DeleteClient(name); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -378,9 +348,10 @@ func (s *ClientStore) MatchKey(key string) (ClientRecord, bool) {
 	if s == nil || !tokenPattern.MatchString(key) {
 		return ClientRecord{}, false
 	}
-	s.mu.Lock()
-	clients := append([]ClientRecord(nil), s.clients...)
-	s.mu.Unlock()
+	clients, err := s.repo.ListClients()
+	if err != nil {
+		return ClientRecord{}, false
+	}
 
 	var found ClientRecord
 	matched := false
@@ -413,9 +384,10 @@ func (s *ClientStore) AuthedClient(r *http.Request, rawBody []byte, nowMs int64)
 		rawPath = r.URL.RequestURI()
 	}
 
-	s.mu.Lock()
-	clients := append([]ClientRecord(nil), s.clients...)
-	s.mu.Unlock()
+	clients, err := s.repo.ListClients()
+	if err != nil {
+		return ClientRecord{}, false
+	}
 
 	var found ClientRecord
 	matched := false

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/authdb"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/i18n"
@@ -23,7 +24,12 @@ func TestStatePaneEndpointsScopeClientsAndProtectTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clients, err := auth.NewClientStore(home)
+	db, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	clients, err := authdb.NewClientStore(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,11 +41,6 @@ func TestStatePaneEndpointsScopeClientsAndProtectTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := statedb.Open(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
 	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Clients: clients, Office: office, StateDB: db})
 	ts := httptest.NewServer(srv.Handler())

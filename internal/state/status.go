@@ -1,10 +1,14 @@
 package state
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/alexpalyan/agent-office/internal/statedb"
 )
 
 const (
@@ -116,6 +120,7 @@ type StatusStore struct {
 	mu            sync.Mutex
 	entries       map[string]*statusEntry
 	usageLimits   map[string]UsageLimit
+	usageDB       *statedb.DB
 	retired       map[string]float64
 	retiredDay    string
 	now           func() time.Time
@@ -131,6 +136,28 @@ func NewStatusStore(onSessionCost func(sessionID string, cost float64)) *StatusS
 		now:           time.Now,
 		onSessionCost: onSessionCost,
 	}
+}
+
+// BindUsageDB loads durable quota rows and makes the database the only usage
+// limit store. Call before the server begins accepting reports.
+func (s *StatusStore) BindUsageDB(db *statedb.DB) error {
+	if s == nil || db == nil {
+		return errors.New("state store unavailable")
+	}
+	rows, err := db.ListAllUsageLimits()
+	if err != nil {
+		return fmt.Errorf("load usage limits: %w", err)
+	}
+	usage := make(map[string]UsageLimit, len(rows))
+	for _, row := range rows {
+		v := UsageLimit{Origin: row.Origin, Agent: row.Agent, Family: row.Family, FiveHour: row.FiveHour, FiveHourResetsAt: row.FiveHourResetsAt, SevenDay: row.SevenDay, SevenDayResetsAt: row.SevenDayResetsAt, UpdatedAt: row.UpdatedAt}
+		usage[usageLimitKey(v)] = v
+	}
+	s.mu.Lock()
+	s.usageDB = db
+	s.usageLimits = usage
+	s.mu.Unlock()
+	return nil
 }
 
 // contextLimit uses the window size reported by the CLI for this session.
@@ -185,6 +212,11 @@ func ValidateStatus(body map[string]any) string {
 
 // Ingest applies a validated POST /status payload and returns the WS broadcast event.
 func (s *StatusStore) Ingest(body map[string]any) map[string]any {
+	event, _ := s.IngestChecked(body)
+	return event
+}
+
+func (s *StatusStore) IngestChecked(body map[string]any) (map[string]any, error) {
 	now := s.now()
 	nowMs := now.UnixMilli()
 	today := LocalDate(now)
@@ -202,6 +234,7 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 	}
 	entry := s.entries[sid]
 	var usageLimit *UsageLimit
+	var usageErr error
 	if entry == nil {
 		carried := s.retired[sid]
 		delete(s.retired, sid)
@@ -271,7 +304,9 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 				}
 				if usageAgentFamilyAllowed(agent, agent) {
 					v := UsageLimit{Origin: clampStr(body["origin"], 200), Agent: agent, Family: agent, FiveHour: entry.record.RateLimits.FiveHour, FiveHourResetsAt: entry.record.RateLimits.FiveHourResetsAt, SevenDay: entry.record.RateLimits.SevenDay, SevenDayResetsAt: entry.record.RateLimits.SevenDayResetsAt, UpdatedAt: nowMs}
-					if merged, ok := s.updateUsageLocked(v); ok {
+					if merged, ok, err := s.updateUsageLocked(v); err != nil {
+						usageErr = err
+					} else if ok {
 						usageLimit = &merged
 					}
 				}
@@ -296,6 +331,9 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 	recCopy := entry.record
 	totals := s.totalsLocked(today, nowMs)
 	s.mu.Unlock()
+	if usageErr != nil {
+		return nil, usageErr
+	}
 
 	if typ == "session_status" && s.onSessionCost != nil {
 		s.onSessionCost(sid, recCopy.Cost)
@@ -307,7 +345,7 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 			"sessionId": sid,
 			"agents":    recCopy.Agents,
 			"timestamp": nowMs,
-		}
+		}, nil
 	}
 	event := map[string]any{
 		"type":      "session_status",
@@ -319,10 +357,10 @@ func (s *StatusStore) Ingest(body map[string]any) map[string]any {
 	if usageLimit != nil {
 		event["usageLimit"] = usageLimit
 	}
-	return event
+	return event, nil
 }
 
-func (s *StatusStore) ingestUsage(body map[string]any, nowMs int64) map[string]any {
+func (s *StatusStore) ingestUsage(body map[string]any, nowMs int64) (map[string]any, error) {
 	limits := UsageLimit{Origin: clampStr(body["origin"], 200), Agent: clampStr(body["agent"], 40), Family: clampStr(body["family"], 40), UpdatedAt: nowMs}
 	if raw, ok := body["rateLimits"].(map[string]any); ok {
 		rl := sanitiseRateLimits(raw)
@@ -331,32 +369,44 @@ func (s *StatusStore) ingestUsage(body map[string]any, nowMs int64) map[string]a
 		}
 	}
 	s.mu.Lock()
-	merged, ok := s.updateUsageLocked(limits)
+	merged, ok, err := s.updateUsageLocked(limits)
 	s.mu.Unlock()
-	if !ok {
-		return nil
+	if err != nil {
+		return nil, err
 	}
-	return map[string]any{"type": "usage_report", "usageLimit": merged, "timestamp": nowMs}
+	if !ok {
+		return nil, nil
+	}
+	return map[string]any{"type": "usage_report", "usageLimit": merged, "timestamp": nowMs}, nil
 }
 
-func (s *StatusStore) updateUsageLocked(v UsageLimit) (UsageLimit, bool) {
+func (s *StatusStore) updateUsageLocked(v UsageLimit) (UsageLimit, bool, error) {
 	if v.Agent == "" || v.Family == "" {
-		return UsageLimit{}, false
+		return UsageLimit{}, false, nil
 	}
-	key := v.Origin + "\x00" + v.Agent + "\x00" + v.Family
+	key := usageLimitKey(v)
 	old, exists := s.usageLimits[key]
 	if !exists {
 		if !hasUsageWindow(v) {
-			return UsageLimit{}, false
+			return UsageLimit{}, false, nil
+		}
+		if s.usageDB == nil {
+			return UsageLimit{}, false, errors.New("state store unavailable")
+		}
+		if err := s.usageDB.PutUsageLimit(toStateDBUsageLimit(v)); err != nil {
+			return UsageLimit{}, false, err
 		}
 		if s.usageLimits == nil {
 			s.usageLimits = make(map[string]UsageLimit)
 		}
 		s.usageLimits[key] = v
-		return v, true
+		return v, true, nil
 	}
 
 	merged := old
+	if s.usageDB == nil {
+		return UsageLimit{}, false, errors.New("state store unavailable")
+	}
 	var changed bool
 	merged.FiveHour, merged.FiveHourResetsAt, changed = mergeUsageWindow(old.FiveHour, old.FiveHourResetsAt, v.FiveHour, v.FiveHourResetsAt)
 	anyChanged := changed
@@ -364,9 +414,18 @@ func (s *StatusStore) updateUsageLocked(v UsageLimit) (UsageLimit, bool) {
 	anyChanged = anyChanged || changed
 	if anyChanged {
 		merged.UpdatedAt = v.UpdatedAt
+		if err := s.usageDB.PutUsageLimit(toStateDBUsageLimit(merged)); err != nil {
+			return UsageLimit{}, false, err
+		}
 		s.usageLimits[key] = merged
 	}
-	return merged, true
+	return merged, true, nil
+}
+
+func usageLimitKey(v UsageLimit) string { return v.Origin + "\x00" + v.Agent + "\x00" + v.Family }
+
+func toStateDBUsageLimit(v UsageLimit) statedb.UsageLimit {
+	return statedb.UsageLimit{Origin: v.Origin, Agent: v.Agent, Family: v.Family, FiveHour: v.FiveHour, FiveHourResetsAt: v.FiveHourResetsAt, SevenDay: v.SevenDay, SevenDayResetsAt: v.SevenDayResetsAt, UpdatedAt: v.UpdatedAt}
 }
 
 func hasUsageWindow(v UsageLimit) bool {
@@ -443,10 +502,23 @@ func usageAgentFamilyAllowed(agent, family string) bool {
 
 // RemoveUsageLimitsByOrigin removes every quota row owned by a revoked client.
 func (s *StatusStore) RemoveUsageLimitsByOrigin(origin string) map[string]any {
+	event, _ := s.RemoveUsageLimitsByOriginChecked(origin)
+	return event
+}
+
+func (s *StatusStore) RemoveUsageLimitsByOriginChecked(origin string) (map[string]any, error) {
 	if s == nil || origin == "" {
-		return nil
+		return nil, nil
 	}
 	s.mu.Lock()
+	if s.usageDB == nil {
+		s.mu.Unlock()
+		return nil, errors.New("state store unavailable")
+	}
+	if err := s.usageDB.DeleteUsageLimits(origin); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	removed := false
 	for key, row := range s.usageLimits {
 		if row.Origin == origin {
@@ -456,9 +528,9 @@ func (s *StatusStore) RemoveUsageLimitsByOrigin(origin string) map[string]any {
 	}
 	s.mu.Unlock()
 	if !removed {
-		return nil
+		return nil, nil
 	}
-	return map[string]any{"type": "usage_limits_removed", "origin": origin, "timestamp": s.now().UnixMilli()}
+	return map[string]any{"type": "usage_limits_removed", "origin": origin, "timestamp": s.now().UnixMilli()}, nil
 }
 
 func usageLimitOrder(v UsageLimit) int {

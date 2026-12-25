@@ -237,25 +237,27 @@ func runJoin(args []string) {
 func runClients(args []string) {
 	rt := config.LoadRuntime()
 	c := hook.NewClient(rt.HomeDir, rt.Port)
-	var list []auth.ClientPublicInfo
-	if c.Token != "" {
-		if st, data, err := c.DoSigned(http.MethodGet, "/clients", nil, 3*time.Second); err == nil && st == http.StatusOK {
-			var out struct {
-				Clients []auth.ClientPublicInfo `json:"clients"`
-			}
-			if json.Unmarshal(data, &out) == nil {
-				list = out.Clients
-			}
-		}
+	if c.Token == "" {
+		fmt.Fprintln(os.Stderr, "Missing office auth-token; start the server first.")
+		os.Exit(1)
 	}
-	if list == nil {
-		store, err := auth.NewClientStore(rt.HomeDir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to load clients: %v\n", err)
-			os.Exit(1)
-		}
-		list = store.List()
+	status, data, err := c.DoSigned(http.MethodGet, "/clients", nil, 3*time.Second)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to load clients: server unavailable (%v)\n", err)
+		os.Exit(1)
 	}
+	if status != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "Failed to load clients (%d): %s\n", status, strings.TrimSpace(string(data)))
+		os.Exit(1)
+	}
+	var out struct {
+		Clients []auth.ClientPublicInfo `json:"clients"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to decode client list: %v\n", err)
+		os.Exit(1)
+	}
+	list := out.Clients
 	if len(list) == 0 {
 		fmt.Println("No paired clients.")
 		return
@@ -273,29 +275,18 @@ func runRevoke(args []string) {
 	name := strings.TrimSpace(args[0])
 	rt := config.LoadRuntime()
 	c := hook.NewClient(rt.HomeDir, rt.Port)
-	if c.Token != "" {
-		body, _ := json.Marshal(map[string]string{"name": name})
-		if st, data, err := c.DoSigned(http.MethodPost, "/clients/revoke", body, 3*time.Second); err == nil {
-			if st == http.StatusOK {
-				fmt.Printf("Revoked client %q\n", name)
-				return
-			}
-			fmt.Fprintf(os.Stderr, "Revoke failed (%d): %s\n", st, strings.TrimSpace(string(data)))
-			os.Exit(1)
-		}
-	}
-	store, err := auth.NewClientStore(rt.HomeDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to load clients: %v\n", err)
+	if c.Token == "" {
+		fmt.Fprintln(os.Stderr, "Missing office auth-token; start the server first.")
 		os.Exit(1)
 	}
-	ok, err := store.Revoke(name)
+	body, _ := json.Marshal(map[string]string{"name": name})
+	status, data, err := c.DoSigned(http.MethodPost, "/clients/revoke", body, 3*time.Second)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to revoke: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Revoke failed: server unavailable (%v)\n", err)
 		os.Exit(1)
 	}
-	if !ok {
-		fmt.Fprintf(os.Stderr, "Unknown client: %s\n", name)
+	if status != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "Revoke failed (%d): %s\n", status, strings.TrimSpace(string(data)))
 		os.Exit(1)
 	}
 	fmt.Printf("Revoked client %q\n", name)

@@ -233,10 +233,14 @@ func (s *Server) handlePostClientJoin(w http.ResponseWriter, _ *http.Request, ra
 
 func (s *Server) handleGetClients(w http.ResponseWriter, _ *http.Request, _ []byte) {
 	if s.clients == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"clients": []any{}})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Client store unavailable"})
 		return
 	}
-	list := s.clients.List()
+	list, err := s.clients.List()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Client store unavailable"})
+		return
+	}
 	out := make([]map[string]any, 0, len(list))
 	for _, cl := range list {
 		item := map[string]any{
@@ -274,6 +278,31 @@ func (s *Server) handlePostClientRevoke(w http.ResponseWriter, _ *http.Request, 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing client name"})
 		return
 	}
+	clients, err := s.clients.List()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Client store unavailable"})
+		return
+	}
+	found := false
+	for _, client := range clients {
+		if client.Name == name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown client: " + name})
+		return
+	}
+	if s.office == nil || s.office.Status == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Usage limit store unavailable"})
+		return
+	}
+	usageEvent, err := s.office.Status.RemoveUsageLimitsByOriginChecked(name)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Usage limit store unavailable"})
+		return
+	}
 	revoked, err := s.clients.Revoke(name)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -283,10 +312,8 @@ func (s *Server) handlePostClientRevoke(w http.ResponseWriter, _ *http.Request, 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown client: " + name})
 		return
 	}
-	if s.office != nil && s.office.Status != nil && s.hub != nil {
-		if event := s.office.Status.RemoveUsageLimitsByOrigin(name); event != nil {
-			s.hub.Broadcast(event)
-		}
+	if usageEvent != nil && s.hub != nil {
+		s.hub.Broadcast(usageEvent)
 	}
 	if s.hub != nil {
 		s.hub.CloseByClient(name)
