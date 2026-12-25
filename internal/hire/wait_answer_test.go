@@ -642,6 +642,101 @@ esac
 	}
 }
 
+func TestCodexAnswerVerifiesPromptAndRetriesEnterOnce(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	previousTimeout := codexPromptAnswerTimeout
+	codexPromptAnswerTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { codexPromptAnswerTimeout = previousTimeout })
+	data, err := os.ReadFile(filepath.Join("..", "control", "testdata", "codex-permission-wrapped-option.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := string(data)
+	moved := strings.Replace(initial, "› 1. Yes, proceed", "  1. Yes, proceed", 1)
+	moved = strings.Replace(moved, "  2. Yes, and don't ask again", "› 2. Yes, and don't ask again", 1)
+	selectedThird := strings.Replace(initial, "› 1. Yes, proceed", "  1. Yes, proceed", 1)
+	selectedThird = strings.Replace(selectedThird, "  3. No, and tell Codex", "› 3. No, and tell Codex", 1)
+	changed := strings.Replace(initial, "Reason: run a long command", "Reason: the request changed", 1)
+	for _, tc := range []struct {
+		name       string
+		behavior   string
+		option     int
+		text       string
+		wantEnters int
+		wantErr    string
+	}{
+		{name: "first Enter lost then retry succeeds", behavior: "first-lost", option: 3, text: "Please adjust this command.", wantEnters: 2},
+		{name: "both Enter presses lost", behavior: "both-lost", option: 1, wantEnters: 2, wantErr: "prompt-not-answered"},
+		{name: "different prompt after first Enter", behavior: "changed", option: 1, wantEnters: 1},
+		{name: "selection moved after first Enter", behavior: "moved", option: 1, wantEnters: 1, wantErr: "prompt-not-answered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			statePath := filepath.Join(tmp, "state")
+			enterCountPath := filepath.Join(tmp, "enter-count")
+			enterLogPath := filepath.Join(tmp, "enter-log")
+			initialPath := filepath.Join(tmp, "initial")
+			selectedPath := filepath.Join(tmp, "selected")
+			changedPath := filepath.Join(tmp, "changed")
+			movedPath := filepath.Join(tmp, "moved")
+			textLogPath := filepath.Join(tmp, "text-log")
+			cli := filepath.Join(tmp, "zentty")
+			for path, content := range map[string]string{
+				statePath: "initial", initialPath: initial, selectedPath: selectedThird, changedPath: changed, movedPath: moved,
+			} {
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") status=needs-input; [ "$(cat %q)" = running ] && status=running; printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"%%s"}]\n' "$status" ;;
+  "pane read") case "$(cat %q)" in initial) cat %q ;; selected) cat %q ;; changed) cat %q ;; moved) cat %q ;; done) printf '› Ask Codex to do anything\n' ;; esac ;;
+  "pane send-key") case "$*" in *" Down") printf selected > %q ;; *" Enter")
+    if [ "$(cat %q)" = text-sent ]; then printf running > %q; exit 0; fi
+    printf 'Enter\n' >> %q
+    n=0; [ -f %q ] && n=$(cat %q); n=$((n+1)); printf '%%s' "$n" > %q
+    case "%s:$n" in first-lost:2) printf done > %q ;; changed:1) printf changed > %q ;; moved:1) printf moved > %q ;; esac
+    ;; esac ;;
+  "pane send") printf 'text sent\n' >> %q; printf text-sent > %q ;;
+  *) exit 0 ;;
+esac
+`, statePath, statePath, initialPath, selectedPath, changedPath, movedPath, statePath, statePath, statePath, enterLogPath, enterCountPath, enterCountPath, enterCountPath, tc.behavior, statePath, statePath, statePath, textLogPath, statePath)
+			if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			prompt, ok := parseScreen("codex", initial)
+			if !ok || prompt.Selected != 0 {
+				t.Fatalf("initial Codex prompt=%+v active=%t", prompt, ok)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			got, err := RunAnswer(ctx, cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "codex", promptID(prompt), tc.option, tc.text, true, true)
+			if tc.wantErr == "" {
+				if err != nil || got.Status != "answered" {
+					t.Fatalf("RunAnswer=%+v err=%v, want answered", got, err)
+				}
+			} else if err == nil || err.Error() != tc.wantErr {
+				t.Fatalf("RunAnswer err=%v, want %s", err, tc.wantErr)
+			}
+			log, err := os.ReadFile(enterLogPath)
+			if err != nil || strings.Count(string(log), "Enter\n") != tc.wantEnters {
+				t.Fatalf("Enter log=%q err=%v, want %d Enter presses", log, err, tc.wantEnters)
+			}
+			textLog, err := os.ReadFile(textLogPath)
+			if tc.wantErr == "" && tc.text != "" && (err != nil || !strings.Contains(string(textLog), "text sent")) {
+				t.Fatalf("text was not sent after verified prompt dismissal: log=%q err=%v", textLog, err)
+			}
+			if tc.wantErr != "" {
+				if _, err := os.Stat(textLogPath); !os.IsNotExist(err) {
+					t.Fatalf("text sent without verified dismissal: stat err=%v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestClaudePermissionScreensWaitHiredAndAnswer(t *testing.T) {
 	const readScreen = `Read file
 Read(/tmp/outside/brief.md)
