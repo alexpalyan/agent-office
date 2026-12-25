@@ -1,0 +1,6 @@
+{"type":"assistant","timestamp":"2026-12-25T12:00:01Z","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"<redacted>"}}]}}
+{"type":"user","timestamp":"2026-12-25T12:00:02Z","message":{"content":[{"type":"tool_result","content":"Command running in background with ID: <redacted>"}]}}
+{"type":"queue-operation","operation":"enqueue"}
+{"type":"queue-operation","operation":"dequeue"}
+{"type":"system","timestamp":"2026-12-25T12:00:03Z","subtype":"informational","content":"Prompt dropped by a hook: Stopped from the office","promptSubmitEnding":{"ending":{"kind":"dropped_by_hook","reason":"Stopped from the office"},"promptKept":false}}
+{"type":"system","subtype":"away_summary","content":"<redacted>"}

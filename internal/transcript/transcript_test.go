@@ -355,6 +355,36 @@ func TestClaudeLastTurnEndedRecognizesInterruptRowsAfterTimestamp(t *testing.T) 
 	}
 }
 
+func TestClaudeLastTurnEndedRecognizesOfficeInterruptButNotNextPrompt(t *testing.T) {
+	root := t.TempDir()
+	data, err := os.ReadFile(filepath.Join("testdata", "claude-office-interrupt.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "session.jsonl")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !ClaudeLastTurnEnded(path, []string{root}) {
+		t.Fatal("office interrupt was not treated as end of turn")
+	}
+	stopRow := `{"type":"system","timestamp":"2026-12-25T12:00:03Z","subtype":"informational","content":"Prompt dropped by a hook: Stopped from the office","promptSubmitEnding":{"ending":{"kind":"dropped_by_hook","reason":"Stopped from the office"},"promptKept":false}}` + "\n"
+	withoutStop := strings.Replace(string(data), stopRow, "", 1)
+	if err := os.WriteFile(path, []byte(withoutStop), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ClaudeLastTurnEnded(path, []string{root}) {
+		t.Fatal("tool result alone was treated as end of turn")
+	}
+	newPrompt := `{"type":"user","timestamp":"2026-12-25T12:00:04Z","message":{"content":"continue"}}` + "\n"
+	if err := os.WriteFile(path, append(data, []byte(newPrompt)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ClaudeLastTurnEnded(path, []string{root}) {
+		t.Fatal("new user prompt did not reopen the Claude turn")
+	}
+}
+
 func TestClaudeLastTurnEndedDoesNotTreatQuotedInterruptMarkerAsCompletion(t *testing.T) {
 	for name, content := range map[string]json.RawMessage{
 		"string":     json.RawMessage(`"The task mentions [Request interrupted by user] as an example."`),

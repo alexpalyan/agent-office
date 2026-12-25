@@ -147,17 +147,35 @@ func ClaudeLastTurnEndedAfter(path string, allowedRoots []string, after time.Tim
 	var lastSidechain bool
 	for _, line := range strings.Split(string(raw), "\n") {
 		var row struct {
-			Type        string `json:"type"`
-			IsSidechain bool   `json:"isSidechain"`
-			IsMeta      bool   `json:"isMeta"`
-			StopReason  string `json:"stop_reason"`
-			Timestamp   string `json:"timestamp"`
-			Message     struct {
+			Type               string `json:"type"`
+			Subtype            string `json:"subtype"`
+			IsSidechain        bool   `json:"isSidechain"`
+			IsMeta             bool   `json:"isMeta"`
+			StopReason         string `json:"stop_reason"`
+			Timestamp          string `json:"timestamp"`
+			Content            string `json:"content"`
+			PromptSubmitEnding struct {
+				Ending struct {
+					Kind   string `json:"kind"`
+					Reason string `json:"reason"`
+				} `json:"ending"`
+			} `json:"promptSubmitEnding"`
+			Message struct {
 				StopReason string          `json:"stop_reason"`
 				Content    json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
 		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if row.Type == "system" && row.Subtype == "informational" && isClaudeOfficeStop(row.Content, row.PromptSubmitEnding.Ending.Kind, row.PromptSubmitEnding.Ending.Reason) {
+			lastType, lastStop, lastSidechain = "assistant", "end_turn", false
+			if after.After(time.Time{}) {
+				parsed, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+				if err != nil || !parsed.After(after) {
+					lastType, lastStop = "", ""
+				}
+			}
 			continue
 		}
 		if row.Type == "user" && !row.IsSidechain && !row.IsMeta && isClaudeInterruptedTurn(row.Message.Content) {
@@ -192,6 +210,10 @@ func ClaudeLastTurnEndedAfter(path string, allowedRoots []string, after time.Tim
 		}
 	}
 	return lastType == "assistant" && !lastSidechain && lastStop == "end_turn"
+}
+
+func isClaudeOfficeStop(content, endingKind, endingReason string) bool {
+	return endingKind == "dropped_by_hook" && endingReason == "Stopped from the office" || strings.Contains(content, "Prompt dropped by a hook: Stopped from the office")
 }
 
 // Source abstracts reading assistant transcript entries (local files or client satellite).
