@@ -89,6 +89,7 @@ type interruptResult struct {
 }
 
 var errPaneExitedAfterAnswer = errors.New("pane-exited-after-answer")
+var errPromptNotAnswered = errors.New("prompt-not-answered")
 
 type ScreenError struct {
 	Reason string
@@ -147,6 +148,7 @@ type screenPrompt struct {
 var geminiOptionPattern = regexp.MustCompile(`^\s*(●\s*)?([0-9]+)\.\s+(.+)$`)
 var numberedPromptOptionPattern = regexp.MustCompile(`^([0-9]+)\.\s+(.+)$`)
 var noAgentGracePeriod = 20 * time.Second
+var codexPromptAnswerTimeout = 5 * time.Second
 
 const promptSeparatorRunes = "╌╍─━═┄┅┈┉-‐‑‒–—―﹘﹣－_"
 
@@ -2646,8 +2648,19 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 		return answerResult{}, meta, "menu-send-key-failed", err
 	}
-	if (strings.EqualFold(agent, "claude") || isCodexTrustPrompt(agent, prompt)) && !waitForPromptToDisappear(ctx, cli, socket, wl, pane, p.Token, agent, pid, 5*time.Second) {
-		return answerResult{}, meta, "prompt-not-answered", errors.New("prompt-not-answered")
+	if strings.EqualFold(agent, "claude") && !waitForPromptToDisappear(ctx, cli, socket, wl, pane, p.Token, agent, pid, 5*time.Second) {
+		return answerResult{}, meta, "prompt-not-answered", errPromptNotAnswered
+	}
+	if normalizeAgent(agent) == "codex" {
+		if err := confirmCodexMenuAnswer(ctx, cli, socket, wl, pane, p.Token, pid, idx, codexPromptAnswerTimeout); err != nil {
+			if errors.Is(err, errPromptNotAnswered) {
+				return answerResult{}, meta, "prompt-not-answered", errPromptNotAnswered
+			}
+			if err.Error() == "agent-busy" {
+				return answerResult{}, meta, "menu-send-key-busy", err
+			}
+			return answerResult{}, meta, "menu-send-key-failed", err
+		}
 	}
 	if normalizeAgent(agent) == "gemini" && prompt.Options[idx].Text && text != "" {
 		if err = sendText(ctx, cli, socket, wl, pane, p.Token, text, false, true, "", false, homeDir); err != nil {
@@ -2780,6 +2793,30 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 
 func isCodexTrustPrompt(agent string, prompt screenPrompt) bool {
 	return normalizeAgent(agent) == "codex" && strings.HasPrefix(prompt.IDSource, "codex-folder-access\x00")
+}
+
+func confirmCodexMenuAnswer(ctx context.Context, cli, socket, wl, pane, token, expectedID string, selected int, timeout time.Duration) error {
+	if waitForPromptToDisappear(ctx, cli, socket, wl, pane, token, "codex", expectedID, timeout) {
+		return nil
+	}
+	screen, err := readScreen(ctx, cli, socket, wl, pane, token, 80)
+	if err != nil {
+		return errPromptNotAnswered
+	}
+	current, active := promptForScreen("codex", screen, true)
+	if !active || promptID(current) != expectedID {
+		return nil
+	}
+	if current.Selected != selected {
+		return errPromptNotAnswered
+	}
+	if err := sendKey(ctx, cli, socket, wl, pane, token, "Enter", true); err != nil {
+		return err
+	}
+	if !waitForPromptToDisappear(ctx, cli, socket, wl, pane, token, "codex", expectedID, timeout) {
+		return errPromptNotAnswered
+	}
+	return nil
 }
 
 func waitForPromptToDisappear(parent context.Context, cli, socket, wl, pane, token, agent, expectedID string, timeout time.Duration) bool {
