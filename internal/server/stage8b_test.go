@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/authdb"
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/companion"
 	"github.com/alexpalyan/agent-office/internal/config"
@@ -21,6 +22,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/perms"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/transcript"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/alexpalyan/agent-office/web"
@@ -33,7 +35,12 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clients, err := auth.NewClientStore(home)
+	stateDB, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stateDB.Close()
+	clients, err := authdb.NewClientStore(stateDB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,10 +52,13 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 	pq, _ := newStagePromptQueue(t, home)
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, i18nStore, nil, nil)
+	if err := office.Status.BindUsageDB(stateDB); err != nil {
+		t.Fatal(err)
+	}
 	office.ConfigureStorage(home, nil, chatDB, pq)
 
 	rt := config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}
-	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office})
+	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office, StateDB: stateDB})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -320,6 +330,7 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 
 	// Verify Hub.CloseByClient closes client WS connections.
 	office.Status.Ingest(map[string]any{"type": "usage_report", "origin": "other", "agent": "claude", "family": "claude", "rateLimits": map[string]any{"fiveHour": float64(41)}})
+	office.Status.Ingest(map[string]any{"type": "usage_report", "origin": "keep", "agent": "codex", "family": "codex", "rateLimits": map[string]any{"fiveHour": float64(12)}})
 	monitor, _, err := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{Subprotocols: []string{"agent-office", "agent-office.token." + tokens.OfficeToken}})
 	if err != nil {
 		t.Fatalf("monitor ws dial: %v", err)
@@ -355,8 +366,15 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("revoke other = %d", resp.StatusCode)
 	}
-	if rows := office.Status.Summary().UsageLimits; len(rows) != 0 {
-		t.Fatalf("revoked client's usage rows remain: %#v", rows)
+	if rows := office.Status.Summary().UsageLimits; len(rows) != 1 || rows[0].Origin != "keep" {
+		t.Fatalf("revoke changed unrelated usage rows: %#v", rows)
+	}
+	reloadedStatus := state.NewStatusStore(nil)
+	if err := reloadedStatus.BindUsageDB(stateDB); err != nil {
+		t.Fatal(err)
+	}
+	if rows := reloadedStatus.Summary().UsageLimits; len(rows) != 1 || rows[0].Origin != "keep" {
+		t.Fatalf("revoked usage rows persisted or unrelated row disappeared: %#v", rows)
 	}
 	readCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -807,7 +825,12 @@ func TestStage8bAgentIsolationAndClientHookStopE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clients, err := auth.NewClientStore(home)
+	stateDB, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stateDB.Close()
+	clients, err := authdb.NewClientStore(stateDB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,10 +842,13 @@ func TestStage8bAgentIsolationAndClientHookStopE2E(t *testing.T) {
 	pq, _ := newStagePromptQueue(t, home)
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, i18nStore, nil, nil)
+	if err := office.Status.BindUsageDB(stateDB); err != nil {
+		t.Fatal(err)
+	}
 	office.ConfigureStorage(home, nil, chatDB, pq)
 
 	rt := config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}
-	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office})
+	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office, StateDB: stateDB})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -943,14 +969,22 @@ func TestStage8bStep3CompanionIsolationTranscriptAndReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clients, err := auth.NewClientStore(home)
+	stateDB, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stateDB.Close()
+	clients, err := authdb.NewClientStore(stateDB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, i18nStore, nil, nil)
+	if err := office.Status.BindUsageDB(stateDB); err != nil {
+		t.Fatal(err)
+	}
 	rt := config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}
-	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office})
+	srv := New(rt, nil, Options{Tokens: tokens, Clients: clients, Office: office, StateDB: stateDB})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

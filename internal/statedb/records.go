@@ -761,6 +761,23 @@ func (d *DB) ListUsageLimits(origin string) ([]UsageLimit, error) {
 	return limits, rows.Err()
 }
 
+func (d *DB) ListAllUsageLimits() ([]UsageLimit, error) {
+	rows, err := d.sql.Query(`SELECT origin,agent,family,five_hour,five_hour_resets_at,seven_day,seven_day_resets_at,updated_at FROM usage_limits ORDER BY origin,agent,family`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	limits := []UsageLimit{}
+	for rows.Next() {
+		var v UsageLimit
+		if err := rows.Scan(&v.Origin, &v.Agent, &v.Family, &v.FiveHour, &v.FiveHourResetsAt, &v.SevenDay, &v.SevenDayResetsAt, &v.UpdatedAt); err != nil {
+			return nil, err
+		}
+		limits = append(limits, v)
+	}
+	return limits, rows.Err()
+}
+
 func (d *DB) DeleteUsageLimits(origin string) error {
 	_, err := d.sql.Exec(`DELETE FROM usage_limits WHERE origin=?`, origin)
 	return err

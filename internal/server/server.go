@@ -675,7 +675,15 @@ func (s *Server) handlePostStatus(w http.ResponseWriter, r *http.Request, rawBod
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errMsg})
 		return
 	}
-	ev := s.office.Status.Ingest(body)
+	if s.office == nil || s.office.Status == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "state-unavailable"})
+		return
+	}
+	ev, err := s.office.Status.IngestChecked(body)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "state-unavailable"})
+		return
+	}
 	if ev != nil && s.hub != nil {
 		s.hub.Broadcast(ev)
 	}

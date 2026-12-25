@@ -23,6 +23,7 @@ import (
 
 	"github.com/alexpalyan/agent-office/internal/agy"
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/authdb"
 	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/control"
@@ -378,6 +379,9 @@ func runStart(args []string) {
 	}
 
 	office := state.NewOffice(staleMin, i18nStore, recap, hub.Broadcast)
+	if err := office.Status.BindUsageDB(stateDB); err != nil {
+		log.Fatalf("Failed to bind subscription limits to state.db: %v", err)
+	}
 
 	pq, err := preparePromptQueue(stateDB)
 	if err != nil {
@@ -497,9 +501,9 @@ func runStart(args []string) {
 		log.Fatalf("Failed to listen on %s: %v", addr, err)
 	}
 
-	clientStore, err := auth.NewClientStore(rt.HomeDir)
+	clientStore, err := authdb.NewClientStore(stateDB)
 	if err != nil {
-		log.Fatalf("Failed to load clients.json: %v", err)
+		log.Fatalf("Failed to initialize client store: %v", err)
 	}
 
 	srv := server.New(rt, uiFS, server.Options{

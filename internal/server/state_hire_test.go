@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/authdb"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/i18n"
@@ -25,7 +26,12 @@ func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := auth.NewClientStore(home)
+	db, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, err := authdb.NewClientStore(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,11 +43,6 @@ func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := statedb.Open(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Clients: store, Office: state.NewOffice(20, i18n.NewStore(web.Locales, "locales"), nil, nil), StateDB: db})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
