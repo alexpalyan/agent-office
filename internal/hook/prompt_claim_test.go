@@ -4,46 +4,31 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
-	"github.com/alexpalyan/agent-office/internal/chat"
 )
 
-func TestRunPromptClaimWithoutMarkerMakesNoRequest(t *testing.T) {
+func TestRunPromptClaimWithoutMarkerQueriesServerAndPrintsNothingWhenEmpty(t *testing.T) {
 	var requests atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]any{"sessionId": "claude-session", "interrupt": false})
 	}))
 	defer ts.Close()
 	c := &Client{HomeDir: t.TempDir(), BaseURL: ts.URL, Token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
 	var out strings.Builder
 	RunPromptClaim(c, strings.NewReader(`{"session_id":"claude-session"}`), &out)
-	if requests.Load() != 0 || out.Len() != 0 {
-		t.Fatalf("request count=%d output=%q, want no request and no output", requests.Load(), out.String())
+	if requests.Load() != 1 || out.Len() != 0 {
+		t.Fatalf("request count=%d output=%q, want one request and no output", requests.Load(), out.String())
 	}
 }
 
 func TestRunPromptClaimVerifiesProofAndFormatsExplanation(t *testing.T) {
 	for _, valid := range []bool{true, false} {
 		t.Run(map[bool]string{true: "valid", false: "invalid"}[valid], func(t *testing.T) {
-			home := t.TempDir()
-			sessionID := "claude-session"
-			marker, ok := chat.MarkerPath(filepath.Join(home, chat.MarkerDirName), sessionID)
-			if !ok {
-				t.Fatal("marker path rejected test session")
-			}
-			if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(marker, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
 			token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct {
@@ -61,7 +46,7 @@ func TestRunPromptClaimVerifiesProofAndFormatsExplanation(t *testing.T) {
 				})
 			}))
 			defer ts.Close()
-			c := &Client{HomeDir: home, BaseURL: ts.URL, Token: token}
+			c := &Client{HomeDir: t.TempDir(), BaseURL: ts.URL, Token: token}
 			var out strings.Builder
 			RunPromptClaim(c, strings.NewReader(`{"session_id":"claude-session"}`), &out)
 			if !valid {
@@ -85,15 +70,7 @@ func TestRunPromptClaimVerifiesProofAndFormatsExplanation(t *testing.T) {
 }
 
 func TestRunPromptClaimReturnsSignedInterrupt(t *testing.T) {
-	home := t.TempDir()
 	const sessionID = "claude-session"
-	path, _ := chat.InterruptMarkerPath(home, sessionID)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
 	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -104,7 +81,7 @@ func TestRunPromptClaimReturnsSignedInterrupt(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"sessionId": sessionID, "interrupt": true, "proof": proof})
 	}))
 	defer ts.Close()
-	c := &Client{HomeDir: home, BaseURL: ts.URL, Token: token}
+	c := &Client{HomeDir: t.TempDir(), BaseURL: ts.URL, Token: token}
 	var out strings.Builder
 	RunPromptClaim(c, strings.NewReader(`{"session_id":"`+sessionID+`"}`), &out)
 	if out.String() != "{\"interrupt\":true}\n" {

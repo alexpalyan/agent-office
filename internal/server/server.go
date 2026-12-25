@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -361,7 +362,12 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request, rawBody []b
 		nonce, _ := body["nonce"].(string)
 		sid, _ := body["sessionId"].(string)
 		if nonce != "" && sid != "" {
-			if item := s.office.DeliverQueuedPrompt(sid); item != nil {
+			item, err := s.office.DeliverQueuedPrompt(sid)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "prompt queue unavailable"})
+				return
+			}
+			if item != nil {
 				if key := s.proofKey(ar); key != "" {
 					resp["prompt"] = map[string]any{
 						"id":    item.ID,
@@ -405,17 +411,21 @@ func (s *Server) handlePromptClaim(w http.ResponseWriter, r *http.Request, rawBo
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
 		return
 	}
-	interrupt := chat.ClaimInterruptMarker(s.rt.HomeDir, sessionID)
+	if s.office.PromptQueue == nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "prompt queue unavailable"})
+		return
+	}
+	interrupt, item, err := s.office.PromptQueue.ClaimWithInterrupt(sessionID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "prompt queue unavailable"})
+		return
+	}
 	if interrupt {
 		name := s.office.NoteSessionInterrupted(sessionID)
 		s.office.SystemLine(s.office.T("server.system.interruptedFromOffice", map[string]any{"name": name}))
 	}
-	var item *chat.QueuedPrompt
-	if s.office.PromptQueue != nil {
-		item = s.office.PromptQueue.Claim(sessionID)
-		if item != nil {
-			s.office.NotePromptDelivered(sessionID, *item)
-		}
+	if item != nil {
+		s.office.NotePromptDelivered(sessionID, *item)
 	}
 	if !interrupt && item == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"interrupt": false})
@@ -490,6 +500,7 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 	var permID string
 	var waitInfo perms.WaitInfo
 	var claimedPrompt map[string]any
+	var promptQueueErr error
 	var agyReplySession, agyReplyPath string
 	claimParam := r.URL.Query().Get("claim")
 	isClaim := claimParam == "1" || claimParam == "true"
@@ -522,7 +533,10 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 		}
 		if tool == "codex" && isClaim && nonce != "" && claimedPrompt == nil && ev["type"] == "session_turn_end" {
 			if sid, _ := ev["sessionId"].(string); sid != "" {
-				if item := s.office.DeliverQueuedPrompt(sid); item != nil {
+				item, claimErr := s.office.DeliverQueuedPrompt(sid)
+				if claimErr != nil {
+					promptQueueErr = claimErr
+				} else if item != nil {
 					if key := s.proofKey(ar); key != "" {
 						claimedPrompt = map[string]any{
 							"id":    item.ID,
@@ -543,6 +557,10 @@ func (s *Server) handleHookTool(w http.ResponseWriter, r *http.Request, rawBody 
 				s.office.NotifyTerminalAsk(tool, ev)
 			}
 		}
+	}
+	if promptQueueErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "prompt queue unavailable"})
+		return
 	}
 	if count == 0 {
 		w.WriteHeader(http.StatusNoContent)
@@ -861,23 +879,36 @@ func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ [
 	if tool == "claude" && session.ModControlUntil > time.Now().UnixMilli() {
 		waiter := s.registerInterruptWaiter(session.ID)
 		defer s.removeInterruptWaiter(session.ID, waiter)
-		if err := chat.WriteInterruptMarker(s.rt.HomeDir, session.ID); err == nil {
-			timer := time.NewTimer(5 * time.Second)
-			select {
-			case <-waiter:
-				timer.Stop()
-				writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
-				return
-			case <-timer.C:
-			}
-			if !chat.HasInterruptMarker(s.rt.HomeDir, session.ID) {
-				writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
-				return
-			}
-			_ = chat.RemoveInterruptMarker(s.rt.HomeDir, session.ID)
-		} else if !session.Controllable {
-			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
+		if s.stateDB == nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "state-unavailable"})
 			return
+		}
+		if err := s.stateDB.PutInterrupt(statedb.Interrupt{SessionID: session.ID}); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "state-unavailable"})
+			return
+		}
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case <-waiter:
+			timer.Stop()
+			writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
+			return
+		case <-timer.C:
+		}
+		pending, err := s.stateDB.GetInterrupt(session.ID)
+		if errors.Is(err, statedb.ErrNotFound) {
+			writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "state-unavailable"})
+			return
+		}
+		if pending != nil {
+			if err := s.stateDB.DeleteInterrupt(session.ID); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "state-unavailable"})
+				return
+			}
 		}
 		if !session.Controllable {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
@@ -1129,6 +1160,9 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request, rawBody 
 				case "full":
 					code = http.StatusTooManyRequests
 					why = s.office.T("server.system.full", map[string]any{"count": chat.MaxQueuedPerSession})
+				case "unavailable":
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "prompt queue unavailable"})
+					return
 				}
 				s.office.SystemLine(s.office.T("server.system.notQueued", map[string]any{"name": name, "why": why}))
 				writeJSON(w, code, map[string]string{"error": "not queued: " + added.Reason})
@@ -1208,21 +1242,27 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 			break
 		}
 	}
-	claim := func() *chat.QueuedPrompt {
+	claim := func() (*chat.QueuedPrompt, error) {
 		if session.Client == "antigravity" {
 			if s.office.PromptQueue == nil {
-				return nil
+				return nil, errors.New("prompt queue unavailable")
 			}
 			return s.office.PromptQueue.Claim(session.ID)
 		}
 		return s.office.DeliverQueuedPrompt(session.ID)
 	}
-	claimed := claim()
+	claimed, err := claim()
+	if err != nil {
+		s.office.SystemLine("prompt queue unavailable")
+		return
+	}
 	if claimed == nil {
 		return // Another delivery path won the atomic claim.
 	}
 	if claimed.ID != item.ID {
-		s.office.PromptQueue.Requeue(session.ID, *claimed)
+		if _, err := s.office.PromptQueue.Requeue(session.ID, *claimed); err != nil {
+			s.office.SystemLine("prompt queue unavailable")
+		}
 		return // A previous delivery worker already claimed this prompt.
 	}
 	for claimed != nil {
@@ -1236,7 +1276,9 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 		}
 		if !result.OK {
 			if s.office.PromptQueue != nil {
-				s.office.PromptQueue.Requeue(session.ID, *claimed)
+				if _, err := s.office.PromptQueue.Requeue(session.ID, *claimed); err != nil {
+					s.office.SystemLine("prompt queue unavailable")
+				}
 			}
 			if result.Reason != "not-idle" {
 				s.office.SystemLine(s.office.T("server.system.immediateDeliveryFailed", map[string]any{"name": chat.MentionName(session)}))
@@ -1246,7 +1288,11 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 		if session.Client == "antigravity" {
 			s.office.NotePromptDelivered(session.ID, *claimed)
 		}
-		claimed = claim()
+		claimed, err = claim()
+		if err != nil {
+			s.office.SystemLine("prompt queue unavailable")
+			return
+		}
 	}
 }
 

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
-	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
@@ -358,7 +357,7 @@ func TestClaudePermissionRequestProofMatrix(t *testing.T) {
 }
 
 func TestClaudeStopPromptClaimProof(t *testing.T) {
-	c, home, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	c, _, ts := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		nonce, _ := body["nonce"].(string)
@@ -373,10 +372,6 @@ func TestClaudeStopPromptClaimProof(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	pqDir := filepath.Join(home, "prompt-queue")
-	_ = os.MkdirAll(pqDir, 0o700)
-	_ = os.WriteFile(filepath.Join(pqDir, "s1"), nil, 0o600)
-
 	var out bytes.Buffer
 	RunClaude(c, strings.NewReader(`{"hook_event_name":"Stop","session_id":"s1"}`), &out)
 	if !strings.Contains(out.String(), `"decision":"block"`) || !strings.Contains(out.String(), "fix tests") {
@@ -384,16 +379,13 @@ func TestClaudeStopPromptClaimProof(t *testing.T) {
 	}
 
 	// Forged prompt proof must print nothing.
-	cBad, hBad, tsBad := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cBad, _, tsBad := setupTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":     true,
 			"prompt": map[string]any{"id": "p1", "text": "evil", "proof": "deadbeef"},
 		})
 	}))
 	defer tsBad.Close()
-	_ = os.MkdirAll(filepath.Join(hBad, "prompt-queue"), 0o700)
-	_ = os.WriteFile(filepath.Join(hBad, "prompt-queue", "s1"), nil, 0o600)
-
 	var outBad bytes.Buffer
 	RunClaude(cBad, strings.NewReader(`{"hook_event_name":"Stop","session_id":"s1"}`), &outBad)
 	if outBad.Len() != 0 {
@@ -884,21 +876,10 @@ func TestCodexStopPromptDeliverySecurityAndFormat(t *testing.T) {
 	sid := "019d8f4a-codex-1"
 	payload := `{"session_id":"` + sid + `","hook_event_name":"Stop","last_assistant_message":"done"}`
 
-	makeClientWithMarker := func(t *testing.T, url string) *Client {
+	makeClient := func(t *testing.T, url string) *Client {
 		t.Helper()
-		home := t.TempDir()
-		marker, ok := chat.MarkerPath(filepath.Join(home, chat.MarkerDirName), "codex:"+sid)
-		if !ok {
-			t.Fatalf("MarkerPath failed")
-		}
-		if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(marker, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
 		return &Client{
-			HomeDir: home,
+			HomeDir: t.TempDir(),
 			BaseURL: url,
 			Token:   token,
 			HTTP:    &http.Client{Timeout: 500 * time.Millisecond},
@@ -930,7 +911,7 @@ func TestCodexStopPromptDeliverySecurityAndFormat(t *testing.T) {
 	defer srv.Close()
 
 	var out bytes.Buffer
-	RunRelay(makeClientWithMarker(t, srv.URL), "codex", "Stop", strings.NewReader(payload), &out)
+	RunRelay(makeClient(t, srv.URL), "codex", "Stop", strings.NewReader(payload), &out)
 	var dec struct {
 		Decision string `json:"decision"`
 		Reason   string `json:"reason"`
@@ -993,7 +974,7 @@ func TestCodexStopPromptDeliverySecurityAndFormat(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			badSrv := httptest.NewServer(tc.handler)
 			defer badSrv.Close()
-			c := makeClientWithMarker(t, badSrv.URL)
+			c := makeClient(t, badSrv.URL)
 			if tc.name == "timeout" {
 				c.Timeout = 40 * time.Millisecond
 				c.HTTP.Timeout = 40 * time.Millisecond

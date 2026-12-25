@@ -82,7 +82,7 @@ func runRelayWithProcessLookup(c *Client, tool, event string, stdin io.Reader, s
 		return
 	}
 	if tool == "codex" && name == "Stop" {
-		if rawSid := tools.Short(payload["session_id"], 200); rawSid != "" && (c.IsClient || hasPromptMarker(c.HomeDir, "codex:"+rawSid)) {
+		if rawSid := tools.Short(payload["session_id"], 200); rawSid != "" {
 			if claimNonce, err := auth.RandomHex(16); err == nil {
 				path := "/hook/codex?event=Stop&nonce=" + claimNonce + "&claim=1"
 				if status, respBytes, err := c.DoSigned(http.MethodPost, path, raw, c.requestTimeout()); err == nil && status == http.StatusOK {
@@ -225,18 +225,6 @@ func hasAnswerPermissions(homeDir string) bool {
 		return false
 	}
 	_, err := os.Stat(filepath.Join(homeDir, "answer-permissions"))
-	return err == nil
-}
-
-func hasPromptMarker(homeDir, sessionID string) bool {
-	if homeDir == "" {
-		return false
-	}
-	marker, ok := chat.MarkerPath(filepath.Join(homeDir, chat.MarkerDirName), sessionID)
-	if !ok {
-		return false
-	}
-	_, err := os.Stat(marker)
 	return err == nil
 }
 
