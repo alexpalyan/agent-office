@@ -1908,9 +1908,11 @@ func runAnswerQuestion(ctx context.Context, cli, socket, wl, pane, questionID st
 	}
 	questions := openCodexQuestions(p)
 	var question *transcript.CodexQuestion
+	questionIndex := -1
 	for i := range questions {
 		if questions[i].QuestionID == questionID {
 			question = &questions[i]
+			questionIndex = i
 			break
 		}
 	}
@@ -1927,52 +1929,79 @@ func runAnswerQuestion(ctx context.Context, cli, socket, wl, pane, questionID st
 	if number != other && text != "" {
 		return answerResult{}, "question-option-takes-no-text", errors.New("option-takes-no-text")
 	}
+	ctx = withControlLogMeta(ctx, meta)
+	pickerOpen := false
+	fail := func(reason string, cause error) (answerResult, string, error) {
+		if pickerOpen && !restoreCodexQuestionComposer(ctx, cli, socket, wl, pane, p.Token, len(questions)) {
+			return answerResult{}, "question-picker-stuck", errors.New("question-picker-stuck")
+		}
+		return answerResult{}, reason, cause
+	}
 	screen, err := readScreen(ctx, cli, socket, wl, pane, p.Token, 120)
 	if err != nil {
 		return answerResult{}, "question-read-screen-failed", err
 	}
 	meta.screen, meta.hasScreen = screen, true
-	if !codexQuestionQueueVisible(screen) {
-		return answerResult{}, "question-not-opened", errors.New("question-not-opened")
-	}
-	ctx = withControlLogMeta(ctx, meta)
-	if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "S-Left", true); err != nil {
-		return answerResult{}, "question-open-failed", err
-	}
-	time.Sleep(100 * time.Millisecond)
-	screen, err = readScreen(ctx, cli, socket, wl, pane, p.Token, 120)
-	if err != nil {
-		return answerResult{}, "question-open-read-failed", err
-	}
-	meta.screen = screen
-	picker, ok := parseCodexQuestionPicker(screen)
-	if !ok || picker.Title != question.Title || len(picker.Options) != other || picker.Selected != 1 {
-		return answerResult{}, "question-not-opened", errors.New("question-not-opened")
-	}
-	for i, option := range question.Options {
-		if picker.Options[i] != option {
+	picker, pickerOpen := parseCodexQuestionPicker(screen)
+	if !pickerOpen {
+		if !codexQuestionQueueVisible(screen) {
 			return answerResult{}, "question-not-opened", errors.New("question-not-opened")
 		}
+		pickerOpen = true // The key may be accepted even if the terminal read lags or fails.
+		if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "S-Left", true); err != nil {
+			return fail("question-open-failed", err)
+		}
+		var opened bool
+		screen, picker, opened = waitForCodexQuestionPicker(ctx, cli, socket, wl, pane, p.Token, nil, 2*time.Second)
+		if !opened {
+			meta.screen = screen
+			return fail("question-not-opened", errors.New("question-not-opened"))
+		}
+		pickerOpen = true
 	}
-	if picker.Options[other-1] != "Other" {
-		return answerResult{}, "question-not-opened", errors.New("question-not-opened")
+	meta.screen = screen
+	for steps := 0; !codexQuestionPickerMatches(picker, questions, questionIndex, question); steps++ {
+		if steps >= len(questions) {
+			return fail("question-not-opened", errors.New("question-not-opened"))
+		}
+		if picker.Position < 1 || picker.Total != len(questions) {
+			return fail("question-position-unknown", errors.New("question-position-unknown"))
+		}
+		previous := picker
+		direction := "S-Left"
+		if questionIndex < picker.Position-1 {
+			direction = "S-Right"
+		}
+		if err := sendKey(ctx, cli, socket, wl, pane, p.Token, direction, true); err != nil {
+			return fail("question-navigation-failed", err)
+		}
+		screen, picker, pickerOpen = waitForCodexQuestionPicker(ctx, cli, socket, wl, pane, p.Token, &previous, 2*time.Second)
+		meta.screen = screen
+		if !pickerOpen {
+			pickerOpen = true // A picker was open before navigation; verify recovery even if it disappeared.
+			return fail("question-navigation-failed", errors.New("question-navigation-failed"))
+		}
+	}
+	if picker.Selected != 1 {
+		return fail("question-picker-invalid", errors.New("question-picker-invalid"))
 	}
 	for i := 1; i < number; i++ {
 		if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "Down", true); err != nil {
-			return answerResult{}, "question-select-failed", err
+			return fail("question-select-failed", err)
 		}
 	}
 	if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "Enter", true); err != nil {
-		return answerResult{}, "question-submit-failed", err
+		return fail("question-submit-failed", err)
 	}
 	if number == other {
 		if err := runTarget(ctx, cli, socket, "pane", "send", "--paste", "--no-enter", "--force", "--pane-id", pane, "--worklane-id", wl, "--pane-token", p.Token, "--", text); err != nil {
-			return answerResult{}, "question-text-failed", err
+			return fail("question-text-failed", err)
 		}
 		if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "Enter", true); err != nil {
-			return answerResult{}, "question-text-submit-failed", err
+			return fail("question-text-submit-failed", err)
 		}
 	}
+	pickerOpen = false
 	path := p.CodexTranscriptPath
 	if path == "" {
 		path, _ = codexTranscriptPath(p.SessionID)
@@ -1996,9 +2025,12 @@ type codexQuestionPicker struct {
 	Title    string
 	Options  []string
 	Selected int
+	Position int
+	Total    int
 }
 
 var codexQuestionOptionRE = regexp.MustCompile(`^\s*(›\s*)?([0-9]+)\.\s*(.*?)\s*$`)
+var codexQuestionProgressRE = regexp.MustCompile(`^([0-9]+)\s+of\s+([0-9]+)$`)
 
 func parseCodexQuestionPicker(screen string) (codexQuestionPicker, bool) {
 	start := strings.LastIndex(screen, "Queued follow-up inputs")
@@ -2012,6 +2044,11 @@ func parseCodexQuestionPicker(screen string) (codexQuestionPicker, bool) {
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "? ") {
+			continue
+		}
+		if progress := codexQuestionProgressRE.FindStringSubmatch(trimmed); progress != nil {
+			parsed.Position, _ = strconv.Atoi(progress[1])
+			parsed.Total, _ = strconv.Atoi(progress[2])
 			continue
 		}
 		match := codexQuestionOptionRE.FindStringSubmatch(line)
@@ -2032,6 +2069,114 @@ func parseCodexQuestionPicker(screen string) (codexQuestionPicker, bool) {
 		}
 	}
 	return parsed, parsed.Title != "" && len(parsed.Options) > 0 && parsed.Selected > 0
+}
+
+func codexQuestionPickerMatches(picker codexQuestionPicker, questions []transcript.CodexQuestion, targetIndex int, target *transcript.CodexQuestion) bool {
+	if target == nil || picker.Title != target.Title || len(picker.Options) != len(target.Options)+1 {
+		return false
+	}
+	if picker.Position > 0 && picker.Total == len(questions) {
+		return picker.Position-1 == targetIndex
+	}
+	matches := 0
+	for _, question := range questions {
+		if picker.Title == question.Title && len(picker.Options) == len(question.Options)+1 {
+			matches++
+		}
+	}
+	return matches == 1
+}
+
+func waitForCodexQuestionPicker(ctx context.Context, cli, socket, wl, pane, token string, previous *codexQuestionPicker, timeout time.Duration) (string, codexQuestionPicker, bool) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var screen string
+	for {
+		current, err := readScreen(ctx, cli, socket, wl, pane, token, 120)
+		if err == nil {
+			screen = current
+			picker, ok := parseCodexQuestionPicker(current)
+			if ok && (previous == nil || !sameCodexQuestionPicker(picker, *previous)) {
+				return current, picker, true
+			}
+			if previous != nil && !ok {
+				return current, codexQuestionPicker{}, false
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return screen, codexQuestionPicker{}, false
+		case <-deadline.C:
+			return screen, codexQuestionPicker{}, false
+		case <-ticker.C:
+		}
+	}
+}
+
+func sameCodexQuestionPicker(a, b codexQuestionPicker) bool {
+	if a.Title != b.Title || a.Selected != b.Selected || a.Position != b.Position || a.Total != b.Total || len(a.Options) != len(b.Options) {
+		return false
+	}
+	for i := range a.Options {
+		if a.Options[i] != b.Options[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func restoreCodexQuestionComposer(ctx context.Context, cli, socket, wl, pane, token string, maxSteps int) bool {
+	if maxSteps < 1 {
+		maxSteps = 1
+	}
+	for step := 0; step <= maxSteps; step++ {
+		screen, err := readScreen(ctx, cli, socket, wl, pane, token, 120)
+		if err != nil {
+			return false
+		}
+		picker, open := parseCodexQuestionPicker(screen)
+		if !open {
+			return codexQuestionComposerVisible(screen)
+		}
+		if err := sendKey(ctx, cli, socket, wl, pane, token, "S-Right", true); err != nil {
+			return false
+		}
+		nextScreen, _, moved := waitForCodexQuestionPicker(ctx, cli, socket, wl, pane, token, &picker, 250*time.Millisecond)
+		if !parseQuestionPickerOpen(nextScreen) {
+			return codexQuestionComposerVisible(nextScreen)
+		}
+		if !moved {
+			// Codex also binds Alt+Down to prompt_stack_back. Keep this fallback
+			// bounded and verify that it returns to the composer.
+			if err := sendKey(ctx, cli, socket, wl, pane, token, "M-Down", true); err != nil {
+				return false
+			}
+			nextScreen, _, moved = waitForCodexQuestionPicker(ctx, cli, socket, wl, pane, token, &picker, 2*time.Second)
+			if !parseQuestionPickerOpen(nextScreen) {
+				return codexQuestionComposerVisible(nextScreen)
+			}
+		}
+		if !moved {
+			return false
+		}
+	}
+	return false
+}
+
+func codexQuestionComposerVisible(screen string) bool {
+	for _, line := range strings.Split(screen, "\n") {
+		if strings.TrimSpace(line) == "› Ask Codex to do anything" {
+			return true
+		}
+	}
+	return false
+}
+
+func parseQuestionPickerOpen(screen string) bool {
+	_, ok := parseCodexQuestionPicker(screen)
+	return ok
 }
 
 func waitForCodexQuestionReply(ctx context.Context, path string, roots []string, questionID string, timeout time.Duration) bool {
@@ -2155,12 +2300,22 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	if os.Getenv("AGENT_OFFICE_HIRED") == "1" && proc != "server" {
 		return answerResult{}, meta, "hired-cannot-answer", errors.New("hired-cannot-answer")
 	}
-	screen, err := readScreen(ctx, cli, socket, wl, pane, p.Token, 80)
+	readLines := 80
+	if strings.EqualFold(agent, "codex") {
+		readLines = 160 // Async question pickers render below the active-turn transcript.
+	}
+	screen, err := readScreen(ctx, cli, socket, wl, pane, p.Token, readLines)
 	if err != nil {
 		return answerResult{}, meta, "read-screen-failed", err
 	}
 	meta.hasScreen = true
 	meta.screen = screen
+	if strings.EqualFold(agent, "codex") {
+		if _, open := parseCodexQuestionPicker(screen); open {
+			meta.menu = true
+			return answerResult{}, meta, "codex-question-picker-open", errors.New("question-picker-open: use answer --question <questionId> <n>")
+		}
+	}
 	if p.HiredRecord {
 		resolveHiredAgentState(&p, screen)
 		meta.stateSource = p.StateSource

@@ -1,0 +1,57 @@
+  >_ OpenAI Codex (v0.180.0)
+     /tmp/live64
+ 
+                                                                                                                                                                               
+› Test of non-blocking questions. Do exactly this:                                                                                                                             
+                                                                                                                                                                               
+  1. Call the request_user_input_async tool once with two questions: first title 'Pick a fruit', options ['Apple', 'Banana', 'Cherry']; second title 'Pick a size', options    
+     ['Small', 'Large'].                                                                                                                                                       
+                                                                                                                                                                               
+  2. Then wait for the answers inside this turn: run the shell command 'sleep 300' (once), do not end the turn before it finishes.                                             
+  3. When the sleep ends, reply with every answer you got as ANSWERS=<...> and end the turn.                                                                                   
+                                                                                                                                                                               
+ 
+? Pick a fruit
+ 
+  • Apple
+  • Banana
+  • Cherry
+ 
+? Pick a size
+ 
+  • Small
+  • Large
+ 
+    ▸ Running sleep 300                                                                                                                                                        
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+• Working (15s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+ 
+• Queued follow-up inputs
+ 
+                                                                                                                                                                               
+  1 of 2                                                                                                                                                                       
+  Pick a fruit                                                                                                                                                                 
+                                                                                                                                                                               
+  › 1. Apple                                                                                                                                                                   
+    2. Banana                                                                                                                                                                  
+    3. Cherry                                                                                                                                                                  
+    4. Other                                                                                                                                                                   
+                                                                                                                                                                               
+  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question                                                                                                                   
