@@ -93,6 +93,54 @@ func TestReadCodexAsyncQuestionsSkipsOlderRolloutItems(t *testing.T) {
 	}
 }
 
+func TestReadOpenCodexQuestionsRequiresAcceptedUnansweredActiveTurn(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "rollout-questions.jsonl")
+	rows := strings.Join([]string{
+		`{"type":"event_msg","timestamp":"2026-12-25T12:00:00Z","payload":{"type":"task_started"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_ok","arguments":"{\"questions\":[{\"title\":\"Pick a fruit\",\"options\":[\"Apple\",\"Banana\"]},{\"title\":\"Pick a size\",\"options\":[\"Small\",\"Large\"]}]}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_ok","output":"{\"accepted\":true}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_rejected","arguments":"{\"questions\":[{\"title\":\"Ignore me\",\"options\":[\"No\"]}]}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_rejected","output":"failed to parse function arguments"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_bad","arguments":"{\"question\":\"not supported\"}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_bad","output":"{\"accepted\":true}"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wantID := `["request_user_input_async","call_ok",0]`
+	got := ReadOpenCodexQuestions(path, []string{root})
+	want := []CodexQuestion{
+		{QuestionID: wantID, Title: "Pick a fruit", Options: []string{"Apple", "Banana"}},
+		{QuestionID: `["request_user_input_async","call_ok",1]`, Title: "Pick a size", Options: []string{"Small", "Large"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("open questions = %#v, want %#v", got, want)
+	}
+
+	reply := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<send_user_message_question_reply>[{\"answer\":\"Banana\",\"question\":\"Pick a fruit\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_ok\\\",0]\"}]</send_user_message_question_reply>"}]}}`
+	ended := `{"type":"event_msg","payload":{"type":"task_complete"}}`
+	if err := os.WriteFile(path, []byte(rows+reply+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadOpenCodexQuestions(path, []string{root}); len(got) != 1 || got[0].QuestionID != `["request_user_input_async","call_ok",1]` {
+		t.Fatalf("partially answered questions = %#v", got)
+	}
+	eventReply := `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"Text","text":"<send_user_message_question_reply>[{\"answer\":\"Apple\",\"question\":\"Pick a fruit\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_ok\\\",0]\"}]</send_user_message_question_reply>"}]}}}`
+	if err := os.WriteFile(path, []byte(rows+eventReply+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !CodexQuestionAnswered(path, []string{root}, wantID) {
+		t.Fatal("event_msg UserMessage reply was not confirmed")
+	}
+	if err := os.WriteFile(path, []byte(rows+ended+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadOpenCodexQuestions(path, []string{root}); len(got) != 0 {
+		t.Fatalf("completed turn returned open questions: %#v", got)
+	}
+}
+
 func TestCodexTurnStateTracksLatestLifecycleEvent(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "rollout-state.jsonl")

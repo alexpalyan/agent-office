@@ -1,0 +1,59 @@
+ 
+  >_ OpenAI Codex (v0.180.0)
+     /tmp/live64
+ 
+                                                                                                                                                                               
+› Test of non-blocking questions. Do exactly this:                                                                                                                             
+                                                                                                                                                                               
+  1. Call the request_user_input_async tool once with one question: title 'Pick a fruit', options ['Apple', 'Banana', 'Cherry'].                                               
+  2. Then wait for the answer inside this turn: run the shell command 'sleep 240' (once), do not end the turn before it finishes.                                              
+  3. When you get the answer, reply FRUIT=<answer> and end the turn. If the sleep ends with no answer, reply NOANSWER.                                                         
+                                                                                                                                                                               
+ 
+? Pick a fruit
+ 
+  • Apple
+  • Banana
+  • Cherry
+ 
+    ▸ Running sleep 240                                                                                                                                                        
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+• Working (46s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+ 
+• Queued follow-up inputs
+ 
+                                                                                                                                                                               
+  Pick a fruit                                                                                                                                                                 
+                                                                                                                                                                               
+  › 1. Apple                                                                                                                                                                   
+    2. Banana                                                                                                                                                                  
+    3. Cherry                                                                                                                                                                  
+    4. Other                                                                                                                                                                   
+                                                                                                                                                                               
+  enter submit   ⌃] skip   ⇧→ main prompt                                                                                                                                      
+                                                                                                                                                                               

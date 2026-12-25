@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -341,6 +342,42 @@ func TestListHiredAgentsCleanupRemovesDeadAgentRecord(t *testing.T) {
 	client, _ := hiredStateClient(home)
 	if _, err := client.GetHired(deadPane); err == nil {
 		t.Fatal("dead agent record remains in server after cleanup")
+	}
+}
+
+func TestListHiredAgentsIncludesOpenCodexQuestions(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("shell fixture is Unix-only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneID := "pn_55555555-5555-5555-5555-555555555555"
+	session := "test-hired-question"
+	rolloutDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "25")
+	if err := os.MkdirAll(rolloutDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeCodexQuestionRollout(t, filepath.Join(rolloutDir, "rollout-"+session+".jsonl"))
+	if err := writeHiredPaneForTest(t, home, paneID, hiredPaneRecord{Agent: "codex", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC(), SessionID: "codex:" + session}); err != nil {
+		t.Fatal(err)
+	}
+	row := fmt.Sprintf(`{"id":%q,"worklaneID":%q,"controlToken":%q,"agentTool":"Codex","agentStatus":"running","sessionId":%q,"title":"Question agent"}`, paneID, testHiredWL, strings.Repeat("a", 64), "codex:"+session)
+	global := fmt.Sprintf(`[{"id":%q,"worklaneID":%q}]`, paneID, testHiredWL)
+	cli := filepath.Join(t.TempDir(), "zentty")
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$1 $2\" in\n  'list --include-control-token') printf '[%%s]\\n' %q ;;\n  'list --json') printf '%%s\\n' %q ;;\n  'pane read') cat %q ;;\n  *) exit 0 ;;\nesac\n", row, global, filepath.Join("..", "control", "testdata", "codex-running.txt"))
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListHiredAgents(context.Background(), home, cli, "/tmp/zentty.sock", testHiredWL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].State != "running" || len(got[0].Questions) != 1 || got[0].Questions[0].Title != "Pick a fruit" || !reflect.DeepEqual(got[0].Questions[0].Options, []string{"Apple", "Banana", "Cherry", "Other"}) {
+		t.Fatalf("hired agents = %#v", got)
 	}
 }
 

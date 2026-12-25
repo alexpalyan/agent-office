@@ -232,6 +232,230 @@ type AsyncQuestion struct {
 	Options  []string `json:"options"`
 }
 
+// CodexQuestion is an unanswered request_user_input_async item that belongs
+// to the currently running Codex turn.
+type CodexQuestion struct {
+	QuestionID string   `json:"questionId"`
+	Title      string   `json:"title"`
+	Options    []string `json:"options"`
+}
+
+type codexQuestionCall struct {
+	turnID    int
+	questions []CodexQuestion
+}
+
+// ReadOpenCodexQuestions returns accepted request_user_input_async questions
+// that have not been answered and whose turn is still running.
+func ReadOpenCodexQuestions(path string, allowedRoots []string) []CodexQuestion {
+	raw, ok := readAllowedTail(path, allowedRoots, CodexTailBytes)
+	if !ok {
+		return nil
+	}
+	var (
+		turnID      int
+		turnRunning bool
+		calls       = make(map[string]codexQuestionCall)
+		accepted    []codexQuestionCall
+		answered    = make(map[string]bool)
+	)
+	for _, line := range strings.Split(string(raw), "\n") {
+		var row map[string]any
+		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if row["type"] == "event_msg" {
+			payload, _ := row["payload"].(map[string]any)
+			kind, _ := payload["type"].(string)
+			switch strings.ToLower(kind) {
+			case "task_started", "turn_started":
+				turnID++
+				turnRunning = true
+			case "task_complete", "task_completed", "turn_completed", "turn_aborted":
+				turnRunning = false
+			}
+			if isCodexQuestionReplyEvent(payload) {
+				for _, id := range codexQuestionReplyIDs(payload) {
+					answered[id] = true
+				}
+			}
+		}
+		payload, _ := row["payload"].(map[string]any)
+		if row["type"] == "response_item" && payload != nil {
+			switch payload["type"] {
+			case "function_call":
+				if name, _ := payload["name"].(string); name == "request_user_input_async" && turnRunning {
+					callID, _ := payload["call_id"].(string)
+					if callID != "" {
+						calls[callID] = codexQuestionCall{turnID: turnID, questions: parseCodexQuestionArguments(callID, payload["arguments"])}
+					}
+				}
+			case "function_call_output":
+				callID, _ := payload["call_id"].(string)
+				call, exists := calls[callID]
+				if exists && codexQuestionAccepted(payload["output"]) && len(call.questions) > 0 {
+					accepted = append(accepted, call)
+				}
+			case "message":
+				if payload["role"] == "user" {
+					for _, id := range codexQuestionReplyIDs(payload) {
+						answered[id] = true
+					}
+				}
+			}
+		}
+	}
+	if !turnRunning {
+		return nil
+	}
+	var open []CodexQuestion
+	for _, call := range accepted {
+		if call.turnID != turnID {
+			continue
+		}
+		for _, question := range call.questions {
+			if !answered[question.QuestionID] {
+				open = append(open, question)
+			}
+		}
+	}
+	return open
+}
+
+// CodexQuestionAnswered reports whether the rollout contains a confirmed user
+// reply for the given request_user_input_async item.
+func CodexQuestionAnswered(path string, allowedRoots []string, questionID string) bool {
+	raw, ok := readAllowedTail(path, allowedRoots, CodexTailBytes)
+	if !ok || questionID == "" {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		var row map[string]any
+		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		payload, _ := row["payload"].(map[string]any)
+		if payload == nil {
+			continue
+		}
+		if row["type"] == "response_item" && payload["type"] == "message" && payload["role"] == "user" || row["type"] == "event_msg" && isCodexQuestionReplyEvent(payload) {
+			for _, id := range codexQuestionReplyIDs(payload) {
+				if id == questionID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func parseCodexQuestionArguments(callID string, raw any) []CodexQuestion {
+	args, ok := raw.(string)
+	if !ok || len(callID) > 200 {
+		return nil
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal([]byte(args), &object) != nil || len(object) != 1 || object["questions"] == nil {
+		return nil
+	}
+	var questions []struct {
+		Title   string   `json:"title"`
+		Options []string `json:"options"`
+	}
+	if json.Unmarshal(object["questions"], &questions) != nil {
+		return nil
+	}
+	if len(questions) > 100 {
+		questions = questions[:100]
+	}
+	out := make([]CodexQuestion, 0, len(questions))
+	for index, question := range questions {
+		title := strings.TrimSpace(question.Title)
+		if title == "" {
+			continue
+		}
+		id, _ := json.Marshal([]any{"request_user_input_async", callID, index})
+		options := make([]string, 0, len(question.Options))
+		for _, option := range question.Options {
+			if len(options) >= 100 {
+				break
+			}
+			if option = strings.TrimSpace(option); option != "" {
+				options = append(options, option)
+			}
+		}
+		clamped := clampAsyncQuestion(AsyncQuestion{Question: title, Options: options}, 2000)
+		out = append(out, CodexQuestion{QuestionID: string(id), Title: clamped.Question, Options: clamped.Options})
+	}
+	return out
+}
+
+func codexQuestionAccepted(raw any) bool {
+	var output map[string]any
+	switch value := raw.(type) {
+	case map[string]any:
+		output = value
+	case string:
+		if json.Unmarshal([]byte(value), &output) != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	accepted, _ := output["accepted"].(bool)
+	return accepted
+}
+
+func isCodexQuestionReplyEvent(payload map[string]any) bool {
+	item, _ := payload["item"].(map[string]any)
+	typ, _ := item["type"].(string)
+	return strings.EqualFold(typ, "UserMessage") || strings.EqualFold(typ, "user_message")
+}
+
+func codexQuestionReplyIDs(value any) []string {
+	var texts []string
+	collectCodexText(value, &texts)
+	const openTag, closeTag = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
+	var ids []string
+	for _, text := range texts {
+		start := strings.Index(text, openTag)
+		if start < 0 {
+			continue
+		}
+		start += len(openTag)
+		end := strings.Index(text[start:], closeTag)
+		if end < 0 {
+			continue
+		}
+		var replies []struct {
+			QuestionItemID string `json:"questionItemId"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(text[start:start+end])), &replies) == nil {
+			for _, reply := range replies {
+				if reply.QuestionItemID != "" {
+					ids = append(ids, reply.QuestionItemID)
+				}
+			}
+		}
+	}
+	return ids
+}
+
+func collectCodexText(value any, texts *[]string) {
+	switch v := value.(type) {
+	case string:
+		*texts = append(*texts, v)
+	case map[string]any:
+		for _, child := range v {
+			collectCodexText(child, texts)
+		}
+	case []any:
+		for _, child := range v {
+			collectCodexText(child, texts)
+		}
+	}
+}
+
 // ReadCodexAsyncQuestions returns structured async questions still newer than
 // the last user message in a Codex rollout. It exposes only question text and
 // choices, never the surrounding rollout data.

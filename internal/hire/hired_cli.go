@@ -4,16 +4,19 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/alexpalyan/agent-office/internal/transcript"
 )
 
 // HiredAgent is the stable, machine-readable summary returned by `hired`.
 type HiredAgent struct {
-	PaneID       string    `json:"paneId"`
-	Agent        string    `json:"agent"`
-	Title        string    `json:"title"`
-	State        string    `json:"state"`
-	StartedAt    time.Time `json:"startedAt"`
-	ResumeFailed bool      `json:"resumeFailed"`
+	PaneID       string                     `json:"paneId"`
+	Agent        string                     `json:"agent"`
+	Title        string                     `json:"title"`
+	State        string                     `json:"state"`
+	Questions    []transcript.CodexQuestion `json:"questions,omitempty"`
+	StartedAt    time.Time                  `json:"startedAt"`
+	ResumeFailed bool                       `json:"resumeFailed"`
 }
 
 // ListHiredAgents returns valid hired panes in the current Worklane.
@@ -54,7 +57,14 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 		}
 		screen, _ := readScreen(ctx, cli, socket, worklaneID, paneID, pane.Token, 80)
 		state := resolveHiredAgentState(&pane, screen)
-		result = append(result, HiredAgent{PaneID: paneID, Agent: record.Agent, Title: pane.Title, State: state, StartedAt: record.CreatedAt.UTC(), ResumeFailed: record.ResumeFailed})
+		agent := HiredAgent{PaneID: paneID, Agent: record.Agent, Title: pane.Title, State: state, StartedAt: record.CreatedAt.UTC(), ResumeFailed: record.ResumeFailed}
+		if normalizeAgent(record.Agent) == "codex" {
+			agent.Questions = openCodexQuestions(pane)
+			for i := range agent.Questions {
+				agent.Questions[i].Options = codexQuestionDisplayOptions(agent.Questions[i])
+			}
+		}
+		result = append(result, agent)
 	}
 	return result, nil
 }

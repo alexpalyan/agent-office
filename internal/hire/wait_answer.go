@@ -29,22 +29,56 @@ type WaitOption struct {
 	Text  bool   `json:"text,omitempty"`
 }
 type WaitResult struct {
-	Event     string       `json:"event"`
-	PaneID    string       `json:"paneId"`
-	Agent     string       `json:"agent,omitempty"`
-	TS        string       `json:"ts"`
-	PromptID  string       `json:"promptId,omitempty"`
-	Question  string       `json:"question,omitempty"`
-	Command   string       `json:"command,omitempty"`
-	Options   []WaitOption `json:"options,omitempty"`
-	LastReply string       `json:"lastReply"`
-	Screen    string       `json:"screen"`
+	Event           string       `json:"event"`
+	PaneID          string       `json:"paneId"`
+	Agent           string       `json:"agent,omitempty"`
+	TS              string       `json:"ts"`
+	PromptID        string       `json:"promptId,omitempty"`
+	Question        string       `json:"question,omitempty"`
+	Command         string       `json:"command,omitempty"`
+	Options         []WaitOption `json:"options,omitempty"`
+	QuestionID      string       `json:"questionId,omitempty"`
+	Title           string       `json:"title,omitempty"`
+	QuestionOptions []string     `json:"-"`
+	Blocking        *bool        `json:"-"`
+	TurnRunning     bool         `json:"-"`
+	LastReply       string       `json:"lastReply"`
+	Screen          string       `json:"screen"`
 }
+
+func (r WaitResult) MarshalJSON() ([]byte, error) {
+	type waitJSON struct {
+		Event       string `json:"event"`
+		PaneID      string `json:"paneId"`
+		Agent       string `json:"agent,omitempty"`
+		TS          string `json:"ts"`
+		PromptID    string `json:"promptId,omitempty"`
+		Question    string `json:"question,omitempty"`
+		Command     string `json:"command,omitempty"`
+		Options     any    `json:"options,omitempty"`
+		QuestionID  string `json:"questionId,omitempty"`
+		Title       string `json:"title,omitempty"`
+		Blocking    *bool  `json:"blocking,omitempty"`
+		TurnRunning bool   `json:"turnRunning,omitempty"`
+		LastReply   string `json:"lastReply"`
+		Screen      string `json:"screen"`
+	}
+	var options any
+	if len(r.Options) > 0 {
+		options = r.Options
+	}
+	if r.Event == "question" {
+		options = r.QuestionOptions
+	}
+	return json.Marshal(waitJSON{Event: r.Event, PaneID: r.PaneID, Agent: r.Agent, TS: r.TS, PromptID: r.PromptID, Question: r.Question, Command: r.Command, Options: options, QuestionID: r.QuestionID, Title: r.Title, Blocking: r.Blocking, TurnRunning: r.TurnRunning, LastReply: r.LastReply, Screen: r.Screen})
+}
+
 type answerResult struct {
-	Status   string `json:"status"`
-	PaneID   string `json:"paneId"`
-	PromptID string `json:"promptId,omitempty"`
-	Exited   bool   `json:"exited,omitempty"`
+	Status     string `json:"status"`
+	PaneID     string `json:"paneId"`
+	PromptID   string `json:"promptId,omitempty"`
+	QuestionID string `json:"questionId,omitempty"`
+	Exited     bool   `json:"exited,omitempty"`
 }
 
 type AnswerResult = answerResult
@@ -1258,8 +1292,16 @@ func isCodexComposerFooter(s string) bool {
 	return strings.HasPrefix(low, "gpt-") || strings.HasPrefix(s, "← for agents") || strings.HasPrefix(s, "⚠") || strings.HasPrefix(s, "worked for ")
 }
 
-func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeout time.Duration, emit func(WaitResult) error, homeDirs ...string) (retErr error) {
-	homeDir := firstString(homeDirs)
+func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeout time.Duration, emit func(WaitResult) error, homeDirs ...string) error {
+	return runWait(ctx, cli, socket, wl, pane, tail, timeout, emit, firstString(homeDirs), false)
+}
+
+// RunWaitWithQuestions opts into Codex's non-blocking question event.
+func RunWaitWithQuestions(ctx context.Context, cli, socket, wl, pane string, tail int, timeout time.Duration, emit func(WaitResult) error, homeDir string) error {
+	return runWait(ctx, cli, socket, wl, pane, tail, timeout, emit, homeDir, true)
+}
+
+func runWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeout time.Duration, emit func(WaitResult) error, homeDir string, includeQuestions bool) (retErr error) {
 	var lastTarget targetPane
 	waitReason := "wait-error"
 	wrappedEmit := func(r WaitResult) error {
@@ -1374,6 +1416,17 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 				codexPaths[p.SessionID] = p.CodexTranscriptPath
 			}
 			lastTarget = p
+			if includeQuestions && state == "running" {
+				if questions := openCodexQuestions(p); len(questions) > 0 {
+					e := wrappedEmit(codexQuestionWaitResult(p, questions[0], screen))
+					if e == nil {
+						return nil
+					}
+					if e != ErrWaitContinue {
+						return e
+					}
+				}
+			}
 			if state == "exited" {
 				e := emitWait(wrappedEmit, deadline, pane, p, "exited", tail, cli, socket, wl)
 				if e == ErrWaitContinue {
@@ -1468,6 +1521,17 @@ func RunWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 			p.StateSource = "zentty"
 		}
 		lastTarget = p
+		if includeQuestions && normalizeAgent(p.Agent) == "codex" {
+			if questions := openCodexQuestions(p); len(questions) > 0 {
+				e := wrappedEmit(codexQuestionWaitResult(p, questions[0], screen))
+				if e == nil {
+					return nil
+				}
+				if e != ErrWaitContinue {
+					return e
+				}
+			}
+		}
 		prompt, hasPrompt := promptForScreen(p.Agent, screen, p.Status == "needs-input")
 		if hasPrompt || p.Status == "needs-input" {
 			if p.RawAgentStatus == "" && p.StateSource != "transcript" {
@@ -1537,6 +1601,46 @@ func waitForPaneEvents(parent context.Context, cli, socket, wl, pane, token stri
 	if !matchedEvent {
 		sleepWaitBackoff(parent, 700*time.Millisecond-time.Since(started))
 	}
+}
+
+func openCodexQuestions(p targetPane) []transcript.CodexQuestion {
+	if normalizeAgent(p.Agent) != "codex" {
+		return nil
+	}
+	path := p.CodexTranscriptPath
+	roots := []string(nil)
+	if path == "" {
+		path, roots = codexTranscriptPath(p.SessionID)
+	} else {
+		roots = []string{filepath.Dir(path)}
+	}
+	if path == "" {
+		return nil
+	}
+	return transcript.ReadOpenCodexQuestions(path, roots)
+}
+
+func codexQuestionWaitResult(p targetPane, question transcript.CodexQuestion, screen string) WaitResult {
+	blocking := false
+	return WaitResult{
+		Event:           "question",
+		PaneID:          p.ID,
+		Agent:           "codex",
+		TS:              time.Now().UTC().Format(time.RFC3339Nano),
+		QuestionID:      question.QuestionID,
+		Title:           question.Title,
+		QuestionOptions: codexQuestionDisplayOptions(question),
+		Blocking:        &blocking,
+		TurnRunning:     true,
+		LastReply:       lastReply(p, screen),
+		Screen:          screen,
+	}
+}
+
+func codexQuestionDisplayOptions(question transcript.CodexQuestion) []string {
+	options := append([]string(nil), question.Options...)
+	options = append(options, "Other")
+	return options
 }
 
 func sleepWaitBackoff(ctx context.Context, duration time.Duration) {
@@ -1780,6 +1884,173 @@ func transcriptRead(path, home, agent string) string { // bounded and root-confi
 
 func RunAnswer(ctx context.Context, cli, socket, wl, pane, agent string, promptExpected string, number int, text string, hasNumber, hasPrompt bool, homeDirs ...string) (answerResult, error) {
 	return runAnswer(ctx, cli, socket, wl, pane, agent, promptExpected, number, text, hasNumber, hasPrompt, false, homeDirs...)
+}
+
+// RunAnswerQuestion answers one active Codex request_user_input_async item.
+func RunAnswerQuestion(ctx context.Context, cli, socket, wl, pane, questionID string, number int, text, homeDir string) (answerResult, error) {
+	meta := &controlLogMeta{homeDir: homeDir, proc: "cli", op: "answer", pane: pane, worklane: wl, agent: "codex"}
+	result, reason, err := runAnswerQuestion(ctx, cli, socket, wl, pane, questionID, number, text, homeDir, meta)
+	logAnswerOutcome(meta, reason, err)
+	return result, err
+}
+
+func runAnswerQuestion(ctx context.Context, cli, socket, wl, pane, questionID string, number int, text, homeDir string, meta *controlLogMeta) (answerResult, string, error) {
+	if !validPaneID(pane) || strings.TrimSpace(questionID) == "" {
+		return answerResult{}, "question-invalid", errors.New("invalid-arguments")
+	}
+	p, err := readTargetWithHired(ctx, cli, socket, wl, pane, homeDir)
+	if err != nil {
+		return answerResult{}, "question-read-target-" + err.Error(), err
+	}
+	meta.agent, meta.target, meta.hasTarget = normalizeAgent(p.Agent), p, true
+	if meta.agent != "codex" {
+		return answerResult{}, "question-closed", errors.New("question-closed")
+	}
+	questions := openCodexQuestions(p)
+	var question *transcript.CodexQuestion
+	for i := range questions {
+		if questions[i].QuestionID == questionID {
+			question = &questions[i]
+			break
+		}
+	}
+	if question == nil {
+		return answerResult{}, "question-closed", errors.New("question-closed")
+	}
+	other := len(question.Options) + 1
+	if number < 1 || number > other {
+		return answerResult{}, "question-bad-option", errors.New("bad-option")
+	}
+	if number == other && strings.TrimSpace(text) == "" {
+		return answerResult{}, "question-empty-text", errors.New("empty-text")
+	}
+	if number != other && text != "" {
+		return answerResult{}, "question-option-takes-no-text", errors.New("option-takes-no-text")
+	}
+	screen, err := readScreen(ctx, cli, socket, wl, pane, p.Token, 120)
+	if err != nil {
+		return answerResult{}, "question-read-screen-failed", err
+	}
+	meta.screen, meta.hasScreen = screen, true
+	if !codexQuestionQueueVisible(screen) {
+		return answerResult{}, "question-not-opened", errors.New("question-not-opened")
+	}
+	ctx = withControlLogMeta(ctx, meta)
+	if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "S-Left", true); err != nil {
+		return answerResult{}, "question-open-failed", err
+	}
+	time.Sleep(100 * time.Millisecond)
+	screen, err = readScreen(ctx, cli, socket, wl, pane, p.Token, 120)
+	if err != nil {
+		return answerResult{}, "question-open-read-failed", err
+	}
+	meta.screen = screen
+	picker, ok := parseCodexQuestionPicker(screen)
+	if !ok || picker.Title != question.Title || len(picker.Options) != other || picker.Selected != 1 {
+		return answerResult{}, "question-not-opened", errors.New("question-not-opened")
+	}
+	for i, option := range question.Options {
+		if picker.Options[i] != option {
+			return answerResult{}, "question-not-opened", errors.New("question-not-opened")
+		}
+	}
+	if picker.Options[other-1] != "Other" {
+		return answerResult{}, "question-not-opened", errors.New("question-not-opened")
+	}
+	for i := 1; i < number; i++ {
+		if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "Down", true); err != nil {
+			return answerResult{}, "question-select-failed", err
+		}
+	}
+	if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "Enter", true); err != nil {
+		return answerResult{}, "question-submit-failed", err
+	}
+	if number == other {
+		if err := runTarget(ctx, cli, socket, "pane", "send", "--paste", "--no-enter", "--force", "--pane-id", pane, "--worklane-id", wl, "--pane-token", p.Token, "--", text); err != nil {
+			return answerResult{}, "question-text-failed", err
+		}
+		if err := sendKey(ctx, cli, socket, wl, pane, p.Token, "Enter", true); err != nil {
+			return answerResult{}, "question-text-submit-failed", err
+		}
+	}
+	path := p.CodexTranscriptPath
+	if path == "" {
+		path, _ = codexTranscriptPath(p.SessionID)
+	}
+	if path == "" || !waitForCodexQuestionReply(ctx, path, []string{filepath.Dir(path)}, questionID, 5*time.Second) {
+		return answerResult{}, "question-not-answered", errors.New("question-not-answered")
+	}
+	return answerResult{Status: "answered", PaneID: pane, QuestionID: questionID}, "question-answered", nil
+}
+
+func codexQuestionQueueVisible(screen string) bool {
+	start := strings.LastIndex(screen, "Queued follow-up inputs")
+	if start < 0 {
+		return false
+	}
+	section := screen[start:]
+	return strings.Contains(section, "⇧← to answer") && strings.Contains(section, "? ")
+}
+
+type codexQuestionPicker struct {
+	Title    string
+	Options  []string
+	Selected int
+}
+
+var codexQuestionOptionRE = regexp.MustCompile(`^\s*(›\s*)?([0-9]+)\.\s*(.*?)\s*$`)
+
+func parseCodexQuestionPicker(screen string) (codexQuestionPicker, bool) {
+	start := strings.LastIndex(screen, "Queued follow-up inputs")
+	footer := strings.LastIndex(screen, "enter submit")
+	mainPrompt := strings.LastIndex(screen, "⇧→ main prompt")
+	if start < 0 || footer <= start || mainPrompt < footer {
+		return codexQuestionPicker{}, false
+	}
+	lines := strings.Split(screen[start+len("Queued follow-up inputs"):footer], "\n")
+	var parsed codexQuestionPicker
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "? ") {
+			continue
+		}
+		match := codexQuestionOptionRE.FindStringSubmatch(line)
+		if match != nil {
+			label := strings.TrimSpace(match[3])
+			if label == "" {
+				return codexQuestionPicker{}, false
+			}
+			parsed.Options = append(parsed.Options, label)
+			if match[1] != "" {
+				selected, _ := strconv.Atoi(match[2])
+				parsed.Selected = selected
+			}
+			continue
+		}
+		if parsed.Title == "" {
+			parsed.Title = trimmed
+		}
+	}
+	return parsed, parsed.Title != "" && len(parsed.Options) > 0 && parsed.Selected > 0
+}
+
+func waitForCodexQuestionReply(ctx context.Context, path string, roots []string, questionID string, timeout time.Duration) bool {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if transcript.CodexQuestionAnswered(path, roots, questionID) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-ticker.C:
+		}
+	}
 }
 
 func RunAnswerInterrupt(ctx context.Context, cli, socket, wl, pane, text string, timeout time.Duration, homeDir string) (answerResult, error) {
