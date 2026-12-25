@@ -175,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /state/hired", s.requireToken(maxJSONBodyBytes, s.handlePutHired))
 		mux.HandleFunc("GET /state/hired", s.requireToken(0, s.handleListHired))
 		mux.HandleFunc("GET /state/hired/{pane}", s.requireToken(0, s.handleGetHired))
+		mux.HandleFunc("GET /state/hired/{pane}/runtime", s.requireToken(0, s.handleGetHiredRuntime))
 		mux.HandleFunc("GET /state/hired/{pane}/rehire", s.requireToken(0, s.handleGetHiredForRehire))
 		mux.HandleFunc("PATCH /state/hired/{pane}", s.requireToken(maxJSONBodyBytes, s.handlePatchHired))
 		mux.HandleFunc("DELETE /state/hired/{pane}", s.requireToken(0, s.handleDeleteHired))

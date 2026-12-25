@@ -223,6 +223,28 @@ func (c *Client) GetHired(paneID string) (*statedb.Hired, error) {
 	return &h, nil
 }
 
+// HiredRuntime combines the private hired record with the office's current
+// view of its session. Session is nil when the office does not track it.
+type HiredRuntime struct {
+	Hired   statedb.Hired        `json:"hired"`
+	Session *SessionRuntimeState `json:"session,omitempty"`
+}
+
+type SessionRuntimeState struct {
+	State             string `json:"state"`
+	LastStatus        string `json:"lastStatus,omitempty"`
+	LastPromptAt      int64  `json:"lastPromptAt,omitempty"`
+	LastInterruptedAt int64  `json:"lastInterruptedAt,omitempty"`
+}
+
+func (c *Client) GetHiredRuntime(paneID string) (*HiredRuntime, error) {
+	var runtime HiredRuntime
+	if err := c.do(http.MethodGet, "/state/hired/"+url.PathEscape(paneID)+"/runtime", nil, &runtime); err != nil {
+		return nil, err
+	}
+	return &runtime, nil
+}
+
 type RehireState struct {
 	Hired  statedb.Hired  `json:"hired"`
 	Launch statedb.Launch `json:"launch"`

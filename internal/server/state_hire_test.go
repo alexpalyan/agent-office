@@ -206,6 +206,53 @@ func TestStateHireLaunchAndHiredAreSignedScopedAndCASUpdated(t *testing.T) {
 	}
 }
 
+func TestHiredRuntimeReportsOfficeInterruptAndLaterPrompt(t *testing.T) {
+	home := t.TempDir()
+	tokens, err := auth.LoadOrInit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	office := state.NewOffice(20, i18n.NewStore(web.Locales, "locales"), nil, nil)
+	_, _ = office.IngestEvent(map[string]any{"type": "session_started", "sessionId": "claude:runtime-check", "client": "claude"})
+	_, _ = office.IngestEvent(map[string]any{"type": "session_prompt", "sessionId": "claude:runtime-check", "text": "run a command"})
+	paneID := "pn_12345678-1234-1234-1234-123456789abc"
+	if err := db.PutHired(statedb.Hired{PaneID: paneID, Agent: "claude", WorklaneID: "wl_12345678-1234-1234-1234-123456789abc", PID: 100, AgentPID: 101, BootTime: 100, CreatedAt: time.Now().UnixMilli(), SessionID: "claude:runtime-check"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office, StateDB: db})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	owner := &hook.Client{BaseURL: ts.URL, Token: tokens.OfficeToken}
+	getRuntime := func() stateclient.HiredRuntime {
+		t.Helper()
+		status, body, err := owner.DoSigned(http.MethodGet, "/state/hired/"+paneID+"/runtime", nil, time.Second)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("runtime status=%d err=%v", status, err)
+		}
+		var got stateclient.HiredRuntime
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	office.NoteSessionInterrupted("claude:runtime-check")
+	interrupted := getRuntime()
+	if interrupted.Session == nil || interrupted.Session.LastStatus != "interrupted from the office" || interrupted.Session.State != "idle" || interrupted.Session.LastInterruptedAt <= interrupted.Session.LastPromptAt {
+		t.Fatalf("interrupt runtime=%+v", interrupted.Session)
+	}
+	time.Sleep(2 * time.Millisecond)
+	_, _ = office.IngestEvent(map[string]any{"type": "session_prompt", "sessionId": "claude:runtime-check", "text": "continue after interrupt"})
+	resumed := getRuntime()
+	if resumed.Session == nil || resumed.Session.State != "working" || resumed.Session.LastPromptAt <= resumed.Session.LastInterruptedAt {
+		t.Fatalf("new prompt runtime=%+v", resumed.Session)
+	}
+}
+
 func ownerHiredPatch(t *testing.T, owner *hook.Client, pane string, expected int, at int64) error {
 	t.Helper()
 	status, _, err := owner.DoSigned(http.MethodPatch, "/state/hired/"+pane, []byte(`{"expectedAgentPid":`+itoa(expected)+`,"lastAnswerAt":`+itoa64(at)+`}`), time.Second)

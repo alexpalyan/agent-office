@@ -96,17 +96,18 @@ type SessionError struct {
 
 // SessionMain holds the state of a session's primary agent.
 type SessionMain struct {
-	State          string                     `json:"state"`
-	LastPrompt     string                     `json:"lastPrompt,omitempty"`
-	LastReply      string                     `json:"lastReply,omitempty"`
-	LastStatus     string                     `json:"lastStatus,omitempty"`
-	LastTool       string                     `json:"lastTool,omitempty"`
-	NeedsYou       *NeedsYou                  `json:"needsYou,omitempty"`
-	AsyncQuestions []transcript.AsyncQuestion `json:"asyncQuestions,omitempty"`
-	Error          *SessionError              `json:"error,omitempty"`
-	UpdatedAt      int64                      `json:"updatedAt"`
-	LastPromptAt   int64                      `json:"lastPromptAt,omitempty"`
-	LastTurnEndAt  int64                      `json:"lastTurnEndAt,omitempty"`
+	State             string                     `json:"state"`
+	LastPrompt        string                     `json:"lastPrompt,omitempty"`
+	LastReply         string                     `json:"lastReply,omitempty"`
+	LastStatus        string                     `json:"lastStatus,omitempty"`
+	LastTool          string                     `json:"lastTool,omitempty"`
+	NeedsYou          *NeedsYou                  `json:"needsYou,omitempty"`
+	AsyncQuestions    []transcript.AsyncQuestion `json:"asyncQuestions,omitempty"`
+	Error             *SessionError              `json:"error,omitempty"`
+	UpdatedAt         int64                      `json:"updatedAt"`
+	LastPromptAt      int64                      `json:"lastPromptAt,omitempty"`
+	LastTurnEndAt     int64                      `json:"lastTurnEndAt,omitempty"`
+	LastInterruptedAt int64                      `json:"-"`
 }
 
 // Session represents one AI CLI session in the office.
@@ -406,7 +407,11 @@ func (o *Office) IngestEvent(body map[string]any) (map[string]any, string) {
 			if text != "" {
 				sess.Main.LastPrompt = text
 			}
-			sess.Main.LastPromptAt = nowMs
+			promptAt := nowMs
+			if promptAt <= sess.Main.LastInterruptedAt {
+				promptAt = sess.Main.LastInterruptedAt + 1
+			}
+			sess.Main.LastPromptAt = promptAt
 			sess.Main.NeedsYou = nil
 			sess.Main.Error = nil
 			sess.Main.UpdatedAt = nowMs
@@ -1915,8 +1920,12 @@ func (o *Office) NoteSessionInterrupted(sessionID string) string {
 		o.mu.Unlock()
 		return sessionID
 	}
+	if nowMs <= s.Main.LastPromptAt {
+		nowMs = s.Main.LastPromptAt + 1
+	}
 	s.Main.State = "idle"
 	s.Main.LastStatus = "interrupted from the office"
+	s.Main.LastInterruptedAt = nowMs
 	s.Main.UpdatedAt = nowMs
 	ev := o.mainEventLocked(s, s.Main.LastStatus, nowMs)
 	bcast := o.broadcast

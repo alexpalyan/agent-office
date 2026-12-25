@@ -36,6 +36,12 @@ func resolveHiredAgentState(p *targetPane, screen string) string {
 		p.StateSource, p.Status = "screen", "needs-input"
 		return p.Status
 	}
+	if normalizeAgent(p.Agent) == "claude" && p.HiredRecord &&
+		p.OfficeState == "idle" && p.OfficeStatus == "interrupted from the office" &&
+		p.OfficeInterruptAt > p.OfficePromptAt {
+		p.StateSource, p.Status = "office", "idle"
+		return p.Status
+	}
 	if p.HiredRecord && p.ResumePending {
 		p.StateSource, p.Status = "launch", "idle"
 		return p.Status
