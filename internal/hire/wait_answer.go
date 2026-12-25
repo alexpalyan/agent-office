@@ -114,6 +114,8 @@ var geminiOptionPattern = regexp.MustCompile(`^\s*(●\s*)?([0-9]+)\.\s+(.+)$`)
 var numberedPromptOptionPattern = regexp.MustCompile(`^([0-9]+)\.\s+(.+)$`)
 var noAgentGracePeriod = 20 * time.Second
 
+const promptSeparatorRunes = "╌╍─━═┄┅┈┉-‐‑‒–—―﹘﹣－_"
+
 func validateTargetPane(p targetPane, worklaneID string) error {
 	if p.Worklane != worklaneID {
 		return errors.New("pane-not-in-worklane")
@@ -408,7 +410,7 @@ func parseClaudePermissionMenu(screen string) (screenPrompt, bool) {
 	command := ""
 	for _, raw := range lines[start:questionAt] {
 		line := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(raw), "❯›>● "))
-		if line == "" {
+		if line == "" || isPromptSeparatorLine(line) {
 			continue
 		}
 		contextLines = append(contextLines, line)
@@ -444,6 +446,18 @@ func parseClaudePermissionMenu(screen string) (screenPrompt, bool) {
 		p.IDSource += "\x00" + option.Label
 	}
 	return p, true
+}
+
+func isPromptSeparatorLine(line string) bool {
+	if line == "" {
+		return false
+	}
+	for _, r := range line {
+		if r != ' ' && !strings.ContainsRune(promptSeparatorRunes, r) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseClaudeTrustMenu(screen string) (screenPrompt, bool) {
@@ -2076,7 +2090,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		return answerResult{}, meta, "menu-send-key-failed", err
 	}
 	if strings.EqualFold(agent, "claude") && !waitForPromptToDisappear(ctx, cli, socket, wl, pane, p.Token, pid, 5*time.Second) {
-		return answerResult{}, meta, "claude-menu-not-changed", errors.New("agent-not-started")
+		return answerResult{}, meta, "prompt-not-answered", errors.New("prompt-not-answered")
 	}
 	if normalizeAgent(agent) == "gemini" && prompt.Options[idx].Text && text != "" {
 		if err = sendText(ctx, cli, socket, wl, pane, p.Token, text, false, true, "", false, homeDir); err != nil {

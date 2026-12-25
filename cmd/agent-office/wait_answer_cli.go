@@ -74,7 +74,7 @@ Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
 unknown-pane, pane-not-in-worklane, own-pane, no-agent, hired-cannot-answer,
 pane-exited, prompt-changed, prompt-needs-option, option-takes-no-text,
 bad-option, screen-unknown, empty-text, agent-busy, composer-not-empty,
-agent-not-started, and zentty-failed. A pane-id-incomplete error includes the
+agent-not-started, prompt-not-answered, and zentty-failed. A pane-id-incomplete error includes the
 full paneId.
 Escape stops an agent's turn, but background processes it started can keep running.
 `

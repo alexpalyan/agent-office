@@ -464,16 +464,26 @@ Do you want to proceed?
   4. No
 tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`
 	for _, tc := range []struct {
-		name, screen, command string
-		options               int
+		name, screen, screenFile, command string
+		options                           int
 	}{
 		{name: "read file", screen: readScreen, command: "Read(/tmp/outside/brief.md)", options: 3},
 		{name: "bash command", screen: bashScreen, command: "npm ci 2>&1 | tail -5", options: 4},
+		{name: "read file with separators", screenFile: "claude-read-permission-prompt.txt", command: "Read(/tmp/brief.md)", options: 3},
+		{name: "bash command with separators", screenFile: "claude-bash-permission-prompt.txt", command: "npm --version", options: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			screen := tc.screen
+			if tc.screenFile != "" {
+				data, err := os.ReadFile(filepath.Join("testdata", tc.screenFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				screen = string(data)
+			}
 			t.Setenv("ZENTTY_PANE_ID", "")
 			t.Setenv("AGENT_OFFICE_HIRED", "")
-			cli := fakeTargetScreenCLI(t, tc.screen, "Claude Code", "needs-input")
+			cli := fakeTargetScreenCLI(t, screen, "Claude Code", "needs-input")
 			var waited WaitResult
 			if err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, time.Second, func(result WaitResult) error {
 				waited = result
@@ -484,6 +494,9 @@ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`
 			if waited.Event != "waiting" || waited.Command != tc.command || !strings.Contains(waited.Question, tc.command) || len(waited.Options) != tc.options || waited.PromptID == "" {
 				t.Fatalf("wait result=%+v, want waiting command %q with %d options", waited, tc.command, tc.options)
 			}
+			if strings.ContainsAny(waited.Question, "╌─━═") || strings.ContainsAny(waited.Command, "╌─━═") {
+				t.Fatalf("separator leaked into prompt: %+v", waited)
+			}
 
 			home := t.TempDir()
 			transcriptPath := filepath.Join(home, "active-session.jsonl")
@@ -491,7 +504,7 @@ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`
 				t.Fatal(err)
 			}
 			hired := targetPane{Agent: "claude", AgentPID: os.Getpid(), HiredRecord: true, Status: "needs-input", RawAgentStatus: "needs-input", TranscriptPath: transcriptPath, TranscriptRoot: home}
-			if got := resolveHiredAgentState(&hired, tc.screen); got != "needs-input" || hired.StateSource != "screen" {
+			if got := resolveHiredAgentState(&hired, screen); got != "needs-input" || hired.StateSource != "screen" {
 				t.Fatalf("hired state=%q source=%q, want needs-input from screen", got, hired.StateSource)
 			}
 
@@ -500,9 +513,9 @@ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`
 			keysPath := filepath.Join(filepath.Dir(statePath), "keys")
 			initialPath := filepath.Join(filepath.Dir(statePath), "initial-screen")
 			selectedPath := filepath.Join(filepath.Dir(statePath), "selected-screen")
-			readSelected := strings.Replace(tc.screen, "❯ 1. Yes", "  1. Yes", 1)
+			readSelected := strings.Replace(screen, "❯ 1. Yes", "  1. Yes", 1)
 			readSelected = strings.Replace(readSelected, "  2. ", "❯ 2. ", 1)
-			if err := os.WriteFile(initialPath, []byte(tc.screen), 0o600); err != nil {
+			if err := os.WriteFile(initialPath, []byte(screen), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(selectedPath, []byte(readSelected), 0o600); err != nil {
@@ -534,6 +547,49 @@ esac
 				t.Fatalf("answer keys=%q err=%v, want Down then Enter", keys, err)
 			}
 		})
+	}
+}
+
+func TestClaudeAnswerReportsPromptNotAnswered(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	screen, err := os.ReadFile(filepath.Join("testdata", "claude-bash-permission-prompt.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := string(screen)
+	selected := strings.Replace(initial, "❯ 1. Yes", "  1. Yes", 1)
+	selected = strings.Replace(selected, "  2. ", "❯ 2. ", 1)
+	tmp := t.TempDir()
+	statePath := filepath.Join(tmp, "state")
+	initialPath := filepath.Join(tmp, "initial-screen")
+	selectedPath := filepath.Join(tmp, "selected-screen")
+	cli := filepath.Join(tmp, "zentty")
+	for path, data := range map[string]string{initialPath: initial, selectedPath: selected, statePath: "initial"} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Claude Code","agentStatus":"needs-input"}]\n' ;;
+  "pane read") case "$(cat %q)" in initial) cat %q ;; selected) cat %q ;; esac ;;
+  "pane send-key") case "$*" in *" Down") printf selected > %q ;; esac ;;
+  *) exit 0 ;;
+esac
+`, statePath, initialPath, selectedPath, statePath)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prompt, ok := parseScreen("claude", initial)
+	if !ok {
+		t.Fatal("fixture did not parse as a Claude permission prompt")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	_, err = RunAnswer(ctx, cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "claude", promptID(prompt), 2, "", true, true)
+	if err == nil || err.Error() != "prompt-not-answered" {
+		t.Fatalf("RunAnswer err=%v, want prompt-not-answered", err)
 	}
 }
 
