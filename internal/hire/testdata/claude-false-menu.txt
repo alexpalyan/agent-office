@@ -1,0 +1,56 @@
+ ▐▛███▛█   Claude Code v2.1.352
+▝▜██████▀  Sonnet 5.5 with medium effort · Claude Pro
+ ▝▝   ▝▝   /tmp/work
+
+
+❯ This is a test of permission prompts. Do these steps in order, one tool call each, no extra commands:                                                                        
+  1. Use the Read tool on /tmp/outside.txt and say its content.                                                            
+  2. Run the shell command: npm --version                                                                                                                                      
+  3. Run the shell command: ls -la /tmp                                                                                    
+     Then reply DONE.                                                                                                                                                          
+
+  Read 1 file
+
+⏺ Content of outside.txt: outside secret line
+
+  Listed 1 directory, ran 1 shell command
+
+⏺ DONE
+
+✻ Cooked for 4s · done 9:32 AM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Sonnet 5.5 · ctx 10% · $0.11
+  ⏵⏵ accept edits on (shift+tab to cycle) · ← 2 agents

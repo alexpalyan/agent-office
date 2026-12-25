@@ -111,7 +111,10 @@ type screenPrompt struct {
 }
 
 var geminiOptionPattern = regexp.MustCompile(`^\s*(●\s*)?([0-9]+)\.\s+(.+)$`)
+var numberedPromptOptionPattern = regexp.MustCompile(`^([0-9]+)\.\s+(.+)$`)
 var noAgentGracePeriod = 20 * time.Second
+
+const promptSeparatorRunes = "╌╍─━═┄┅┈┉-‐‑‒–—―﹘﹣－_"
 
 func validateTargetPane(p targetPane, worklaneID string) error {
 	if p.Worklane != worklaneID {
@@ -244,6 +247,9 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 		}
 	}
 	if agent == "claude" {
+		if p, ok := parseClaudePermissionMenu(screen); ok {
+			return p, true
+		}
 		if p, ok := parseClaudeTrustMenu(screen); ok {
 			return p, true
 		}
@@ -278,6 +284,9 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 		}
 	}
 	if start < 0 {
+		return screenPrompt{}, false
+	}
+	if agent == "claude" && claudeFallbackContainsConversation(lines, start) {
 		return screenPrompt{}, false
 	}
 	question := strings.TrimSpace(lines[start])
@@ -341,6 +350,22 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	return screenPrompt{Question: question, Command: command, Options: opts, Selected: selected}, true
 }
 
+func claudeFallbackContainsConversation(lines []string, start int) bool {
+	for _, raw := range lines[start:] {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "⏺") {
+			return true
+		}
+		if strings.HasPrefix(line, "❯") {
+			option := strings.TrimSpace(strings.TrimLeft(line, "❯ "))
+			if !numberedPromptOptionPattern.MatchString(option) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func parseAgyTrustMenu(screen string) (screenPrompt, bool) {
 	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
 	question, yes, no, footer := false, false, false, false
@@ -378,6 +403,80 @@ func parseAgyTrustMenu(screen string) (screenPrompt, bool) {
 		IDSource: "agy-workspace-trust\x00Do you trust the contents of this project?\x00Yes, I trust this folder\x00No, exit",
 	}
 	return p, true
+}
+
+func parseClaudePermissionMenu(screen string) (screenPrompt, bool) {
+	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	start, questionAt, footer := -1, -1, -1
+	for i, raw := range lines {
+		line := strings.ToLower(strings.TrimSpace(raw))
+		if line == "read file" || line == "bash command" {
+			start = i
+		}
+		if start >= 0 && line == "do you want to proceed?" {
+			questionAt = i
+		}
+		if questionAt >= 0 && strings.Contains(line, "tab to amend") && strings.Contains(line, "esc to cancel") {
+			footer = i
+			break
+		}
+	}
+	if start < 0 || questionAt <= start || footer <= questionAt {
+		return screenPrompt{}, false
+	}
+
+	var contextLines []string
+	command := ""
+	for _, raw := range lines[start:questionAt] {
+		line := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(raw), "❯›>● "))
+		if line == "" || isPromptSeparatorLine(line) {
+			continue
+		}
+		contextLines = append(contextLines, line)
+		if !strings.EqualFold(line, "run shell command") && !strings.EqualFold(line, "read file") && !strings.EqualFold(line, "bash command") {
+			command = line
+		}
+	}
+	contextLines = append(contextLines, strings.TrimSpace(lines[questionAt]))
+
+	p := screenPrompt{Question: strings.Join(contextLines, "\n"), Command: command, Selected: -1}
+	for _, raw := range lines[questionAt+1 : footer] {
+		line := strings.TrimSpace(raw)
+		selected := strings.HasPrefix(line, "❯") || strings.HasPrefix(line, ">") || strings.HasPrefix(line, "›") || strings.HasPrefix(line, "●")
+		line = strings.TrimSpace(strings.TrimLeft(line, "❯›>● "))
+		match := numberedPromptOptionPattern.FindStringSubmatch(line)
+		if len(match) != 3 {
+			continue
+		}
+		n, err := strconv.Atoi(match[1])
+		if err != nil || n < 1 {
+			continue
+		}
+		p.Options = append(p.Options, WaitOption{N: n, Label: strings.TrimSpace(match[2])})
+		if selected {
+			p.Selected = len(p.Options) - 1
+		}
+	}
+	if len(p.Options) < 2 || p.Command == "" {
+		return screenPrompt{}, false
+	}
+	p.IDSource = p.Question
+	for _, option := range p.Options {
+		p.IDSource += "\x00" + option.Label
+	}
+	return p, true
+}
+
+func isPromptSeparatorLine(line string) bool {
+	if line == "" {
+		return false
+	}
+	for _, r := range line {
+		if r != ' ' && !strings.ContainsRune(promptSeparatorRunes, r) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseClaudeTrustMenu(screen string) (screenPrompt, bool) {
@@ -2009,6 +2108,9 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 		return answerResult{}, meta, "menu-send-key-failed", err
 	}
+	if strings.EqualFold(agent, "claude") && !waitForPromptToDisappear(ctx, cli, socket, wl, pane, p.Token, pid, 5*time.Second) {
+		return answerResult{}, meta, "prompt-not-answered", errors.New("prompt-not-answered")
+	}
 	if normalizeAgent(agent) == "gemini" && prompt.Options[idx].Text && text != "" {
 		if err = sendText(ctx, cli, socket, wl, pane, p.Token, text, false, true, "", false, homeDir); err != nil {
 			return answerResult{}, meta, "gemini-custom-text-failed", err
@@ -2136,6 +2238,22 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 	}
 	return answerResult{Status: "answered", PaneID: pane, PromptID: pid}, meta, "answered", nil
+}
+
+func waitForPromptToDisappear(parent context.Context, cli, socket, wl, pane, token, expectedID string, timeout time.Duration) bool {
+	deadline, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	for deadline.Err() == nil {
+		screen, err := readScreen(deadline, cli, socket, wl, pane, token, 80)
+		if err == nil {
+			prompt, active := parseScreen("claude", screen)
+			if !active || promptID(prompt) != expectedID {
+				return true
+			}
+		}
+		sleepWaitBackoff(deadline, 100*time.Millisecond)
+	}
+	return false
 }
 
 // compile-time use of the existing transcript parser without exposing transcript payloads.
