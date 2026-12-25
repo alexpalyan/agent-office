@@ -247,6 +247,9 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	trim := strings.TrimSpace(screen)
 	lines := strings.Split(trim, "\n")
 	if agent == "codex" {
+		if p, ok := parseCodexTrustMenu(screen); ok {
+			return p, true
+		}
 		m := control.ParseCodexModal(screen)
 		if m == nil {
 			m = control.ParseCodexMenu(screen)
@@ -382,6 +385,80 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 	}
 	command := codexCommand(lines[start:])
 	return screenPrompt{Question: question, Command: command, Options: opts, Selected: selected}, true
+}
+
+func parseCodexTrustMenu(screen string) (screenPrompt, bool) {
+	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	accessAt, pathAt, questionAt, footerAt := -1, -1, -1, -1
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.EqualFold(line, "Folder access") && accessAt < 0 {
+			accessAt = i
+			continue
+		}
+		if accessAt >= 0 && pathAt < 0 && line != "" {
+			pathAt = i
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(line), "trust this folder?") {
+			questionAt = i
+		}
+		if strings.Contains(strings.ToLower(line), "enter continue") && strings.Contains(strings.ToLower(line), "esc back") && strings.Contains(strings.ToLower(line), "quit") {
+			footerAt = i
+		}
+	}
+	if accessAt < 0 || pathAt <= accessAt || questionAt <= pathAt || footerAt <= questionAt {
+		return screenPrompt{}, false
+	}
+	path := strings.TrimSpace(lines[pathAt])
+	if path == "" {
+		return screenPrompt{}, false
+	}
+	questionLines := make([]string, 0, footerAt-questionAt)
+	options := make([]WaitOption, 0, 2)
+	selected := -1
+	for _, raw := range lines[questionAt:footerAt] {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		marker := strings.HasPrefix(line, "›") || strings.HasPrefix(line, "❯") || strings.HasPrefix(line, ">") || strings.HasPrefix(line, "●")
+		optionText := strings.TrimSpace(strings.TrimLeft(line, "›❯>● "))
+		match := numberedPromptOptionPattern.FindStringSubmatch(optionText)
+		if len(match) == 3 {
+			n, err := strconv.Atoi(match[1])
+			if err != nil || n < 1 || n > 2 {
+				return screenPrompt{}, false
+			}
+			label := strings.TrimSpace(match[2])
+			want := []string{"Trust and continue", "Back to Agent Command Center"}[n-1]
+			if !strings.EqualFold(label, want) || len(options) != n-1 {
+				return screenPrompt{}, false
+			}
+			options = append(options, WaitOption{N: n, Label: label})
+			if marker {
+				if selected >= 0 {
+					return screenPrompt{}, false
+				}
+				selected = len(options) - 1
+			}
+			continue
+		}
+		if len(options) > 0 {
+			return screenPrompt{}, false
+		}
+		questionLines = append(questionLines, line)
+	}
+	if len(options) != 2 || len(questionLines) < 2 || selected < 0 {
+		return screenPrompt{}, false
+	}
+	question := strings.Join(questionLines, " ")
+	return screenPrompt{
+		Question: question,
+		Options:  options,
+		Selected: selected,
+		IDSource: "codex-folder-access\x00" + path + "\x00" + question + "\x00" + options[0].Label + "\x00" + options[1].Label,
+	}, true
 }
 
 func claudeFallbackContainsConversation(lines []string, start int) bool {
@@ -1051,6 +1128,16 @@ func readScreen(ctx context.Context, cli, socket, wl, pane, token string, tail i
 	cmd := exec.CommandContext(c, cli, "pane", "read", "--pane-id", pane, "--worklane-id", wl, "--pane-token", token, "--scrollback", "--lines", fmt.Sprint(tail))
 	cmd.Env = zentty.CommandEnv(socket)
 	b, e := cmd.Output()
+	if e != nil {
+		return "", errors.New("zentty-failed")
+	}
+	screen := trimBlankEdges(string(b))
+	if strings.TrimSpace(screen) != "" {
+		return screen, nil
+	}
+	current := exec.CommandContext(c, cli, "pane", "read", "--pane-id", pane, "--worklane-id", wl, "--pane-token", token)
+	current.Env = zentty.CommandEnv(socket)
+	b, e = current.Output()
 	if e != nil {
 		return "", errors.New("zentty-failed")
 	}
@@ -2559,7 +2646,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 		return answerResult{}, meta, "menu-send-key-failed", err
 	}
-	if strings.EqualFold(agent, "claude") && !waitForPromptToDisappear(ctx, cli, socket, wl, pane, p.Token, pid, 5*time.Second) {
+	if (strings.EqualFold(agent, "claude") || isCodexTrustPrompt(agent, prompt)) && !waitForPromptToDisappear(ctx, cli, socket, wl, pane, p.Token, agent, pid, 5*time.Second) {
 		return answerResult{}, meta, "prompt-not-answered", errors.New("prompt-not-answered")
 	}
 	if normalizeAgent(agent) == "gemini" && prompt.Options[idx].Text && text != "" {
@@ -2691,13 +2778,17 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	return answerResult{Status: "answered", PaneID: pane, PromptID: pid}, meta, "answered", nil
 }
 
-func waitForPromptToDisappear(parent context.Context, cli, socket, wl, pane, token, expectedID string, timeout time.Duration) bool {
+func isCodexTrustPrompt(agent string, prompt screenPrompt) bool {
+	return normalizeAgent(agent) == "codex" && strings.HasPrefix(prompt.IDSource, "codex-folder-access\x00")
+}
+
+func waitForPromptToDisappear(parent context.Context, cli, socket, wl, pane, token, agent, expectedID string, timeout time.Duration) bool {
 	deadline, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	for deadline.Err() == nil {
 		screen, err := readScreen(deadline, cli, socket, wl, pane, token, 80)
 		if err == nil {
-			prompt, active := parseScreen("claude", screen)
+			prompt, active := parseScreen(agent, screen)
 			if !active || promptID(prompt) != expectedID {
 				return true
 			}

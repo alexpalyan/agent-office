@@ -11,7 +11,7 @@ import (
 
 var dismissAgentGracePeriod = 10 * time.Second
 var dismissTermGracePeriod = 5 * time.Second
-var dismissalPrefix = regexp.MustCompile(`(?i)^\s*(?:●\s*)?(no|cancel|deny|reject)\b`)
+var dismissalPrefix = regexp.MustCompile(`(?i)^\s*(?:●\s*)?(no|cancel|deny|reject|back to agent command center)\b`)
 
 // RunDismiss sends the agent's native exit command, then escalates to SIGTERM
 // only while the same valid hired record and child PID are still present.

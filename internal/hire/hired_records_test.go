@@ -381,6 +381,40 @@ func TestListHiredAgentsIncludesOpenCodexQuestions(t *testing.T) {
 	}
 }
 
+func TestListHiredAgentsShowsCodexFolderTrustAsWaiting(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("shell fixture is Unix-only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneID := "pn_66666666-6666-6666-6666-666666666666"
+	if err := writeHiredPaneForTest(t, home, paneID, hiredPaneRecord{
+		Agent: "codex", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(),
+		BootTime: boot, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join("testdata", "codex-folder-access.txt")
+	row := fmt.Sprintf(`{"id":%q,"worklaneID":%q,"controlToken":%q,"agentTool":"Codex","agentStatus":"needs-input","title":"Trust agent"}`, paneID, testHiredWL, strings.Repeat("a", 64))
+	global := fmt.Sprintf(`[{"id":%q,"worklaneID":%q}]`, paneID, testHiredWL)
+	cli := filepath.Join(t.TempDir(), "zentty")
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$1 $2\" in\n  'list --include-control-token') printf '[%%s]\\n' %q ;;\n  'list --json') printf '%%s\\n' %q ;;\n  'pane read') cat %q ;;\n  *) exit 0 ;;\nesac\n", row, global, fixture)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListHiredAgents(context.Background(), home, cli, "/tmp/zentty.sock", testHiredWL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].State != "needs-input" {
+		t.Fatalf("hired agents = %#v, want Codex folder trust state needs-input", got)
+	}
+}
+
 func writeAgentlessTargetCLI(t *testing.T, status string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "zentty")
