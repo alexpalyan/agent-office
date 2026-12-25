@@ -230,6 +230,38 @@ func (s *Server) handleGetHired(w http.ResponseWriter, r *http.Request, _ []byte
 	writeJSON(w, http.StatusOK, record)
 }
 
+func (s *Server) handleGetHiredRuntime(w http.ResponseWriter, r *http.Request, _ []byte) {
+	origin, ok := s.stateOrigin(w, r)
+	if !ok || !s.stateDBReady(w) {
+		return
+	}
+	record, err := s.stateDB.GetHiredForOrigin(origin, r.PathValue("pane"))
+	if errors.Is(err, statedb.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"reason": "not-hired"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"reason": "hired-read-failed"})
+		return
+	}
+	var sessionState any
+	if s.office != nil && record.SessionID != "" {
+		for _, session := range s.office.SessionsList(false) {
+			if session.ID != record.SessionID || session.Origin != origin {
+				continue
+			}
+			sessionState = map[string]any{
+				"state":             session.Main.State,
+				"lastStatus":        session.Main.LastStatus,
+				"lastPromptAt":      session.Main.LastPromptAt,
+				"lastInterruptedAt": session.Main.LastInterruptedAt,
+			}
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hired": record, "session": sessionState})
+}
+
 func (s *Server) handleGetHiredForRehire(w http.ResponseWriter, r *http.Request, _ []byte) {
 	origin, ok := s.stateOrigin(w, r)
 	if !ok || !s.stateDBReady(w) {

@@ -25,19 +25,23 @@ var bootTimeSecondsPattern = regexp.MustCompile(`\bsec\s*=\s*(\d+)`)
 var systemBootTime = readSystemBootTime
 
 type hiredPaneRecord struct {
-	LaunchID       string    `json:"launchId,omitempty"`
-	Agent          string    `json:"agent"`
-	WorklaneID     string    `json:"worklaneId"`
-	PID            int       `json:"pid"`
-	AgentPID       int       `json:"agentPid"`
-	BootTime       time.Time `json:"bootTime"`
-	CreatedAt      time.Time `json:"createdAt"`
-	TranscriptPath string    `json:"transcriptPath"`
-	LastAnswerAt   time.Time `json:"lastAnswerAt,omitempty"`
-	Dismissing     bool      `json:"dismissing,omitempty"`
-	SessionID      string    `json:"sessionId,omitempty"`
-	EndedAt        time.Time `json:"endedAt,omitempty"`
-	ResumeFailed   bool      `json:"resumeFailed,omitempty"`
+	LaunchID          string    `json:"launchId,omitempty"`
+	Agent             string    `json:"agent"`
+	WorklaneID        string    `json:"worklaneId"`
+	PID               int       `json:"pid"`
+	AgentPID          int       `json:"agentPid"`
+	BootTime          time.Time `json:"bootTime"`
+	CreatedAt         time.Time `json:"createdAt"`
+	TranscriptPath    string    `json:"transcriptPath"`
+	LastAnswerAt      time.Time `json:"lastAnswerAt,omitempty"`
+	Dismissing        bool      `json:"dismissing,omitempty"`
+	SessionID         string    `json:"sessionId,omitempty"`
+	EndedAt           time.Time `json:"endedAt,omitempty"`
+	ResumeFailed      bool      `json:"resumeFailed,omitempty"`
+	OfficeState       string    `json:"-"`
+	OfficeStatus      string    `json:"-"`
+	OfficePromptAt    int64     `json:"-"`
+	OfficeInterruptAt int64     `json:"-"`
 }
 
 func hiredStateClient(homeDir string) (*stateclient.Client, error) {
@@ -263,6 +267,14 @@ func readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID string) (hire
 		return hiredPaneRecord{}, false
 	}
 	record := hiredFromState(stored)
+	if record.Agent == "claude" {
+		if runtime, runtimeErr := client.GetHiredRuntime(paneID); runtimeErr == nil && runtime.Session != nil {
+			record.OfficeState = runtime.Session.State
+			record.OfficeStatus = runtime.Session.LastStatus
+			record.OfficePromptAt = runtime.Session.LastPromptAt
+			record.OfficeInterruptAt = runtime.Session.LastInterruptedAt
+		}
+	}
 	if record.WorklaneID != worklaneID {
 		return hiredPaneRecord{}, false
 	}

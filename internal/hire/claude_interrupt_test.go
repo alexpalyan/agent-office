@@ -45,3 +45,28 @@ func TestInterruptClaudeDoesNotTrustOldScreenText(t *testing.T) {
 		t.Fatal("old Claude screen text was accepted without a fresh transcript row")
 	}
 }
+
+func TestHiredClaudeResolverUsesOfficeInterruptWithoutTranscriptMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		state         string
+		lastPromptAt  int64
+		interruptedAt int64
+		want          string
+	}{
+		{name: "interrupt after last prompt", state: "idle", lastPromptAt: 100, interruptedAt: 200, want: "idle"},
+		{name: "prompt after interrupt", state: "working", lastPromptAt: 300, interruptedAt: 200, want: "running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := targetPane{
+				ID: testHiredPane, Agent: "claude", AgentPID: os.Getpid(), HiredRecord: true,
+				Status: "running", RawAgentStatus: "running", OfficeState: tc.state,
+				OfficeStatus: "interrupted from the office", OfficePromptAt: tc.lastPromptAt,
+				OfficeInterruptAt: tc.interruptedAt,
+			}
+			if got := resolveHiredAgentState(&p, "plain output"); got != tc.want || p.StateSource != "office" && tc.want == "idle" {
+				t.Fatalf("state=%q source=%q; want %q", got, p.StateSource, tc.want)
+			}
+		})
+	}
+}

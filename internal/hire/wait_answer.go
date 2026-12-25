@@ -127,6 +127,10 @@ type targetPane struct {
 	StateSource         string    `json:"-"`
 	LastAnswerAt        time.Time `json:"-"`
 	CodexTranscriptPath string    `json:"-"`
+	OfficeState         string    `json:"-"`
+	OfficeStatus        string    `json:"-"`
+	OfficePromptAt      int64     `json:"-"`
+	OfficeInterruptAt   int64     `json:"-"`
 }
 type eventRow struct {
 	Type     string         `json:"type"`
@@ -1053,6 +1057,10 @@ func readTargetWithHired(ctx context.Context, cli, socket, wl, pane, homeDir str
 	}
 	target.TranscriptPath = record.TranscriptPath
 	target.LastAnswerAt = record.LastAnswerAt
+	target.OfficeState = record.OfficeState
+	target.OfficeStatus = record.OfficeStatus
+	target.OfficePromptAt = record.OfficePromptAt
+	target.OfficeInterruptAt = record.OfficeInterruptAt
 	target.TranscriptRoot = homeDir
 	target.HiredRecord = true
 	if target.Agent == "" {

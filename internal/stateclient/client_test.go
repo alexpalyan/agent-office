@@ -54,6 +54,27 @@ func TestSignedPaneCalls(t *testing.T) {
 	}
 }
 
+func TestSignedHiredRuntimeCall(t *testing.T) {
+	token := "test-secret"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodGet || r.URL.Path != "/state/hired/pane/runtime" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-Office-Signature") != hook.SignBytes(token, r.Method, r.URL.RequestURI(), r.Header.Get("X-Office-Timestamp"), body) {
+			http.Error(w, "bad signature", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"hired":{"paneId":"pane","agent":"claude"},"session":{"state":"idle","lastStatus":"interrupted from the office","lastPromptAt":100,"lastInterruptedAt":200}}`))
+	}))
+	defer srv.Close()
+	runtime, err := testClient(srv.URL, token, time.Second).GetHiredRuntime("pane")
+	if err != nil || runtime.Hired.PaneID != "pane" || runtime.Session == nil || runtime.Session.LastInterruptedAt <= runtime.Session.LastPromptAt {
+		t.Fatalf("runtime=%+v err=%v", runtime, err)
+	}
+}
+
 func TestUnavailableAndAPIReason(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	target := closed.URL
