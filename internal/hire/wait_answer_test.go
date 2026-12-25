@@ -1746,7 +1746,7 @@ esac
 }
 
 func TestLastCodexReplySkipsComposerAndHints(t *testing.T) {
-	screen := "› Reply with exactly the word BLUE and nothing else. Do not run any commands.\n• BLUE\n  Worked for <1s • 20:26\n› Ask Codex to do anything\n  GPT-5.6-Luna low · ~/Development/freedayko/office · Reply READY\n  ← for agents · ? for shortcuts"
+	screen := "› Reply with exactly the word BLUE and nothing else. Do not run any commands.\n• BLUE\n  Worked for <1s • 20:26\n› Ask Codex to do anything\n  GPT-5.6-Luna low · ~/projects/demo · Reply READY\n  ← for agents · ? for shortcuts"
 	if got := lastCodexReply(screen); got != "BLUE" {
 		t.Fatalf("lastCodexReply=%q, want BLUE", got)
 	}
@@ -1775,7 +1775,7 @@ func TestEmitWaitReadsExpandedCodexTail(t *testing.T) {
 	tmp := t.TempDir()
 	fixture := filepath.Join(tmp, "screen")
 	log := filepath.Join(tmp, "tails")
-	screen := "› Reply with exactly the word BLUE and nothing else. Do not run any commands.\n• BLUE\n  Worked for <1s • 20:26\n› Ask Codex to do anything\n  GPT-5.6-Luna low · ~/Development/freedayko/office · Reply READY\n  ← for agents · ? for shortcuts"
+	screen := "› Reply with exactly the word BLUE and nothing else. Do not run any commands.\n• BLUE\n  Worked for <1s • 20:26\n› Ask Codex to do anything\n  GPT-5.6-Luna low · ~/projects/demo · Reply READY\n  ← for agents · ? for shortcuts"
 	if err := os.WriteFile(fixture, []byte(screen), 0o600); err != nil {
 		t.Fatal(err)
 	}
