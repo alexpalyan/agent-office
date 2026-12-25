@@ -66,6 +66,17 @@ func setClientPaneSource(homeDir string) error {
 	return nil
 }
 
+func preparePromptQueue(db *statedb.DB) (*chat.PromptQueue, error) {
+	pq := chat.NewPromptQueue(db)
+	if _, err := pq.Prune(); err != nil {
+		return nil, err
+	}
+	if err := db.ClearInterrupts(); err != nil {
+		return nil, err
+	}
+	return pq, nil
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -368,10 +379,10 @@ func runStart(args []string) {
 
 	office := state.NewOffice(staleMin, i18nStore, recap, hub.Broadcast)
 
-	pq := chat.NewPromptQueue(filepath.Join(rt.HomeDir, chat.MarkerDirName))
-	pq.ClearMarkers()
-	chat.ClearInterruptMarkers(rt.HomeDir)
-	defer pq.ClearMarkers()
+	pq, err := preparePromptQueue(stateDB)
+	if err != nil {
+		log.Fatalf("Failed to prepare prompt queue: %v", err)
+	}
 
 	claudeDir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if claudeDir == "" {

@@ -17,12 +17,14 @@ import (
 
 	"github.com/alexpalyan/agent-office/internal/agy"
 	"github.com/alexpalyan/agent-office/internal/auth"
+	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/hire"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/install"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
@@ -81,6 +83,37 @@ func TestCLIStatePaneSourceFindsMissingAndUnavailable(t *testing.T) {
 	}
 	if err := setClientPaneSource(home); err == nil || !strings.Contains(err.Error(), "server-unavailable") {
 		t.Fatalf("unavailable error=%v", err)
+	}
+}
+
+func TestPreparePromptQueuePrunesExpiredPromptsAndClearsInterrupts(t *testing.T) {
+	home := t.TempDir()
+	db, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	if err := db.PutPrompt(statedb.Prompt{ID: "fresh", SessionID: "session", Text: "keep", CreatedAt: now.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutPrompt(statedb.Prompt{ID: "expired", SessionID: "session", Text: "drop", CreatedAt: now.Add(-chat.PromptTTL).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutInterrupt(statedb.Interrupt{SessionID: "session", CreatedAt: now.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	q, err := preparePromptQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := q.List("session")
+	if err != nil || len(items) != 1 || items[0].ID != "fresh" {
+		t.Fatalf("prompts after startup = %+v err=%v, want fresh prompt only", items, err)
+	}
+	interrupts, err := db.ListInterrupts()
+	if err != nil || len(interrupts) != 0 {
+		t.Fatalf("interrupts after startup = %+v err=%v, want empty", interrupts, err)
 	}
 }
 

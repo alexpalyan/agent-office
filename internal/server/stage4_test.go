@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/web"
 	"github.com/coder/websocket"
 )
@@ -42,11 +42,11 @@ func TestStage4AuthMatrixPermissionsChatAndSettings(t *testing.T) {
 	hub := NewHub()
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, i18nStore, recap, hub.Broadcast)
-	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	pq, stateDB := newStagePromptQueue(t, home)
 	office.ConfigureStorage(home, nil, db, pq)
 
 	rt := config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}
-	srv := New(rt, nil, Options{Tokens: tokens, Office: office, Hub: hub})
+	srv := New(rt, nil, Options{Tokens: tokens, Office: office, Hub: hub, StateDB: stateDB})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -258,4 +258,23 @@ func TestStage4AuthMatrixPermissionsChatAndSettings(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("POST /settings with UI token = %d, want 200", resp.StatusCode)
 	}
+}
+
+func newStagePromptQueue(t *testing.T, home string) (*chat.PromptQueue, *statedb.DB) {
+	t.Helper()
+	db, err := statedb.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return chat.NewPromptQueue(db), db
+}
+
+func stagePromptList(t *testing.T, queue *chat.PromptQueue, sessionID string) []chat.QueuedPrompt {
+	t.Helper()
+	items, err := queue.List(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
 }

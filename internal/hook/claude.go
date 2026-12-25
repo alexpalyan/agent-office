@@ -182,12 +182,10 @@ func RunClaude(c *Client, stdin io.Reader, stdout io.Writer) {
 			"stopHookActive": d["stop_hook_active"] == true,
 		}
 		claimNonce := ""
-		if c.IsClient || hasPromptMarker(c.HomeDir, sid) {
-			if n, err := auth.RandomHex(16); err == nil {
-				claimNonce = n
-				ev["claim"] = true
-				ev["nonce"] = claimNonce
-			}
+		if n, err := auth.RandomHex(16); err == nil {
+			claimNonce = n
+			ev["claim"] = true
+			ev["nonce"] = claimNonce
 		}
 		status, respBytes, err := postEvent(ev, DefaultTimeout)
 		if err != nil || status != http.StatusOK || claimNonce == "" {

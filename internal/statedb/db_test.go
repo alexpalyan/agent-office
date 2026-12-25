@@ -386,3 +386,48 @@ func TestClaimLaunchExpiresAndCanBeClaimedOnlyOnce(t *testing.T) {
 		t.Fatalf("claim winners=%d, want 1", got)
 	}
 }
+
+func TestClaimInterruptHasOneWinner(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const sessionID = "interrupt-race"
+	if err := db.PutInterrupt(Interrupt{SessionID: sessionID}); err != nil {
+		t.Fatal(err)
+	}
+	const callers = 12
+	start := make(chan struct{})
+	results := make(chan bool, callers)
+	errCh := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			claimed, err := db.ClaimInterrupt(sessionID)
+			results <- claimed
+			errCh <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errCh)
+	winners := 0
+	for claimed := range results {
+		if claimed {
+			winners++
+		}
+	}
+	for err := range errCh {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("ClaimInterrupt winners = %d, want exactly one", winners)
+	}
+}

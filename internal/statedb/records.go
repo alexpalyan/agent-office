@@ -428,6 +428,37 @@ func (d *DB) PutPrompt(p Prompt) error {
 	_, e := d.sql.Exec(`INSERT INTO prompt_queue VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,text=excluded.text,from_who=excluded.from_who,created_at=excluded.created_at`, p.ID, p.SessionID, p.Text, p.FromWho, p.CreatedAt, p.ClaimedAt)
 	return e
 }
+
+var ErrPromptQueueFull = errors.New("prompt queue full")
+
+// AddPrompt inserts one unclaimed prompt only when the session has room.
+// The count and insert share a transaction so concurrent writers cannot pass
+// the capacity check independently.
+func (d *DB) AddPrompt(p Prompt, max int, cutoff int64) (int, error) {
+	if p.CreatedAt == 0 {
+		p.CreatedAt = nowMS()
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var count int
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM prompt_queue WHERE session_id=? AND claimed_at IS NULL AND created_at>?`, p.SessionID, cutoff).Scan(&count); err != nil {
+		return 0, err
+	}
+	if count >= max {
+		return 0, ErrPromptQueueFull
+	}
+	if _, err = tx.Exec(`INSERT INTO prompt_queue(id,session_id,text,from_who,created_at,claimed_at) VALUES(?,?,?,?,?,NULL)`, p.ID, p.SessionID, p.Text, p.FromWho, p.CreatedAt); err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return count + 1, nil
+}
+
 func scanPrompt(r interface{ Scan(...any) error }) (*Prompt, error) {
 	var p Prompt
 	e := r.Scan(&p.ID, &p.SessionID, &p.Text, &p.FromWho, &p.CreatedAt, &p.ClaimedAt)
@@ -440,7 +471,7 @@ func (d *DB) GetPrompt(id string) (*Prompt, error) {
 	return scanPrompt(d.sql.QueryRow(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE id=?`, id))
 }
 func (d *DB) ListPrompts(sessionID string) ([]Prompt, error) {
-	rows, e := d.sql.Query(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE session_id=? ORDER BY created_at,id`, sessionID)
+	rows, e := d.sql.Query(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE (?='' OR session_id=?) AND claimed_at IS NULL ORDER BY created_at,rowid`, sessionID, sessionID)
 	if e != nil {
 		return nil, e
 	}
@@ -459,13 +490,77 @@ func (d *DB) DeletePrompt(id string) error {
 	_, e := d.sql.Exec(`DELETE FROM prompt_queue WHERE id=?`, id)
 	return e
 }
+
+// RequeuePrompt makes a claimed prompt available again without changing its
+// ID or created_at, preserving its original place ahead of later prompts.
+func (d *DB) RequeuePrompt(p Prompt) (bool, error) {
+	res, err := d.sql.Exec(`UPDATE prompt_queue SET claimed_at=NULL WHERE id=? AND session_id=? AND claimed_at IS NOT NULL`, p.ID, p.SessionID)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, err
+	} else if n == 1 {
+		return true, nil
+	}
+	var exists int
+	err = d.sql.QueryRow(`SELECT COUNT(*) FROM prompt_queue WHERE id=? AND session_id=? AND claimed_at IS NULL`, p.ID, p.SessionID).Scan(&exists)
+	return exists == 1, err
+}
+
+func (d *DB) DropPrompts(sessionID string) (int, error) {
+	res, err := d.sql.Exec(`DELETE FROM prompt_queue WHERE session_id=?`, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// PrunePrompts deletes records older than cutoff. It returns expired pending
+// prompts for notification; previously claimed rows are removed silently.
+func (d *DB) PrunePrompts(cutoff int64, sessionID string) ([]Prompt, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE (?='' OR session_id=?) AND claimed_at IS NULL AND created_at<=? ORDER BY created_at,rowid`, sessionID, sessionID, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	var expired []Prompt
+	for rows.Next() {
+		p, scanErr := scanPrompt(rows)
+		if scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		expired = append(expired, *p)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(`DELETE FROM prompt_queue WHERE (?='' OR session_id=?) AND created_at<=?`, sessionID, sessionID, cutoff); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return expired, nil
+}
+
 func (d *DB) Claim(sessionID string) (*Prompt, error) {
 	tx, e := d.sql.Begin()
 	if e != nil {
 		return nil, e
 	}
 	defer tx.Rollback()
-	p, e := scanPrompt(tx.QueryRow(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE session_id=? AND claimed_at IS NULL ORDER BY created_at,id LIMIT 1`, sessionID))
+	p, e := scanPrompt(tx.QueryRow(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE session_id=? AND claimed_at IS NULL ORDER BY created_at,rowid LIMIT 1`, sessionID))
 	if e != nil {
 		return nil, e
 	}
@@ -483,6 +578,53 @@ func (d *DB) Claim(sessionID string) (*Prompt, error) {
 		return nil, e
 	}
 	return p, nil
+}
+
+// ClaimPromptAndInterrupt reads both pending work kinds in one query. The
+// empty path commits no writes; when work exists, the selected prompt and
+// interrupt are consumed atomically.
+func (d *DB) ClaimPromptAndInterrupt(sessionID string, cutoff int64) (bool, *Prompt, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return false, nil, err
+	}
+	defer tx.Rollback()
+	var hasInterrupt int
+	var promptID sql.NullString
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM interrupts WHERE session_id=?),(SELECT id FROM prompt_queue WHERE session_id=? AND claimed_at IS NULL AND created_at>? ORDER BY created_at,rowid LIMIT 1)`, sessionID, sessionID, cutoff).Scan(&hasInterrupt, &promptID); err != nil {
+		return false, nil, err
+	}
+	if hasInterrupt == 0 && !promptID.Valid {
+		return false, nil, nil
+	}
+	interrupt := hasInterrupt != 0
+	if interrupt {
+		if _, err = tx.Exec(`DELETE FROM interrupts WHERE session_id=?`, sessionID); err != nil {
+			return false, nil, err
+		}
+	}
+	var prompt *Prompt
+	if promptID.Valid {
+		prompt, err = scanPrompt(tx.QueryRow(`SELECT id,session_id,text,from_who,created_at,claimed_at FROM prompt_queue WHERE id=? AND claimed_at IS NULL`, promptID.String))
+		if err != nil {
+			return false, nil, err
+		}
+		claimedAt := nowMS()
+		res, execErr := tx.Exec(`UPDATE prompt_queue SET claimed_at=? WHERE id=? AND claimed_at IS NULL`, claimedAt, prompt.ID)
+		if execErr != nil {
+			return false, nil, execErr
+		}
+		if n, rowsErr := res.RowsAffected(); rowsErr != nil {
+			return false, nil, rowsErr
+		} else if n != 1 {
+			return false, nil, ErrConflict
+		}
+		prompt.ClaimedAt = &claimedAt
+	}
+	if err = tx.Commit(); err != nil {
+		return false, nil, err
+	}
+	return interrupt, prompt, nil
 }
 
 type Interrupt struct {
@@ -524,6 +666,21 @@ func (d *DB) ListInterrupts() ([]Interrupt, error) {
 func (d *DB) DeleteInterrupt(id string) error {
 	_, e := d.sql.Exec(`DELETE FROM interrupts WHERE session_id=?`, id)
 	return e
+}
+
+// ClaimInterrupt atomically consumes an interrupt marker from the database.
+func (d *DB) ClaimInterrupt(sessionID string) (bool, error) {
+	res, err := d.sql.Exec(`DELETE FROM interrupts WHERE session_id=?`, sessionID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (d *DB) ClearInterrupts() error {
+	_, err := d.sql.Exec(`DELETE FROM interrupts`)
+	return err
 }
 
 type Client struct {

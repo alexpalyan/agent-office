@@ -15,6 +15,7 @@ import (
 	"github.com/alexpalyan/agent-office/internal/control"
 	"github.com/alexpalyan/agent-office/internal/i18n"
 	"github.com/alexpalyan/agent-office/internal/state"
+	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/zentty"
 	"github.com/alexpalyan/agent-office/web"
 )
@@ -86,7 +87,7 @@ func TestModPingMakesClaudeSessionStoppable(t *testing.T) {
 	}
 }
 
-func TestPromptClaimConsumesInterruptMarker(t *testing.T) {
+func TestPromptClaimConsumesDatabaseInterrupt(t *testing.T) {
 	home := t.TempDir()
 	tokens, err := auth.LoadOrInit(home)
 	if err != nil {
@@ -97,17 +98,18 @@ func TestPromptClaimConsumesInterruptMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	queue, stateDB := newStagePromptQueue(t, home)
 	office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
-	office.ConfigureStorage(home, nil, db, nil)
+	office.ConfigureStorage(home, nil, db, queue)
 	const sid = "claude-interrupt-claim"
 	if _, msg := office.IngestEvent(map[string]any{"type": "session_started", "sessionId": sid, "client": "claude"}); msg != "" {
 		t.Fatal(msg)
 	}
 	_, _ = office.IngestEvent(map[string]any{"type": "agent_working", "sessionId": sid, "status": "working"})
-	if err := chat.WriteInterruptMarker(home, sid); err != nil {
+	if err := stateDB.PutInterrupt(statedb.Interrupt{SessionID: sid}); err != nil {
 		t.Fatal(err)
 	}
-	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office, StateDB: stateDB})
 	body := []byte(`{"session_id":"` + sid + `","nonce":"0123456789abcdef0123456789abcdef"}`)
 	req := httptest.NewRequest(http.MethodPost, "/prompt-claim", strings.NewReader(string(body)))
 	req.Host = "127.0.0.1"
@@ -125,8 +127,8 @@ func TestPromptClaimConsumesInterruptMarker(t *testing.T) {
 	if rr.Code != http.StatusOK || !got.Interrupt || got.SessionID != sid || !auth.VerifyPromptClaimProof(tokens.OfficeToken, "0123456789abcdef0123456789abcdef", sid, "", "", true, got.Proof) {
 		t.Fatalf("claim=%d %+v", rr.Code, got)
 	}
-	if chat.HasInterruptMarker(home, sid) {
-		t.Fatal("interrupt marker was not consumed")
+	if _, err := stateDB.GetInterrupt(sid); err != statedb.ErrNotFound {
+		t.Fatalf("database interrupt was not consumed: %v", err)
 	}
 	for _, session := range office.SessionsList(false) {
 		if session.ID == sid && session.Main.LastStatus != "interrupted from the office" {

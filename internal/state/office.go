@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -340,6 +341,7 @@ func (o *Office) IngestEvent(body map[string]any) (map[string]any, string) {
 	var markInteractive bool
 	var droppedCount int
 	var droppedName string
+	var queueErr error
 
 	switch typ {
 	case "session_started":
@@ -382,7 +384,7 @@ func (o *Office) IngestEvent(body map[string]any) (map[string]any, string) {
 			o.endSessionLocked(sess, reason, nowMs)
 			releaseReason = "session ended"
 			if o.PromptQueue != nil {
-				droppedCount = o.PromptQueue.Drop(sess.ID)
+				droppedCount, queueErr = o.PromptQueue.Drop(sess.ID)
 				if droppedCount > 0 {
 					droppedName = o.mentionNameForSession(sess)
 				}
@@ -900,6 +902,9 @@ func (o *Office) IngestEvent(body map[string]any) (map[string]any, string) {
 		o.Health.MarkHook()
 	}
 
+	if queueErr != nil {
+		return extraResp, "prompt queue unavailable"
+	}
 	return extraResp, ""
 }
 
@@ -1847,16 +1852,19 @@ func (o *Office) MentionTargets() []chat.MentionTarget {
 }
 
 // DeliverQueuedPrompt claims the oldest queued prompt for sessionID and updates main state.
-func (o *Office) DeliverQueuedPrompt(sessionID string) *chat.QueuedPrompt {
+func (o *Office) DeliverQueuedPrompt(sessionID string) (*chat.QueuedPrompt, error) {
 	if o.PromptQueue == nil {
-		return nil
+		return nil, errors.New("prompt queue unavailable")
 	}
-	item := o.PromptQueue.Claim(sessionID)
+	item, err := o.PromptQueue.Claim(sessionID)
+	if err != nil {
+		return nil, err
+	}
 	if item == nil {
-		return nil
+		return nil, nil
 	}
 	o.NotePromptDelivered(sessionID, *item)
-	return item
+	return item, nil
 }
 
 // NotePromptDelivered updates session state and emits the receipt after an external delivery succeeds.
@@ -1883,7 +1891,11 @@ func (o *Office) NotePromptDelivered(sessionID string, item chat.QueuedPrompt) {
 	if o.i18n != nil {
 		left := 0
 		if o.PromptQueue != nil {
-			left = len(o.PromptQueue.List(sessionID))
+			items, err := o.PromptQueue.List(sessionID)
+			if err != nil {
+				return
+			}
+			left = len(items)
 		}
 		if left > 0 {
 			o.SystemLine(o.i18n.T("server.system.pickedUpMore", map[string]any{"name": name, "count": left}))

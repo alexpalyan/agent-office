@@ -42,7 +42,7 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer chatDB.Close()
-	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	pq, _ := newStagePromptQueue(t, home)
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, i18nStore, nil, nil)
 	office.ConfigureStorage(home, nil, chatDB, pq)
@@ -237,9 +237,42 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 		t.Fatalf("expected client-key permission proof %s, got status=%d body=%+v", wantPermProof, resp.StatusCode, permPoll)
 	}
 
-	// Queue prompt for main-s and work/s1 -> work cannot claim main-s, and work/s1 proof uses workKey!
+	// Queue prompt for main-s and work/s1. /prompt-claim scopes both identities
+	// by auth: owner sees only unprefixed sessions, clients only their own prefix.
 	if r := pq.Add("main-s", "secret main prompt", "Boss"); !r.OK {
 		t.Fatal(r.Reason)
+	}
+	if r := pq.Add("work/s1", "work prompt from prompt-claim", "Boss"); !r.OK {
+		t.Fatal(r.Reason)
+	}
+	claimReq := func(key, sessionID string) map[string]any {
+		t.Helper()
+		r := doReq(http.MethodPost, "/prompt-claim", key, `{"session_id":"`+sessionID+`","nonce":"33333333333333333333333333333333"}`)
+		defer r.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("/prompt-claim session %q = %d, body=%+v", sessionID, r.StatusCode, out)
+		}
+		return out
+	}
+	if got := claimReq(tokens.OfficeToken, "s1"); got["id"] != nil || got["interrupt"] != false {
+		t.Fatalf("owner claimed client session: %+v", got)
+	}
+	if got := claimReq(workKey, "main-s"); got["id"] != nil || got["interrupt"] != false {
+		t.Fatalf("client claimed owner session: %+v", got)
+	}
+	if len(stagePromptList(t, pq, "main-s")) != 1 {
+		t.Fatal("client prompt-claim consumed owner prompt")
+	}
+	clientClaim := claimReq(workKey, "s1")
+	if clientClaim["text"] != "work prompt from prompt-claim" {
+		t.Fatalf("client did not claim its own prompt: %+v", clientClaim)
+	}
+	if !auth.VerifyPromptClaimProof(workKey, "33333333333333333333333333333333", "s1", clientClaim["id"].(string), clientClaim["text"].(string), false, clientClaim["proof"].(string)) {
+		t.Fatal("client /prompt-claim proof was invalid")
 	}
 	if r := pq.Add("work/s1", "work prompt", "Boss"); !r.OK {
 		t.Fatal(r.Reason)
@@ -251,7 +284,7 @@ func TestStage8bPairingPermissionsIsolationProofAndRevoke(t *testing.T) {
 	if spoofClaim["prompt"] != nil {
 		t.Fatalf("work client claimed main-s prompt: %+v", spoofClaim)
 	}
-	if len(pq.List("main-s")) != 1 {
+	if len(stagePromptList(t, pq, "main-s")) != 1 {
 		t.Fatalf("main-s prompt was consumed!")
 	}
 
@@ -369,7 +402,7 @@ func TestCodexPromptDeliveryFailureRequeuesAndSuccessClaims(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+			pq, _ := newStagePromptQueue(t, home)
 			office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
 			office.ConfigureStorage(home, nil, db, pq)
 			srv := New(config.Runtime{HomeDir: home}, nil, Options{Office: office})
@@ -378,7 +411,7 @@ func TestCodexPromptDeliveryFailureRequeuesAndSuccessClaims(t *testing.T) {
 				t.Fatal("could not queue test prompt")
 			}
 			srv.deliverPrompt(chat.MentionTarget{ID: "codex:thread-abc", Client: "codex"}, *added.Item)
-			items := pq.List("codex:thread-abc")
+			items := stagePromptList(t, pq, "codex:thread-abc")
 			if gotQueued := len(items) != 0; gotQueued != tc.wantQueued {
 				t.Fatalf("queue after delivery = %+v, wantQueued=%t", items, tc.wantQueued)
 			}
@@ -405,6 +438,25 @@ func TestCodexPromptDeliveryFailureRequeuesAndSuccessClaims(t *testing.T) {
 	}
 }
 
+func TestPromptQueueUnavailableSystemLineUsesActiveLocale(t *testing.T) {
+	home := t.TempDir()
+	db, err := chat.OpenDB(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	translations := i18n.NewStore(web.Locales, "locales")
+	translations.SetLanguage("uk")
+	office := state.NewOffice(120, translations, nil, nil)
+	office.ConfigureStorage(home, nil, db, nil)
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Office: office})
+	srv.deliverPrompt(chat.MentionTarget{ID: "codex:queue-unavailable", Client: "codex"}, chat.QueuedPrompt{ID: "item-1", Text: "prompt"})
+	messages, err := db.GetMessages(chat.GetMessagesOptions{Limit: 10})
+	if err != nil || len(messages) != 1 || messages[0].Text != "⚠️ Черга промптів недоступна" {
+		t.Fatalf("system messages = %+v err=%v, want Ukrainian unavailable message", messages, err)
+	}
+}
+
 func TestNonCodexPromptRemainsQueuedForStop(t *testing.T) {
 	home := t.TempDir()
 	tokens, err := auth.NewTokens()
@@ -416,7 +468,7 @@ func TestNonCodexPromptRemainsQueuedForStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	pq, _ := newStagePromptQueue(t, home)
 	store := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, store, nil, nil)
 	office.ConfigureStorage(home, nil, db, pq)
@@ -431,7 +483,7 @@ func TestNonCodexPromptRemainsQueuedForStop(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST /chat = %d %s", rr.Code, rr.Body.String())
 	}
-	items := pq.List("sessionabc")
+	items := stagePromptList(t, pq, "sessionabc")
 	if len(items) != 1 || items[0].Text != "prompt for later" {
 		t.Fatalf("non-Codex prompt was not left queued for Stop: %+v", items)
 	}
@@ -604,7 +656,7 @@ func TestAntigravityPromptDispatchRequiresIdleControllablePane(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+			pq, _ := newStagePromptQueue(t, home)
 			office := state.NewOffice(120, i18n.NewStore(web.Locales, "locales"), nil, nil)
 			office.ConfigureStorage(home, nil, db, pq)
 			if tc.controllable {
@@ -631,7 +683,7 @@ func TestAntigravityPromptDispatchRequiresIdleControllablePane(t *testing.T) {
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) {
 				_, sendErr := os.Stat(filepath.Join(home, "send.args"))
-				queue := pq.List("antigravity:conversation-1")
+				queue := stagePromptList(t, pq, "antigravity:conversation-1")
 				if tc.wantImmediate && sendErr == nil && len(queue) == 0 {
 					break
 				}
@@ -643,7 +695,7 @@ func TestAntigravityPromptDispatchRequiresIdleControllablePane(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			queue := pq.List("antigravity:conversation-1")
+			queue := stagePromptList(t, pq, "antigravity:conversation-1")
 			_, sendErr := os.Stat(filepath.Join(home, "send.args"))
 			if tc.wantImmediate && (len(queue) != 0 || sendErr != nil) {
 				t.Fatalf("idle controllable prompt was not delivered: queue=%+v sendErr=%v", queue, sendErr)
@@ -677,7 +729,7 @@ func TestPromptClaimEndpointReturnsSignedQueueItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	pq, stateDB := newStagePromptQueue(t, home)
 	store := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, store, nil, nil)
 	office.ConfigureStorage(home, nil, db, pq)
@@ -688,7 +740,7 @@ func TestPromptClaimEndpointReturnsSignedQueueItem(t *testing.T) {
 	if !added.OK {
 		t.Fatal("could not enqueue test prompt")
 	}
-	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office})
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Tokens: tokens, Office: office, StateDB: stateDB})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	nonce := "0123456789abcdef0123456789abcdef"
@@ -720,7 +772,7 @@ func TestPromptClaimEndpointReturnsSignedQueueItem(t *testing.T) {
 	if !auth.VerifyPromptClaimProof(tokens.OfficeToken, nonce, got.SessionID, got.ID, got.Text, got.Interrupt, got.Proof) {
 		t.Fatal("prompt-claim proof was invalid")
 	}
-	if len(pq.List("claude-prompt-1")) != 0 {
+	if len(stagePromptList(t, pq, "claude-prompt-1")) != 0 {
 		t.Fatal("prompt-claim did not atomically remove the prompt")
 	}
 }
@@ -764,7 +816,7 @@ func TestStage8bAgentIsolationAndClientHookStopE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer chatDB.Close()
-	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	pq, _ := newStagePromptQueue(t, home)
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, i18nStore, nil, nil)
 	office.ConfigureStorage(home, nil, chatDB, pq)

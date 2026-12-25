@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
-	"github.com/alexpalyan/agent-office/internal/chat"
 	"github.com/alexpalyan/agent-office/internal/config"
 	"github.com/alexpalyan/agent-office/internal/hook"
 	"github.com/alexpalyan/agent-office/internal/i18n"
@@ -168,12 +167,12 @@ func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pq := chat.NewPromptQueue(filepath.Join(home, chat.MarkerDirName))
+	pq, stateDB := newStagePromptQueue(t, home)
 	i18nStore := i18n.NewStore(web.Locales, "locales")
 	office := state.NewOffice(120, i18nStore, nil, nil)
 	office.PromptQueue = pq
 	rt := config.Runtime{Host: "127.0.0.1", Port: 3334, UIPort: 3333, HomeDir: home}
-	srv := New(rt, nil, Options{Tokens: tokens, Office: office})
+	srv := New(rt, nil, Options{Tokens: tokens, Office: office, StateDB: stateDB})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -204,7 +203,7 @@ func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 		t.Fatalf("unauthed /chat @mention = %d, want 401", resp.StatusCode)
 	}
 
-	// 3. Queuing with Office token succeeds and creates safe marker codex.c-stop-1.
+	// 3. Queuing with Office token succeeds without filesystem markers.
 	resp = postHook("/chat", tokens.OfficeToken, `{"sender":"Boss","text":"@codex-proj-codex-c- run build"}`)
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -219,7 +218,8 @@ func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 				delivered = true
 			}
 		}
-		if delivered && len(pq.List("codex:c-stop-1")) == 1 {
+		queued, listErr := pq.List("codex:c-stop-1")
+		if delivered && listErr == nil && len(queued) == 1 {
 			readyForStop = true
 			break // Immediate delivery failed and restored the prompt before exercising Stop.
 		}
@@ -228,12 +228,10 @@ func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 	if !readyForStop {
 		t.Fatal("immediate Codex failure did not restore prompt for Stop")
 	}
-	markerPath, ok := chat.MarkerPath(filepath.Join(home, chat.MarkerDirName), "codex:c-stop-1")
-	if !ok {
-		t.Fatalf("MarkerPath failed")
-	}
-	if _, err := os.Stat(markerPath); err != nil {
-		t.Fatalf("expected marker %s: %v", markerPath, err)
+	for _, dir := range []string{"prompt-queue", "interrupt-queue"} {
+		if _, err := os.Stat(filepath.Join(home, dir)); !os.IsNotExist(err) {
+			t.Fatalf("unexpected queue directory %q: err=%v", dir, err)
+		}
 	}
 
 	// 4. First Stop claim delivers prompt with valid office-prompt proof.
@@ -301,7 +299,8 @@ func TestCodexStopClaimOnceAndAuth(t *testing.T) {
 		if resp.StatusCode != 200 || outOther.Prompt != nil {
 			t.Fatalf("%s claim=1 must not deliver prompt, got status=%d body=%+v", tc.tool, resp.StatusCode, outOther)
 		}
-		if len(pq.List(tc.sid)) != 1 {
+		queued, listErr := pq.List(tc.sid)
+		if listErr != nil || len(queued) != 1 {
 			t.Fatalf("%s prompt should remain queued", tc.tool)
 		}
 	}

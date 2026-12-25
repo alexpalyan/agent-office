@@ -5,7 +5,6 @@ import (
 	"io"
 
 	"github.com/alexpalyan/agent-office/internal/auth"
-	"github.com/alexpalyan/agent-office/internal/chat"
 )
 
 // RunPromptClaim polls the authenticated office queue for a Claude mod prompt.
@@ -19,7 +18,7 @@ func RunPromptClaim(c *Client, stdin io.Reader, stdout io.Writer) {
 		return
 	}
 	sessionID := stringValue(d["session_id"])
-	if sessionID == "" || !c.IsClient && !hasPromptClaimMarker(c.HomeDir, sessionID) {
+	if sessionID == "" {
 		return
 	}
 	nonce, err := auth.RandomHex(16)
@@ -58,10 +57,6 @@ func RunPromptClaim(c *Client, stdin io.Reader, stdout io.Writer) {
 	if err == nil {
 		_, _ = stdout.Write(append(encoded, '\n'))
 	}
-}
-
-func hasPromptClaimMarker(homeDir, sessionID string) bool {
-	return hasPromptMarker(homeDir, sessionID) || chat.HasInterruptMarker(homeDir, sessionID)
 }
 
 func stringValue(value any) string {

@@ -1311,6 +1311,7 @@
       "queued": "📨 Queued for {name}: {when}",
       "queuedInLine": "📨 Queued for {name} (#{position} in line): {when}",
       "immediateDeliveryFailed": "⚠️ Immediate delivery to {name} failed; the prompt will arrive at the end of its turn",
+      "promptQueueUnavailable": "⚠️ The prompt queue is unavailable",
       "interruptedFromOffice": "⏹ {name} stopped from the office",
       "needsToken": "🔒 {command} needs the office auth token — run {script} from the office checkout, which sends it (see README › Chat)"
     },
