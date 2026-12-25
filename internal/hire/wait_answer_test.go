@@ -448,6 +448,71 @@ Press enter to confirm or esc to cancel`
 	}
 }
 
+func TestCodexWrappedApprovalWaitAndAnswerOptionThree(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	data, err := os.ReadFile(filepath.Join("..", "control", "testdata", "codex-permission-wrapped-option.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := string(data)
+	selectedTwo := strings.Replace(screen, "› 1. Yes, proceed", "  1. Yes, proceed", 1)
+	selectedTwo = strings.Replace(selectedTwo, "  2. Yes, and don't ask again", "› 2. Yes, and don't ask again", 1)
+	selectedThree := strings.Replace(selectedTwo, "  3. No, and tell Codex", "› 3. No, and tell Codex", 1)
+	tmp := t.TempDir()
+	cli := filepath.Join(tmp, "zentty")
+	statusPath := filepath.Join(tmp, "status")
+	countPath := filepath.Join(tmp, "down-count")
+	keysPath := filepath.Join(tmp, "keys")
+	acceptedPath := filepath.Join(tmp, "accepted")
+	for path, content := range map[string]string{
+		statusPath: "needs-input", filepath.Join(tmp, "screen-0"): screen,
+		filepath.Join(tmp, "screen-1"): selectedTwo, filepath.Join(tmp, "screen-2"): selectedThree,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111"}]\n' ;;
+  "pane read")
+    if [ "$(cat %q)" = running ]; then printf 'Working (1s • esc to interrupt)\n› Ask Codex to do anything\n  GPT-5.6 · directory\n'; elif [ -f %q ]; then printf '›\n  GPT-5.6 · directory\n'; else
+      n=0; [ -f %q ] && n=$(cat %q)
+      case "$n" in 0) cat %q ;; 1) cat %q ;; *) cat %q ;; esac
+    fi ;;
+  "pane send-key")
+    printf '%%s\n' "$*" >> %q
+    case "$*" in *" Down") n=0; [ -f %q ] && n=$(cat %q); n=$((n+1)); printf '%%s' "$n" > %q ;; *" Enter") [ "$(cat %q)" = needs-input ] && touch %q || : ;; esac ;;
+  "pane send") printf '%%s\n' "$*" >> %q; printf running > %q ;;
+  *) exit 0 ;;
+esac
+`, statusPath, statusPath, acceptedPath, countPath, countPath, filepath.Join(tmp, "screen-0"), filepath.Join(tmp, "screen-1"), filepath.Join(tmp, "screen-2"), keysPath, countPath, countPath, countPath, statusPath, acceptedPath, keysPath, statusPath)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var waited WaitResult
+	if err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, time.Second, func(result WaitResult) error {
+		waited = result
+		return nil
+	}); err != nil {
+		t.Fatalf("RunWait err=%v", err)
+	}
+	if waited.Event != "waiting" || len(waited.Options) != 3 || waited.Options[1].Label != "Yes, and don't ask again for commands that start with npm exec -- some-tool --workspace /tmp/demo --allow-read /tmp/demo/files (p)" || !waited.Options[2].Text {
+		t.Fatalf("wait result = %#v", waited)
+	}
+	answerText := "Please adjust this command before proceeding."
+	answered, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "codex", waited.PromptID, 3, answerText, true, true)
+	if err != nil || answered.Status != "answered" {
+		t.Fatalf("answer result=%#v err=%v", answered, err)
+	}
+	calls, err := os.ReadFile(keysPath)
+	if err != nil || strings.Count(string(calls), " Down\n") != 2 || strings.Count(string(calls), " Enter\n") != 2 || !strings.Contains(string(calls), "-- "+answerText) {
+		t.Fatalf("answer calls=%q err=%v", calls, err)
+	}
+}
+
 func TestParseCodexFolderAccessTrustScreen(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "codex-folder-access.txt"))
 	if err != nil {
