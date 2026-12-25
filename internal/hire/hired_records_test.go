@@ -128,10 +128,7 @@ func TestTrackedAgentContinuesWhenBootTimeOrRecordWriteFails(t *testing.T) {
 	if err := os.Symlink(outside, hiredRecordsDir(writeFailureHome)); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	boot, err := systemBootTime()
-	if err != nil {
-		t.Fatal(err)
-	}
+	boot := time.Unix(1, 0).UTC()
 	if err := runTrackedAgentWithBootTime(writeFailureHome, "claude", testHiredWL, testHiredPane, agent, nil, os.Environ(), func() (time.Time, error) { return boot, nil }, "", nil); err == nil || !strings.Contains(err.Error(), "server-unavailable") {
 		t.Fatalf("missing server result = %v, want server-unavailable", err)
 	}

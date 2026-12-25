@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -333,6 +334,18 @@ func runTrackedAgentWithBootTime(homeDir, agent, worklaneID, paneID, program str
 
 func runAgentLifecycle(program string, args, env []string, onStarted func(int) error, onStop func(), dismissRequested ...func() bool) error {
 	command := exec.Command(program, args...)
+	var gateRead, gateWrite *os.File
+	if onStarted != nil && runtime.GOOS != "windows" {
+		var err error
+		gateRead, gateWrite, err = os.Pipe()
+		if err != nil {
+			return fmt.Errorf("could not create agent start gate: %w", err)
+		}
+		gatedArgs := []string{"-c", `IFS= read -r _ <&3 || exit 125; exec 3<&-; exec "$@"`, "agent-office-gate", program}
+		gatedArgs = append(gatedArgs, args...)
+		command = exec.Command("/bin/sh", gatedArgs...)
+		command.ExtraFiles = []*os.File{gateRead}
+	}
 	command.Env = env
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// Catch terminal signals in the wrapper without leaving SIG_IGN for the
@@ -342,7 +355,14 @@ func runAgentLifecycle(program string, args, env []string, onStarted func(int) e
 	signal.Notify(signals, os.Interrupt, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	if err := command.Start(); err != nil {
+		if gateRead != nil {
+			_ = gateRead.Close()
+			_ = gateWrite.Close()
+		}
 		return err
+	}
+	if gateRead != nil {
+		_ = gateRead.Close()
 	}
 	var cleanupOnce sync.Once
 	cleanup := func() {
@@ -353,10 +373,22 @@ func runAgentLifecycle(program string, args, env []string, onStarted func(int) e
 	defer cleanup()
 	if onStarted != nil {
 		if err := onStarted(command.Process.Pid); err != nil {
+			if gateWrite != nil {
+				_ = gateWrite.Close()
+			}
 			_ = command.Process.Kill()
 			_ = command.Wait()
 			return err
 		}
+	}
+	if gateWrite != nil {
+		if _, err := gateWrite.Write([]byte{'\n'}); err != nil {
+			_ = gateWrite.Close()
+			_ = command.Process.Kill()
+			_ = command.Wait()
+			return fmt.Errorf("could not release agent start gate: %w", err)
+		}
+		_ = gateWrite.Close()
 	}
 	wait := make(chan error, 1)
 	go func() { wait <- command.Wait() }()
