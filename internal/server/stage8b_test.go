@@ -438,6 +438,25 @@ func TestCodexPromptDeliveryFailureRequeuesAndSuccessClaims(t *testing.T) {
 	}
 }
 
+func TestPromptQueueUnavailableSystemLineUsesActiveLocale(t *testing.T) {
+	home := t.TempDir()
+	db, err := chat.OpenDB(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	translations := i18n.NewStore(web.Locales, "locales")
+	translations.SetLanguage("uk")
+	office := state.NewOffice(120, translations, nil, nil)
+	office.ConfigureStorage(home, nil, db, nil)
+	srv := New(config.Runtime{HomeDir: home}, nil, Options{Office: office})
+	srv.deliverPrompt(chat.MentionTarget{ID: "codex:queue-unavailable", Client: "codex"}, chat.QueuedPrompt{ID: "item-1", Text: "prompt"})
+	messages, err := db.GetMessages(chat.GetMessagesOptions{Limit: 10})
+	if err != nil || len(messages) != 1 || messages[0].Text != "⚠️ Черга промптів недоступна" {
+		t.Fatalf("system messages = %+v err=%v, want Ukrainian unavailable message", messages, err)
+	}
+}
+
 func TestNonCodexPromptRemainsQueuedForStop(t *testing.T) {
 	home := t.TempDir()
 	tokens, err := auth.NewTokens()

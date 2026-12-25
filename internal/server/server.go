@@ -895,20 +895,14 @@ func (s *Server) handlePostInterrupt(w http.ResponseWriter, r *http.Request, _ [
 			return
 		case <-timer.C:
 		}
-		pending, err := s.stateDB.GetInterrupt(session.ID)
-		if errors.Is(err, statedb.ErrNotFound) {
-			writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
-			return
-		}
+		claimed, err := s.stateDB.ClaimInterrupt(session.ID)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "state-unavailable"})
 			return
 		}
-		if pending != nil {
-			if err := s.stateDB.DeleteInterrupt(session.ID); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "state-unavailable"})
-				return
-			}
+		if !claimed {
+			writeJSON(w, http.StatusOK, control.Result{OK: true, Reason: "mod-claimed"})
+			return
 		}
 		if !session.Controllable {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reason": "no-channel"})
@@ -1253,7 +1247,7 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 	}
 	claimed, err := claim()
 	if err != nil {
-		s.office.SystemLine("prompt queue unavailable")
+		s.office.SystemLine(s.office.T("server.system.promptQueueUnavailable", nil))
 		return
 	}
 	if claimed == nil {
@@ -1261,7 +1255,7 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 	}
 	if claimed.ID != item.ID {
 		if _, err := s.office.PromptQueue.Requeue(session.ID, *claimed); err != nil {
-			s.office.SystemLine("prompt queue unavailable")
+			s.office.SystemLine(s.office.T("server.system.promptQueueUnavailable", nil))
 		}
 		return // A previous delivery worker already claimed this prompt.
 	}
@@ -1277,7 +1271,7 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 		if !result.OK {
 			if s.office.PromptQueue != nil {
 				if _, err := s.office.PromptQueue.Requeue(session.ID, *claimed); err != nil {
-					s.office.SystemLine("prompt queue unavailable")
+					s.office.SystemLine(s.office.T("server.system.promptQueueUnavailable", nil))
 				}
 			}
 			if result.Reason != "not-idle" {
@@ -1290,7 +1284,7 @@ func (s *Server) deliverPrompt(session chat.MentionTarget, item chat.QueuedPromp
 		}
 		claimed, err = claim()
 		if err != nil {
-			s.office.SystemLine("prompt queue unavailable")
+			s.office.SystemLine(s.office.T("server.system.promptQueueUnavailable", nil))
 			return
 		}
 	}
