@@ -2035,8 +2035,7 @@ var codexQuestionProgressRE = regexp.MustCompile(`^([0-9]+)\s+of\s+([0-9]+)$`)
 func parseCodexQuestionPicker(screen string) (codexQuestionPicker, bool) {
 	start := strings.LastIndex(screen, "Queued follow-up inputs")
 	footer := strings.LastIndex(screen, "enter submit")
-	mainPrompt := strings.LastIndex(screen, "⇧→ main prompt")
-	if start < 0 || footer <= start || mainPrompt < footer {
+	if start < 0 || footer <= start {
 		return codexQuestionPicker{}, false
 	}
 	lines := strings.Split(screen[start+len("Queued follow-up inputs"):footer], "\n")
@@ -2128,41 +2127,68 @@ func sameCodexQuestionPicker(a, b codexQuestionPicker) bool {
 }
 
 func restoreCodexQuestionComposer(ctx context.Context, cli, socket, wl, pane, token string, maxSteps int) bool {
-	if maxSteps < 1 {
-		maxSteps = 1
-	}
 	for step := 0; step <= maxSteps; step++ {
 		screen, err := readScreen(ctx, cli, socket, wl, pane, token, 120)
 		if err != nil {
 			return false
 		}
 		picker, open := parseCodexQuestionPicker(screen)
-		if !open {
-			return codexQuestionComposerVisible(screen)
+		if !open && codexQuestionComposerVisible(screen) {
+			return true
+		}
+		if !open && !codexQuestionMainPromptVisible(screen) {
+			return false
 		}
 		if err := sendKey(ctx, cli, socket, wl, pane, token, "S-Right", true); err != nil {
 			return false
 		}
-		nextScreen, _, moved := waitForCodexQuestionPicker(ctx, cli, socket, wl, pane, token, &picker, 250*time.Millisecond)
-		if !parseQuestionPickerOpen(nextScreen) {
-			return codexQuestionComposerVisible(nextScreen)
+		var previous *codexQuestionPicker
+		if open {
+			previous = &picker
 		}
-		if !moved {
-			// Codex also binds Alt+Down to prompt_stack_back. Keep this fallback
-			// bounded and verify that it returns to the composer.
-			if err := sendKey(ctx, cli, socket, wl, pane, token, "M-Down", true); err != nil {
-				return false
-			}
-			nextScreen, _, moved = waitForCodexQuestionPicker(ctx, cli, socket, wl, pane, token, &picker, 2*time.Second)
-			if !parseQuestionPickerOpen(nextScreen) {
-				return codexQuestionComposerVisible(nextScreen)
-			}
+		nextScreen, changed := waitForCodexQuestionBackState(ctx, cli, socket, wl, pane, token, previous, 2*time.Second)
+		if !changed {
+			return false
 		}
-		if !moved {
+		if codexQuestionComposerVisible(nextScreen) {
+			return true
+		}
+		if _, stillOpen := parseCodexQuestionPicker(nextScreen); !stillOpen && !codexQuestionMainPromptVisible(nextScreen) {
 			return false
 		}
 	}
 	return false
+}
+
+func waitForCodexQuestionBackState(ctx context.Context, cli, socket, wl, pane, token string, previous *codexQuestionPicker, timeout time.Duration) (string, bool) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var screen string
+	for {
+		current, err := readScreen(ctx, cli, socket, wl, pane, token, 120)
+		if err == nil {
+			screen = current
+			picker, open := parseCodexQuestionPicker(current)
+			if codexQuestionComposerVisible(current) || (!open && codexQuestionMainPromptVisible(current)) {
+				return current, true
+			}
+			if previous != nil && !open {
+				return current, true
+			}
+			if open && (previous == nil || !sameCodexQuestionPicker(picker, *previous)) {
+				return current, true
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return screen, false
+		case <-deadline.C:
+			return screen, false
+		case <-ticker.C:
+		}
+	}
 }
 
 func codexQuestionComposerVisible(screen string) bool {
@@ -2174,9 +2200,8 @@ func codexQuestionComposerVisible(screen string) bool {
 	return false
 }
 
-func parseQuestionPickerOpen(screen string) bool {
-	_, ok := parseCodexQuestionPicker(screen)
-	return ok
+func codexQuestionMainPromptVisible(screen string) bool {
+	return strings.Contains(strings.ToLower(screen), "main prompt")
 }
 
 func waitForCodexQuestionReply(ctx context.Context, path string, roots []string, questionID string, timeout time.Duration) bool {

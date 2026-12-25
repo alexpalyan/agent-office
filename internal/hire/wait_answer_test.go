@@ -1877,6 +1877,19 @@ func TestParseCodexQuestionQueueAndPickerFixtures(t *testing.T) {
 	if !ok || picker.Title != "Pick a fruit" || picker.Position != 1 || picker.Total != 2 || !reflect.DeepEqual(picker.Options, []string{"Apple", "Banana", "Cherry", "Other"}) {
 		t.Fatalf("two-question picker = %#v, ok=%t", picker, ok)
 	}
+	lastOpened, err := os.ReadFile(filepath.Join("testdata", "codex-question-last-opened.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker, ok = parseCodexQuestionPicker(string(lastOpened))
+	if !ok || picker.Title != "Pick a size" || picker.Position != 2 || picker.Total != 2 || !reflect.DeepEqual(picker.Options, []string{"Small", "Large", "Other"}) {
+		t.Fatalf("last-question picker = %#v, ok=%t", picker, ok)
+	}
+	middle := "Queued follow-up inputs\n2 of 3\nPick a size\n› 1. Small\n  2. Large\n  3. Other\nenter submit   ⇧→ prev question   ⇧← next question\n"
+	picker, ok = parseCodexQuestionPicker(middle)
+	if !ok || picker.Position != 2 || picker.Total != 3 {
+		t.Fatalf("middle-question picker = %#v, ok=%t", picker, ok)
+	}
 	answered, err := os.ReadFile(filepath.Join("testdata", "codex-question-answered.txt"))
 	if err != nil {
 		t.Fatal(err)
@@ -2152,14 +2165,24 @@ esac
 	}
 }
 
-func TestRestoreCodexQuestionComposerFallsBackAndVerifiesComposer(t *testing.T) {
+func TestRestoreCodexQuestionComposerWalksBackToMainPromptAndVerifies(t *testing.T) {
 	step := filepath.Join(t.TempDir(), "step")
 	keys := filepath.Join(t.TempDir(), "keys")
-	pickerPath := filepath.Join(t.TempDir(), "picker")
+	lastPath := filepath.Join(t.TempDir(), "last-picker")
+	firstPath := filepath.Join(t.TempDir(), "first-picker")
+	mainPromptPath := filepath.Join(t.TempDir(), "main-prompt")
 	composerPath := filepath.Join(t.TempDir(), "composer")
-	picker := "Queued follow-up inputs\n1 of 2\nPick a fruit\n› 1. Apple\n  2. Banana\n  3. Other\nenter submit   ⇧→ main prompt   ⇧← next question\n"
+	last := "Queued follow-up inputs\n2 of 2\nPick a size\n› 1. Small\n  2. Large\n  3. Other\nenter submit   ⇧→ prev question\n"
+	first := "Queued follow-up inputs\n1 of 2\nPick a fruit\n› 1. Apple\n  2. Banana\n  3. Other\nenter submit   ⇧→ main prompt   ⇧← next question\n"
+	mainPrompt := "Codex main prompt · ⇧→ main prompt\n"
 	composer := "• Working (12s · esc to interrupt)\n› Ask Codex to do anything\n"
-	if err := os.WriteFile(pickerPath, []byte(picker), 0600); err != nil {
+	if err := os.WriteFile(lastPath, []byte(last), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(firstPath, []byte(first), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainPromptPath, []byte(mainPrompt), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(composerPath, []byte(composer), 0600); err != nil {
@@ -2168,10 +2191,10 @@ func TestRestoreCodexQuestionComposerFallsBackAndVerifiesComposer(t *testing.T) 
 	cli := filepath.Join(t.TempDir(), "zentty")
 	script := fmt.Sprintf(`#!/bin/sh
 case "$1 $2" in
-  "pane read") if [ -f %q ]; then cat %q; else cat %q; fi ;;
-  "pane send-key") printf '%%s\n' "$*" >> %q; case "$*" in *" M-Down") touch %q ;; esac ;;
+  "pane read") n=0; [ -f %q ] && n=$(cat %q); case "$n" in 0) cat %q ;; 1) cat %q ;; 2) cat %q ;; *) cat %q ;; esac ;;
+  "pane send-key") printf '%%s\n' "$*" >> %q; n=0; [ -f %q ] && n=$(cat %q); n=$((n+1)); printf '%%s' "$n" > %q ;;
 esac
-`, step, composerPath, pickerPath, keys, step)
+`, step, step, lastPath, firstPath, mainPromptPath, composerPath, keys, step, step, step)
 	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -2179,7 +2202,7 @@ esac
 		t.Fatal("restoreCodexQuestionComposer returned false")
 	}
 	got, err := os.ReadFile(keys)
-	if err != nil || !strings.Contains(string(got), "S-Right") || !strings.Contains(string(got), "M-Down") {
+	if err != nil || strings.Count(string(got), "S-Right") != 3 || strings.Contains(string(got), "M-Down") {
 		t.Fatalf("back navigation keys=%q err=%v", got, err)
 	}
 }
