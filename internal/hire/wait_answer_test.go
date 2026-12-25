@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1503,6 +1504,37 @@ esac
 	}
 }
 
+func TestRunAnswerExplainsOpenCodexQuestionPicker(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	tmp := t.TempDir()
+	log := filepath.Join(tmp, "calls")
+	cli := filepath.Join(tmp, "zentty")
+	screen, err := os.ReadFile(filepath.Join("testdata", "codex-question-two-opened.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"running"}]\n' ;;
+  "pane read") printf '%%b' %q ;;
+  "pane send"|"pane send-key") echo called >> %q ;;
+  *) exit 0 ;;
+esac
+`, string(screen), log)
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RunAnswer(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "codex", "", 0, "ordinary answer", false, false)
+	want := "question-picker-open: use answer --question <questionId> <n>"
+	if err == nil || err.Error() != want {
+		t.Fatalf("RunAnswer error=%v, want %q", err, want)
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("CLI sent input while question picker was open; log stat error=%v", err)
+	}
+}
+
 func TestResumedCodexUsesLaunchReadyUntilFirstPaneEvent(t *testing.T) {
 	t.Setenv("ZENTTY_PANE_ID", "")
 	t.Setenv("AGENT_OFFICE_HIRED", "")
@@ -1819,4 +1851,382 @@ esac
 		t.Fatal(err)
 	}
 	return cli, log
+}
+
+func TestParseCodexQuestionQueueAndPickerFixtures(t *testing.T) {
+	queue, err := os.ReadFile(filepath.Join("testdata", "codex-question-queue.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !codexQuestionQueueVisible(string(queue)) {
+		t.Fatal("live queue fixture was not recognized")
+	}
+	opened, err := os.ReadFile(filepath.Join("testdata", "codex-question-opened.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker, ok := parseCodexQuestionPicker(string(opened))
+	if !ok || picker.Title != "Pick a fruit" || picker.Selected != 1 || !reflect.DeepEqual(picker.Options, []string{"Apple", "Banana", "Cherry", "Other"}) {
+		t.Fatalf("opened picker = %#v, ok=%t", picker, ok)
+	}
+	twoOpened, err := os.ReadFile(filepath.Join("testdata", "codex-question-two-opened.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker, ok = parseCodexQuestionPicker(string(twoOpened))
+	if !ok || picker.Title != "Pick a fruit" || picker.Position != 1 || picker.Total != 2 || !reflect.DeepEqual(picker.Options, []string{"Apple", "Banana", "Cherry", "Other"}) {
+		t.Fatalf("two-question picker = %#v, ok=%t", picker, ok)
+	}
+	lastOpened, err := os.ReadFile(filepath.Join("testdata", "codex-question-last-opened.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker, ok = parseCodexQuestionPicker(string(lastOpened))
+	if !ok || picker.Title != "Pick a size" || picker.Position != 2 || picker.Total != 2 || !reflect.DeepEqual(picker.Options, []string{"Small", "Large", "Other"}) {
+		t.Fatalf("last-question picker = %#v, ok=%t", picker, ok)
+	}
+	middle := "Queued follow-up inputs\n2 of 3\nPick a size\n› 1. Small\n  2. Large\n  3. Other\nenter submit   ⇧→ prev question   ⇧← next question\n"
+	picker, ok = parseCodexQuestionPicker(middle)
+	if !ok || picker.Position != 2 || picker.Total != 3 {
+		t.Fatalf("middle-question picker = %#v, ok=%t", picker, ok)
+	}
+	answered, err := os.ReadFile(filepath.Join("testdata", "codex-question-answered.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if codexQuestionQueueVisible(string(answered)) {
+		t.Fatal("answered fixture still has an open question queue")
+	}
+
+	blocking := false
+	b, err := json.Marshal(WaitResult{Event: "question", PaneID: testHiredPane, QuestionID: `["request_user_input_async","call_x",0]`, Title: "Pick a fruit", QuestionOptions: []string{"Apple", "Banana"}, Blocking: &blocking, TurnRunning: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"blocking":false`
+	if !strings.Contains(string(b), want) || !strings.Contains(string(b), `"options":["Apple","Banana"]`) || !strings.Contains(string(b), `"turnRunning":true`) {
+		t.Fatalf("question event JSON = %s", b)
+	}
+	ordinary, err := json.Marshal(WaitResult{Event: "idle", PaneID: testHiredPane, TS: "now"})
+	if err != nil || strings.Contains(string(ordinary), `"options"`) {
+		t.Fatalf("ordinary wait JSON = %s err=%v", ordinary, err)
+	}
+}
+
+func TestParseCodexQuestionPickerAllowsWrappedOptionLabels(t *testing.T) {
+	screen := "Queued follow-up inputs\n1 of 1\nChoose the long option\n› 1. A deliberately long label that wraps\n    onto the next terminal row\n  2. Other\nenter submit   ⇧→ main prompt\n"
+	picker, ok := parseCodexQuestionPicker(screen)
+	if !ok || picker.Title != "Choose the long option" || len(picker.Options) != 2 {
+		t.Fatalf("wrapped picker = %#v, ok=%t", picker, ok)
+	}
+}
+
+func TestRunWaitWithQuestionsEmitsOpenCodexQuestion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	session := "testcodexquestion"
+	rolloutDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "25")
+	if err := os.MkdirAll(rolloutDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rollout := filepath.Join(rolloutDir, "rollout-"+session+".jsonl")
+	writeCodexQuestionRollout(t, rollout)
+	row := `{"id":"` + testHiredPane + `","worklaneID":"` + testHiredWL + `","title":"Question agent","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"running","sessionId":"codex:` + session + `"}`
+	cli := fakeWaitCLI(t, filepath.Join(t.TempDir(), "calls"), row)
+	var got WaitResult
+	err := RunWaitWithQuestions(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, 40, time.Second, func(result WaitResult) error {
+		got = result
+		return nil
+	}, "")
+	if err != nil {
+		t.Fatalf("RunWaitWithQuestions: %v", err)
+	}
+	if got.Event != "question" || got.QuestionID != `["request_user_input_async","call_x",0]` || got.Title != "Pick a fruit" || !reflect.DeepEqual(got.QuestionOptions, []string{"Apple", "Banana", "Cherry", "Other"}) || !got.TurnRunning || got.Blocking == nil || *got.Blocking {
+		t.Fatalf("question event = %#v", got)
+	}
+}
+
+func TestRunAnswerQuestionOpensSelectsAndConfirmsInRollout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rolloutDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "25")
+	if err := os.MkdirAll(rolloutDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rollout := filepath.Join(rolloutDir, "rollout-testcodexquestion.jsonl")
+	writeCodexQuestionRollout(t, rollout)
+	queue, _ := filepath.Abs(filepath.Join("testdata", "codex-question-queue.txt"))
+	opened, _ := filepath.Abs(filepath.Join("testdata", "codex-question-opened.txt"))
+	answered, _ := filepath.Abs(filepath.Join("testdata", "codex-question-answered.txt"))
+	openedMark := filepath.Join(t.TempDir(), "opened")
+	answeredMark := filepath.Join(t.TempDir(), "answered")
+	keyLog := filepath.Join(t.TempDir(), "keys")
+	cliLog := filepath.Join(t.TempDir(), "cli")
+	replyText := `<send_user_message_question_reply>[{"answer":"Banana","question":"Pick a fruit","questionItemId":"[\"request_user_input_async\",\"call_x\",0]"}]</send_user_message_question_reply>`
+	replyBytes, err := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": []any{map[string]string{"type": "input_text", "text": replyText}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := string(replyBytes)
+	cli := filepath.Join(t.TempDir(), "zentty")
+	row := `{"id":"` + testHiredPane + `","worklaneID":"` + testHiredWL + `","title":"Question agent","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"running","sessionId":"codex:testcodexquestion"}`
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+case "$1 $2" in
+  "list --include-control-token") printf '[%s]\n' %q ;;
+  "list --json") printf '[]\n' ;;
+  "pane read") if [ -f %q ]; then cat %q; elif [ -f %q ]; then cat %q; else cat %q; fi ;;
+  "pane send-key") case "$*" in *" S-Left") touch %q; printf 'S-Left\n' >> %q ;; *" Down") printf 'Down\n' >> %q ;; *" Enter") touch %q; printf 'Enter\n' >> %q; printf '%%s\n' %q >> %q ;; esac ;;
+  *) exit 0 ;;
+esac
+`, cliLog, row, row, answeredMark, answered, openedMark, opened, queue, openedMark, keyLog, keyLog, answeredMark, keyLog, reply, rollout)
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	meta := &controlLogMeta{proc: "cli", op: "answer", pane: testHiredPane, worklane: testHiredWL}
+	result, reason, err := runAnswerQuestion(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, `["request_user_input_async","call_x",0]`, 2, "", "", meta)
+	if err != nil {
+		calls, _ := os.ReadFile(cliLog)
+		t.Fatalf("RunAnswerQuestion: reason=%s err=%v calls=%s", reason, err, calls)
+	}
+	if result.Status != "answered" || result.QuestionID != `["request_user_input_async","call_x",0]` {
+		t.Fatalf("answer result = %#v", result)
+	}
+	keys, err := os.ReadFile(keyLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(keys)); !reflect.DeepEqual(got, []string{"S-Left", "Down", "Enter"}) {
+		t.Fatalf("sent keys = %q", keys)
+	}
+	_, reason, err = runAnswerQuestion(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, `["request_user_input_async","call_x",0]`, 2, "", "", meta)
+	if err == nil || err.Error() != "question-closed" || reason != "question-closed" {
+		t.Fatalf("answering closed question reason=%q err=%v", reason, err)
+	}
+	keysAfterClose, err := os.ReadFile(keyLog)
+	if err != nil || string(keysAfterClose) != string(keys) {
+		t.Fatalf("closed question sent more keys: %q err=%v", keysAfterClose, err)
+	}
+}
+
+func TestRunAnswerQuestionUsesOtherForCustomText(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rolloutDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "25")
+	if err := os.MkdirAll(rolloutDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rollout := filepath.Join(rolloutDir, "rollout-testcodexquestion.jsonl")
+	writeCodexQuestionRollout(t, rollout)
+	queue, _ := filepath.Abs(filepath.Join("testdata", "codex-question-queue.txt"))
+	opened, _ := filepath.Abs(filepath.Join("testdata", "codex-question-opened.txt"))
+	answered, _ := filepath.Abs(filepath.Join("testdata", "codex-question-answered.txt"))
+	openedMark := filepath.Join(t.TempDir(), "opened")
+	answeredMark := filepath.Join(t.TempDir(), "answered")
+	enterCount := filepath.Join(t.TempDir(), "enters")
+	keyLog := filepath.Join(t.TempDir(), "keys")
+	sendLog := filepath.Join(t.TempDir(), "sent-text")
+	replyText := `<send_user_message_question_reply>[{"answer":"Dragonfruit","question":"Pick a fruit","questionItemId":"[\"request_user_input_async\",\"call_x\",0]"}]</send_user_message_question_reply>`
+	replyBytes, err := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": []any{map[string]string{"type": "input_text", "text": replyText}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(t.TempDir(), "zentty")
+	row := `{"id":"` + testHiredPane + `","worklaneID":"` + testHiredWL + `","title":"Question agent","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"running","sessionId":"codex:testcodexquestion"}`
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[%%s]\n' %q ;;
+  "list --json") printf '[]\n' ;;
+  "pane read") if [ -f %q ]; then cat %q; elif [ -f %q ]; then cat %q; else cat %q; fi ;;
+  "pane send-key")
+    case "$*" in
+      *" S-Left") touch %q; printf 'S-Left\n' >> %q ;;
+      *" Down") printf 'Down\n' >> %q ;;
+      *" Enter") n=0; [ -f %q ] && n=$(cat %q); n=$((n+1)); printf '%%s' "$n" > %q; printf 'Enter\n' >> %q; if [ "$n" -ge 2 ]; then touch %q; printf '%%s\n' %q >> %q; fi ;;
+    esac ;;
+  "pane send") printf '%%s\n' "$*" >> %q ;;
+  *) exit 0 ;;
+esac
+`, row, answeredMark, answered, openedMark, opened, queue, openedMark, keyLog, keyLog, enterCount, enterCount, enterCount, keyLog, answeredMark, string(replyBytes), rollout, sendLog)
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := RunAnswerQuestion(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, `["request_user_input_async","call_x",0]`, 4, "Dragonfruit", "")
+	if err != nil {
+		t.Fatalf("RunAnswerQuestion custom text: %v", err)
+	}
+	if result.Status != "answered" {
+		t.Fatalf("answer result = %#v", result)
+	}
+	keys, _ := os.ReadFile(keyLog)
+	if got := strings.Fields(string(keys)); !reflect.DeepEqual(got, []string{"S-Left", "Down", "Down", "Down", "Enter", "Enter"}) {
+		t.Fatalf("sent keys = %q", keys)
+	}
+	sent, _ := os.ReadFile(sendLog)
+	if !strings.Contains(string(sent), "Dragonfruit") {
+		t.Fatalf("custom text was not sent: %q", sent)
+	}
+}
+
+func TestRunAnswerQuestionStopsAfterPickerDidNotOpen(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rolloutDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "25")
+	if err := os.MkdirAll(rolloutDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeCodexQuestionRollout(t, filepath.Join(rolloutDir, "rollout-testcodexquestion.jsonl"))
+	queue, _ := filepath.Abs(filepath.Join("testdata", "codex-question-queue.txt"))
+	keyLog := filepath.Join(t.TempDir(), "keys")
+	row := `{"id":"` + testHiredPane + `","worklaneID":"` + testHiredWL + `","title":"Question agent","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"running","sessionId":"codex:testcodexquestion"}`
+	cli := filepath.Join(t.TempDir(), "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[%%s]\n' %q ;;
+  "list --json") printf '[]\n' ;;
+  "pane read") cat %q ;;
+  "pane send-key") printf '%%s\n' "$*" >> %q ;;
+  *) exit 0 ;;
+esac
+`, row, queue, keyLog)
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := RunAnswerQuestion(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, `["request_user_input_async","call_x",0]`, 2, "", "")
+	if err == nil || err.Error() != "question-not-opened" || result.Status != "" {
+		t.Fatalf("answer with unopened picker result=%#v err=%v", result, err)
+	}
+	keys, _ := os.ReadFile(keyLog)
+	fields := strings.Fields(string(keys))
+	if len(fields) == 0 || fields[len(fields)-1] != "S-Left" || strings.Count(string(keys), "S-Left") != 1 || strings.Contains(string(keys), " Down") || strings.Contains(string(keys), " Enter") {
+		t.Fatalf("extra keys sent after picker failed to open: %q", keys)
+	}
+}
+
+func TestRunAnswerQuestionUsesAlreadyOpenPickerAndNavigatesToSecondQuestion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rolloutDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "25")
+	if err := os.MkdirAll(rolloutDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rollout := filepath.Join(rolloutDir, "rollout-testcodexquestion.jsonl")
+	writeCodexTwoQuestionRollout(t, rollout)
+	first, err := os.ReadFile(filepath.Join("testdata", "codex-question-two-opened.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstPath := filepath.Join(t.TempDir(), "first-picker")
+	if err := os.WriteFile(firstPath, first, 0600); err != nil {
+		t.Fatal(err)
+	}
+	step := filepath.Join(t.TempDir(), "picker-step")
+	keyLog := filepath.Join(t.TempDir(), "keys")
+	cliLog := filepath.Join(t.TempDir(), "calls")
+	replyText := `<send_user_message_question_reply>[{"answer":"Large","question":"Pick a size","questionItemId":"[\"request_user_input_async\",\"call_two\",1]"}]</send_user_message_question_reply>`
+	replyBytes, err := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": []any{map[string]string{"type": "input_text", "text": replyText}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := "Queued follow-up inputs\n2 of 2\nPick a size\n› 1. Small\n  2. Large\n  3. Other\nenter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question\n"
+	secondPath := filepath.Join(t.TempDir(), "second-picker")
+	if err := os.WriteFile(secondPath, []byte(second), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(t.TempDir(), "zentty")
+	row := `{"id":"` + testHiredPane + `","worklaneID":"` + testHiredWL + `","title":"Question agent","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"running","sessionId":"codex:testcodexquestion"}`
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+case "$1 $2" in
+  "list --include-control-token") printf '[%%s]\n' %q ;;
+  "list --json") printf '[]\n' ;;
+  "pane read") if [ -f %q ]; then cat %q; else cat %q; fi ;;
+  "pane send-key") case "$*" in *" S-Left") n=0; [ -f %q ] && n=$(cat %q); n=$((n+1)); printf '%%s' "$n" > %q; printf 'S-Left\n' >> %q ;; *" Down") printf 'Down\n' >> %q ;; *" Enter") printf 'Enter\n' >> %q; printf '%%s\n' %q >> %q ;; esac ;;
+  *) exit 0 ;;
+esac
+`, cliLog, row, step, secondPath, firstPath, step, step, step, keyLog, keyLog, keyLog, string(replyBytes), rollout)
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := RunAnswerQuestion(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, `["request_user_input_async","call_two",1]`, 2, "", "")
+	if err != nil {
+		calls, _ := os.ReadFile(cliLog)
+		t.Fatalf("RunAnswerQuestion for second question: %v; calls=%s", err, calls)
+	}
+	if result.Status != "answered" || result.QuestionID != `["request_user_input_async","call_two",1]` {
+		t.Fatalf("answer result = %#v", result)
+	}
+	keys, err := os.ReadFile(keyLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(keys)); !reflect.DeepEqual(got, []string{"S-Left", "Down", "Enter"}) {
+		t.Fatalf("sent keys = %q", keys)
+	}
+}
+
+func TestRestoreCodexQuestionComposerWalksBackToMainPromptAndVerifies(t *testing.T) {
+	step := filepath.Join(t.TempDir(), "step")
+	keys := filepath.Join(t.TempDir(), "keys")
+	lastPath := filepath.Join(t.TempDir(), "last-picker")
+	firstPath := filepath.Join(t.TempDir(), "first-picker")
+	mainPromptPath := filepath.Join(t.TempDir(), "main-prompt")
+	composerPath := filepath.Join(t.TempDir(), "composer")
+	last := "Queued follow-up inputs\n2 of 2\nPick a size\n› 1. Small\n  2. Large\n  3. Other\nenter submit   ⇧→ prev question\n"
+	first := "Queued follow-up inputs\n1 of 2\nPick a fruit\n› 1. Apple\n  2. Banana\n  3. Other\nenter submit   ⇧→ main prompt   ⇧← next question\n"
+	mainPrompt := "Codex main prompt · ⇧→ main prompt\n"
+	composer := "• Working (12s · esc to interrupt)\n› Ask Codex to do anything\n"
+	if err := os.WriteFile(lastPath, []byte(last), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(firstPath, []byte(first), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainPromptPath, []byte(mainPrompt), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(composerPath, []byte(composer), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(t.TempDir(), "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "pane read") n=0; [ -f %q ] && n=$(cat %q); case "$n" in 0) cat %q ;; 1) cat %q ;; 2) cat %q ;; *) cat %q ;; esac ;;
+  "pane send-key") printf '%%s\n' "$*" >> %q; n=0; [ -f %q ] && n=$(cat %q); n=$((n+1)); printf '%%s' "$n" > %q ;;
+esac
+`, step, step, lastPath, firstPath, mainPromptPath, composerPath, keys, step, step, step)
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !restoreCodexQuestionComposer(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, "token", 2) {
+		t.Fatal("restoreCodexQuestionComposer returned false")
+	}
+	got, err := os.ReadFile(keys)
+	if err != nil || strings.Count(string(got), "S-Right") != 3 || strings.Contains(string(got), "M-Down") {
+		t.Fatalf("back navigation keys=%q err=%v", got, err)
+	}
+}
+
+func writeCodexTwoQuestionRollout(t *testing.T, path string) {
+	t.Helper()
+	rows := strings.Join([]string{
+		`{"type":"event_msg","timestamp":"2026-12-25T12:00:00Z","payload":{"type":"task_started"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_two","arguments":"{\"questions\":[{\"title\":\"Pick a fruit\",\"options\":[\"Apple\",\"Banana\",\"Cherry\"]},{\"title\":\"Pick a size\",\"options\":[\"Small\",\"Large\"]}]}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_two","output":"{\"accepted\":true}"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeCodexQuestionRollout(t *testing.T, path string) {
+	t.Helper()
+	rows := strings.Join([]string{
+		`{"type":"event_msg","timestamp":"2026-12-25T12:00:00Z","payload":{"type":"task_started"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_x","arguments":"{\"questions\":[{\"title\":\"Pick a fruit\",\"options\":[\"Apple\",\"Banana\",\"Cherry\"]}]}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_x","output":"{\"accepted\":true}"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
 }

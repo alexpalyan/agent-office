@@ -24,13 +24,14 @@ Wait for an agent pane to become idle, request input, or exit.
 Get the full paneId from ` + "`agent-office hired`" + `.
 
 Options:
-  --for STATES       Comma-separated idle,waiting,exited (default: all)
+  --for STATES       Comma-separated idle,waiting,exited,question (default: idle,waiting,exited)
   --timeout DURATION Maximum wait (default: 30m)
   --tail LINES       Screen lines to include (default: 40)
   -h, --help         Show this help
 
 Output JSON examples:
   {"event":"waiting","paneId":"pn_…","promptId":"…","question":"…","command":"…","options":[]}
+  {"event":"question","blocking":false,"questionId":"…","title":"…","options":["…"],"turnRunning":true}
   {"event":"timeout","paneId":"pn_…"}
 Exit codes: 0 event received; 1 error; 2 timeout.
 Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
@@ -53,6 +54,7 @@ dismiss-failed. A pane-id-incomplete error includes the full paneId.
 `
 
 const answerCLIHelpText = `Usage: agent-office answer <paneId> --prompt <promptId> <n> [text]
+       agent-office answer <paneId> --question <questionId> <n> [text]
        agent-office answer <paneId> -- <text>
 
 Choose a displayed option, optionally with text when that option accepts it,
@@ -61,6 +63,7 @@ Get the full paneId from ` + "`agent-office hired`" + `.
 
 Options:
   --prompt ID N [TEXT]  Answer option N for the current prompt ID
+  --question ID N [TEXT] Answer an open Codex non-blocking question
   -- TEXT               Send a message to an idle agent
   --interrupt           Interrupt the current turn before sending text
   --timeout DURATION    Interrupt wait limit (default: 20s)
@@ -73,8 +76,9 @@ Exit codes: 0 success; 1 error; 2 timeout (wait command).
 Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
 unknown-pane, pane-not-in-worklane, own-pane, no-agent, hired-cannot-answer,
 pane-exited, prompt-changed, prompt-needs-option, option-takes-no-text,
-bad-option, screen-unknown, empty-text, agent-busy, composer-not-empty,
-agent-not-started, prompt-not-answered, and zentty-failed. A pane-id-incomplete error includes the
+bad-option, screen-unknown, empty-text, question-closed, question-not-opened,
+question-not-answered, agent-busy, composer-not-empty, agent-not-started,
+prompt-not-answered, and zentty-failed. A pane-id-incomplete error includes the
 full paneId.
 Escape stops an agent's turn, but background processes it started can keep running.
 `
@@ -85,8 +89,9 @@ List agents hired by Agent Office in the current Worklane.
 Use the full paneId from this list with wait, answer, or dismiss.
 
 Output JSON: an array containing paneId, agent, title, state, startedAt, and
-resumeFailed. resumeFailed is true when the resumed session did not match the
-requested session ID.
+resumeFailed. Codex agents also include questions while an async question is
+open. resumeFailed is true when the resumed session did not match the requested
+session ID.
 `
 
 const interruptCLIHelpText = `Usage: agent-office interrupt <paneId> [--timeout duration]
@@ -161,7 +166,7 @@ func runWaitCLI(args []string) {
 	allowed := map[string]bool{}
 	for _, s := range strings.Split(*states, ",") {
 		s = strings.TrimSpace(s)
-		if s == "idle" || s == "waiting" || s == "exited" {
+		if s == "idle" || s == "waiting" || s == "exited" || s == "question" {
 			allowed[s] = true
 		} else {
 			interactionError(fmt.Errorf("invalid-state"))
@@ -179,14 +184,19 @@ func runWaitCLI(args []string) {
 	}
 	ctx := context.Background()
 	emitted := false
-	err = hire.RunWait(ctx, cli, socket, wl, pane, *tail, *timeout, func(r hire.WaitResult) error {
+	emit := func(r hire.WaitResult) error {
 		if r.Event != "timeout" && !allowed[r.Event] {
 			return hire.ErrWaitContinue
 		}
 		writeJSON(r)
 		emitted = true
 		return nil
-	}, config.LoadRuntime().HomeDir)
+	}
+	if allowed["question"] {
+		err = hire.RunWaitWithQuestions(ctx, cli, socket, wl, pane, *tail, *timeout, emit, config.LoadRuntime().HomeDir)
+	} else {
+		err = hire.RunWait(ctx, cli, socket, wl, pane, *tail, *timeout, emit, config.LoadRuntime().HomeDir)
+	}
 	if emitted && (err == context.DeadlineExceeded || err == nil) {
 		if err == context.DeadlineExceeded {
 			os.Exit(2)
@@ -241,12 +251,32 @@ func runAnswerCLI(args []string) {
 	if interrupt && len(rest) > 0 && rest[0] == "--prompt" {
 		interactionError(fmt.Errorf("bad-request"))
 	}
+	if interrupt && len(rest) > 0 && rest[0] == "--question" {
+		interactionError(fmt.Errorf("bad-request"))
+	}
 	promptID := ""
+	questionID := ""
+	hasQuestion := false
 	hasPrompt := false
 	number := 0
 	hasNumber := false
 	text := ""
-	if len(rest) > 0 && rest[0] == "--prompt" {
+	if len(rest) > 0 && rest[0] == "--question" {
+		if len(rest) < 3 {
+			interactionError(fmt.Errorf("question-needs-option"))
+		}
+		questionID = rest[1]
+		hasQuestion = true
+		n, e := strconv.Atoi(rest[2])
+		if e != nil {
+			interactionError(fmt.Errorf("invalid-option"))
+		}
+		number = n
+		hasNumber = true
+		if len(rest) > 3 {
+			text = strings.Join(rest[3:], " ")
+		}
+	} else if len(rest) > 0 && rest[0] == "--prompt" {
 		if len(rest) < 3 {
 			interactionError(fmt.Errorf("prompt-needs-option"))
 		}
@@ -274,6 +304,8 @@ func runAnswerCLI(args []string) {
 	var result hire.AnswerResult
 	if interrupt {
 		result, err = hire.RunAnswerInterrupt(context.Background(), cli, socket, wl, pane, text, timeout, config.LoadRuntime().HomeDir)
+	} else if hasQuestion {
+		result, err = hire.RunAnswerQuestion(context.Background(), cli, socket, wl, pane, questionID, number, text, config.LoadRuntime().HomeDir)
 	} else {
 		result, err = hire.RunAnswer(context.Background(), cli, socket, wl, pane, "", promptID, number, text, hasNumber, hasPrompt, config.LoadRuntime().HomeDir)
 	}
