@@ -151,14 +151,11 @@ func ParseCodexMenu(text string) *ScreenMenu {
 	block, ok := activeCodexModalBlock(text)
 	if !ok {
 		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-		visible := make([]string, 0, 12)
+		visible := make([]string, 0, len(lines))
 		for _, line := range lines {
 			if strings.TrimSpace(line) != "" {
 				visible = append(visible, line)
 			}
-		}
-		if len(visible) > 12 {
-			visible = visible[len(visible)-12:]
 		}
 		block = strings.Join(visible, "\n")
 		if hasCodexInactiveTail(block) {
@@ -189,15 +186,15 @@ func hasCodexInactiveTail(text string) bool {
 
 func parseCodexMenuBlock(text string) *ScreenMenu {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	visible := make([]string, 0, 12)
+	visible := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if line = strings.TrimSpace(line); line != "" {
+		if strings.TrimSpace(line) != "" {
 			visible = append(visible, line)
 		}
 	}
 	low := make([]string, len(visible))
 	for i, line := range visible {
-		low[i] = strings.ToLower(line)
+		low[i] = strings.ToLower(strings.TrimSpace(line))
 	}
 	idx, kind := codexMenuIndex(low)
 	if idx < 0 {
@@ -206,7 +203,9 @@ func parseCodexMenuBlock(text string) *ScreenMenu {
 	menu := &ScreenMenu{Kind: string(kind)}
 	questionStarted := false
 	optionsStarted := false
-	for _, line := range visible[idx:] {
+	lastOptionIndent := -1
+	for _, raw := range visible[idx:] {
+		line := strings.TrimSpace(raw)
 		l := strings.ToLower(line)
 		trimmed := strings.TrimLeft(line, "›> ")
 		if isCodexMenuChoice(trimmed) {
@@ -215,9 +214,20 @@ func parseCodexMenuBlock(text string) *ScreenMenu {
 			lowerLabel := strings.ToLower(label)
 			safe := kind != CodexScreenComputerUse || lowerLabel == "allow" || lowerLabel == "cancel" || strings.HasPrefix(lowerLabel, "allow (") || strings.HasPrefix(lowerLabel, "cancel (")
 			menu.Options = append(menu.Options, ScreenOption{Key: key, Label: label, Shortcut: menuShortcut(label), Safe: safe, Selected: strings.HasPrefix(strings.TrimSpace(line), "›")})
+			lastOptionIndent = len(raw) - len(strings.TrimLeft(raw, " \t"))
 			continue
 		}
 		if optionsStarted {
+			if codexMenuFooter(l) || codexModalBoundary(l) {
+				break
+			}
+			indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
+			if len(menu.Options) > 0 && indent > lastOptionIndent {
+				last := len(menu.Options) - 1
+				menu.Options[last].Label = strings.TrimSpace(menu.Options[last].Label + " " + line)
+				menu.Options[last].Shortcut = menuShortcut(menu.Options[last].Label)
+				continue
+			}
 			break
 		}
 		if strings.Contains(l, "enter to submit") || strings.Contains(l, "press enter to confirm") {
@@ -249,6 +259,10 @@ func parseCodexMenuBlock(text string) *ScreenMenu {
 	}
 	menu.Question = clampMenuQuestion(menu.Question, 500)
 	return menu
+}
+
+func codexMenuFooter(line string) bool {
+	return strings.Contains(line, "enter to submit") || strings.Contains(line, "press enter to confirm") || strings.Contains(line, "esc to cancel")
 }
 
 // ParseCodexModal identifies a Codex approval modal even when its options are
@@ -371,24 +385,36 @@ func codexMenuIndex(lines []string) (int, CodexScreenKind) {
 	if strings.Contains(joined, "computer use") && strings.Contains(joined, "allow") && strings.Contains(joined, "cancel") {
 		return lastLineContaining(lines, "computer use"), CodexScreenComputerUse
 	}
+	menuIndex, menuKind := -1, CodexScreenUnknown
+	fallbackIndex, fallbackKind := -1, CodexScreenUnknown
 	for i, line := range lines {
 		if strings.Contains(line, "would you like to run the following command") ||
 			strings.Contains(line, "action required") && strings.Contains(joined, "would you like to run") {
-			return i, CodexScreenPermission
+			menuIndex, menuKind = i, CodexScreenPermission
 		}
 		if strings.Contains(line, "enter to submit") && strings.Contains(joined, "esc to cancel") || strings.Contains(line, "press enter to confirm") || strings.Contains(line, "esc to cancel") {
+			candidate := i
 			if title := lastMenuTitleBefore(lines, i); title >= 0 {
-				return title, CodexScreenPermission
-			}
-			for j := i - 1; j >= 0; j-- {
-				if strings.HasSuffix(strings.TrimSpace(lines[j]), "?") {
-					return j, CodexScreenPermission
+				candidate = title
+			} else {
+				for j := i - 1; j >= 0; j-- {
+					if strings.HasSuffix(strings.TrimSpace(lines[j]), "?") {
+						candidate = j
+						break
+					}
 				}
 			}
-			return i, CodexScreenPermission
+			if candidate >= 0 && candidate > menuIndex {
+				menuIndex, menuKind = candidate, CodexScreenPermission
+			} else if fallbackIndex < 0 || candidate > fallbackIndex {
+				fallbackIndex, fallbackKind = candidate, CodexScreenPermission
+			}
 		}
 	}
-	return -1, CodexScreenUnknown
+	if menuIndex >= 0 {
+		return menuIndex, menuKind
+	}
+	return fallbackIndex, fallbackKind
 }
 
 func lastMenuTitleBefore(lines []string, index int) int {

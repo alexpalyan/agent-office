@@ -152,6 +152,32 @@ func TestParseCodexMenusAndHideAlways(t *testing.T) {
 	}
 }
 
+func TestParseCodexWrappedApprovalOptionAndLongCommand(t *testing.T) {
+	wrapped, err := os.ReadFile(filepath.Join("testdata", "codex-permission-wrapped-option.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	menu := ParseCodexMenu(string(wrapped))
+	wantWrapped := "Yes, and don't ask again for commands that start with npm exec -- some-tool --workspace /tmp/demo --allow-read /tmp/demo/files (p)"
+	if menu == nil || len(menu.Options) != 3 || menu.Options[1].Label != wantWrapped || menu.Options[2].Label != "No, and tell Codex what to do differently (esc)" {
+		t.Fatalf("wrapped approval menu = %#v", menu)
+	}
+	history := "• Earlier I asked: Would you like to run the following command?\n  $ rm -rf build\n› 1. Yes, proceed (y)\n  2. No (esc)\n• Ran rm -rf build\n• Next step\n" + string(wrapped)
+	menu = ParseCodexMenu(history)
+	if menu == nil || len(menu.Options) != 3 || !strings.Contains(menu.Question, "run a long command") || menu.Options[1].Label != wantWrapped {
+		t.Fatalf("current approval menu after history = %#v", menu)
+	}
+
+	long, err := os.ReadFile(filepath.Join("testdata", "codex-permission-long-command.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	menu = ParseCodexMenu(string(long))
+	if menu == nil || len(menu.Options) != 3 || !strings.Contains(menu.Question, "Would you like to run the following command?") || !strings.Contains(menu.Question, "$ npm exec -- some-tool") {
+		t.Fatalf("long-command approval menu lost its beginning or options: %#v", menu)
+	}
+}
+
 func TestParseCodexSendInputModal(t *testing.T) {
 	for _, file := range []string{"codex-send-input-selected-1.txt", "codex-send-input-selected-2.txt", "codex-send-input-long.txt"} {
 		data, err := os.ReadFile(filepath.Join("testdata", file))

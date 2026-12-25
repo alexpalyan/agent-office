@@ -118,6 +118,24 @@ func runDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 	}
 	if prompt, hasMenu := promptForScreen(agent, screen, target.Status == "needs-input"); hasMenu {
 		meta.menu = true
+		if isCodexTrustPrompt(agent, prompt) {
+			if err := sendKey(ctx, cli, socket, worklaneID, paneID, target.Token, "C-c", true); err != nil {
+				undoMark()
+				logAnswerOutcome(meta, "dismiss-codex-trust-quit-failed", err)
+				return err
+			}
+			if waitDismissed(ctx, cli, socket, worklaneID, paneID, marked.AgentPID, dismissAgentGracePeriod) {
+				logAnswerOutcome(meta, "dismissed-codex-trust-ctrl-c", nil)
+				return nil
+			}
+			if err := signalDismissedAgent(ctx, cli, socket, worklaneID, paneID, homeDir, marked.AgentPID); err != nil {
+				undoMark()
+				logAnswerOutcome(meta, err.Error(), err)
+				return err
+			}
+			logAnswerOutcome(meta, "dismissed-codex-trust-ctrl-c-sigterm", nil)
+			return nil
+		}
 		cancelNumber := dismissalOption(prompt.Options)
 		if cancelNumber == 0 {
 			undoMark()

@@ -448,6 +448,200 @@ Press enter to confirm or esc to cancel`
 	}
 }
 
+func TestCodexWrappedApprovalWaitAndAnswerOptionThree(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	data, err := os.ReadFile(filepath.Join("..", "control", "testdata", "codex-permission-wrapped-option.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := string(data)
+	selectedTwo := strings.Replace(screen, "› 1. Yes, proceed", "  1. Yes, proceed", 1)
+	selectedTwo = strings.Replace(selectedTwo, "  2. Yes, and don't ask again", "› 2. Yes, and don't ask again", 1)
+	selectedThree := strings.Replace(selectedTwo, "  3. No, and tell Codex", "› 3. No, and tell Codex", 1)
+	tmp := t.TempDir()
+	cli := filepath.Join(tmp, "zentty")
+	statusPath := filepath.Join(tmp, "status")
+	countPath := filepath.Join(tmp, "down-count")
+	keysPath := filepath.Join(tmp, "keys")
+	acceptedPath := filepath.Join(tmp, "accepted")
+	for path, content := range map[string]string{
+		statusPath: "needs-input", filepath.Join(tmp, "screen-0"): screen,
+		filepath.Join(tmp, "screen-1"): selectedTwo, filepath.Join(tmp, "screen-2"): selectedThree,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"%%s"}]\n' "$(cat %q)" ;;
+  "list --json") printf '[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111"}]\n' ;;
+  "pane read")
+    if [ "$(cat %q)" = running ]; then printf 'Working (1s • esc to interrupt)\n› Ask Codex to do anything\n  GPT-5.6 · directory\n'; elif [ -f %q ]; then printf '›\n  GPT-5.6 · directory\n'; else
+      n=0; [ -f %q ] && n=$(cat %q)
+      case "$n" in 0) cat %q ;; 1) cat %q ;; *) cat %q ;; esac
+    fi ;;
+  "pane send-key")
+    printf '%%s\n' "$*" >> %q
+    case "$*" in *" Down") n=0; [ -f %q ] && n=$(cat %q); n=$((n+1)); printf '%%s' "$n" > %q ;; *" Enter") [ "$(cat %q)" = needs-input ] && touch %q || : ;; esac ;;
+  "pane send") printf '%%s\n' "$*" >> %q; printf running > %q ;;
+  *) exit 0 ;;
+esac
+`, statusPath, statusPath, acceptedPath, countPath, countPath, filepath.Join(tmp, "screen-0"), filepath.Join(tmp, "screen-1"), filepath.Join(tmp, "screen-2"), keysPath, countPath, countPath, countPath, statusPath, acceptedPath, keysPath, statusPath)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var waited WaitResult
+	if err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, time.Second, func(result WaitResult) error {
+		waited = result
+		return nil
+	}); err != nil {
+		t.Fatalf("RunWait err=%v", err)
+	}
+	if waited.Event != "waiting" || len(waited.Options) != 3 || waited.Options[1].Label != "Yes, and don't ask again for commands that start with npm exec -- some-tool --workspace /tmp/demo --allow-read /tmp/demo/files (p)" || !waited.Options[2].Text {
+		t.Fatalf("wait result = %#v", waited)
+	}
+	answerText := "Please adjust this command before proceeding."
+	answered, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "codex", waited.PromptID, 3, answerText, true, true)
+	if err != nil || answered.Status != "answered" {
+		t.Fatalf("answer result=%#v err=%v", answered, err)
+	}
+	calls, err := os.ReadFile(keysPath)
+	if err != nil || strings.Count(string(calls), " Down\n") != 2 || strings.Count(string(calls), " Enter\n") != 2 || !strings.Contains(string(calls), "-- "+answerText) {
+		t.Fatalf("answer calls=%q err=%v", calls, err)
+	}
+}
+
+func TestParseCodexFolderAccessTrustScreen(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "codex-folder-access.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := string(data)
+	if !strings.Contains(screen, "/tmp/trust demo/work") || !strings.Contains(screen, "work"+strings.Repeat(" ", 8)) {
+		t.Fatalf("fixture must contain a fake path and right padding")
+	}
+	prompt, ok := parseScreen("codex", screen)
+	if !ok || len(prompt.Options) != 2 || prompt.Selected != 0 || prompt.Options[0].N != 1 || prompt.Options[1].N != 2 || prompt.Question == "" || promptID(prompt) == "" {
+		t.Fatalf("Codex folder trust prompt = %#v, ok=%t", prompt, ok)
+	}
+	if prompt.Options[0].Label != "Trust and continue" || prompt.Options[1].Label != "Back to Agent Command Center" {
+		t.Fatalf("trust options = %#v", prompt.Options)
+	}
+	if got := dismissalOption(prompt.Options); got != 0 {
+		t.Fatalf("dismissal option = %d, want no option for Codex trust screen", got)
+	}
+	otherPath := strings.Replace(screen, "/tmp/trust demo/work", "/tmp/other/work", 1)
+	other, ok := parseScreen("codex", otherPath)
+	if !ok || promptID(other) == promptID(prompt) {
+		t.Fatalf("trust prompt id did not include folder path: first=%q second=%q ok=%t", promptID(prompt), promptID(other), ok)
+	}
+}
+
+func TestReadScreenFallsBackWhenScrollbackIsBlank(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "codex-folder-access.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(t.TempDir(), "screen")
+	log := filepath.Join(t.TempDir(), "reads")
+	cli := filepath.Join(t.TempDir(), "zentty")
+	if err := os.WriteFile(fixture, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+case "$*" in
+  *--scrollback*) printf ' \n\n   \n' ;;
+  *) cat %q ;;
+esac
+`, log, fixture)
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readScreen(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, "token", 40)
+	if err != nil || !strings.Contains(got, "Folder access") || !strings.Contains(got, "Trust and continue") {
+		t.Fatalf("fallback screen=%q err=%v", got, err)
+	}
+	reads, err := os.ReadFile(log)
+	if err != nil || strings.Count(string(reads), "pane read") != 2 || !strings.Contains(string(reads), "--scrollback") {
+		t.Fatalf("pane reads=%q err=%v, want scrollback then current screen", reads, err)
+	}
+}
+
+func TestReadScreenKeepsNonblankScrollbackWithoutFallback(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "reads")
+	cli := filepath.Join(t.TempDir(), "zentty")
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+printf 'ordinary screen\n'
+`, log)
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readScreen(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, "token", 40)
+	reads, readErr := os.ReadFile(log)
+	if err != nil || readErr != nil || got != "ordinary screen" || strings.Count(string(reads), "pane read") != 1 {
+		t.Fatalf("screen=%q err=%v reads=%q readErr=%v", got, err, reads, readErr)
+	}
+}
+
+func TestCodexFolderTrustWaitAndAnswer(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	data, err := os.ReadFile(filepath.Join("testdata", "codex-folder-access.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := string(data)
+	cli := fakeTargetScreenCLI(t, screen, "Codex", "needs-input")
+	var waited WaitResult
+	if err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, time.Second, func(result WaitResult) error {
+		waited = result
+		return nil
+	}); err != nil {
+		t.Fatalf("RunWait err=%v", err)
+	}
+	if waited.Event != "waiting" || waited.PromptID == "" || len(waited.Options) != 2 || waited.Options[0].Label != "Trust and continue" || waited.Options[1].Label != "Back to Agent Command Center" || !strings.Contains(waited.Question, "Continue only if you trust these files") {
+		t.Fatalf("wait result = %#v", waited)
+	}
+
+	tmp := t.TempDir()
+	initial := filepath.Join(tmp, "initial")
+	selected := filepath.Join(tmp, "selected")
+	done := filepath.Join(tmp, "done")
+	keyLog := filepath.Join(tmp, "keys")
+	selectedScreen := strings.Replace(screen, "› 1. Trust and continue", "  1. Trust and continue", 1)
+	selectedScreen = strings.Replace(selectedScreen, "  2. Back to Agent Command Center", "› 2. Back to Agent Command Center", 1)
+	for path, content := range map[string]string{initial: screen, selected: selectedScreen} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answerCLI := filepath.Join(tmp, "zentty-answer")
+	row := `{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"needs-input"}`
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[%%s]\n' %q ;;
+  "pane read") if [ -f %q ]; then printf 'Codex composer is ready\n'; elif [ -f %q ]; then cat %q; elif [ -f %q ]; then cat %q; else cat %q; fi ;;
+  "pane send-key") case "$*" in *" Down") touch %q; printf 'Down\n' >> %q ;; *" Enter") touch %q; printf 'Enter\n' >> %q ;; esac ;;
+  *) exit 0 ;;
+esac
+`, row, done, done, selected, selected, initial, initial, selected, keyLog, done, keyLog)
+	if err := os.WriteFile(answerCLI, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	answered, err := RunAnswer(context.Background(), answerCLI, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", "codex", waited.PromptID, 1, "", true, true)
+	if err != nil || answered.Status != "answered" || answered.PromptID != waited.PromptID {
+		t.Fatalf("RunAnswer result=%#v err=%v", answered, err)
+	}
+	keys, err := os.ReadFile(keyLog)
+	if err != nil || string(keys) != "Enter\n" {
+		t.Fatalf("answer keys=%q err=%v, want Enter and verified screen dismissal", keys, err)
+	}
+}
+
 func TestClaudePermissionScreensWaitHiredAndAnswer(t *testing.T) {
 	const readScreen = `Read file
 Read(/tmp/outside/brief.md)
@@ -704,6 +898,66 @@ esac
 	}
 	if err := RunDismiss(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, home); err != nil {
 		t.Fatalf("RunDismiss err=%v, want dismiss without prompt-needs-option", err)
+	}
+}
+
+func TestDismissCodexFolderTrustSendsCtrlC(t *testing.T) {
+	t.Setenv("ZENTTY_PANE_ID", "")
+	t.Setenv("AGENT_OFFICE_HIRED", "")
+	fixture, err := os.ReadFile(filepath.Join("testdata", "codex-folder-access.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootTime := time.Unix(1_700_000_000, 0).UTC()
+	oldBootTime := systemBootTime
+	systemBootTime = func() (time.Time, error) { return bootTime, nil }
+	t.Cleanup(func() { systemBootTime = oldBootTime })
+	child := exec.Command("/bin/sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	childDone := make(chan error, 1)
+	go func() { childDone <- child.Wait() }()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		select {
+		case <-childDone:
+		case <-time.After(time.Second):
+		}
+	})
+
+	home := t.TempDir()
+	if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{
+		Agent: "codex", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: child.Process.Pid,
+		BootTime: bootTime, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	cli := filepath.Join(tmp, "zentty")
+	keys := filepath.Join(tmp, "keys")
+	screen := filepath.Join(tmp, "screen")
+	if err := os.WriteFile(screen, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "list --include-control-token") printf '[{"id":"%s","worklaneID":"%s","controlToken":"%s","agentTool":"Codex","agentStatus":"needs-input"}]\n' ;;
+  "list --json") printf '[{"id":"%s","worklaneID":"%s"}]\n' ;;
+  "pane read") cat %q ;;
+  "pane send-key") printf '%%s\n' "$*" >> %q; case "$*" in *" C-c") kill -TERM %d ;; esac ;;
+  *) exit 0 ;;
+esac
+`, testHiredPane, testHiredWL, strings.Repeat("a", 64), testHiredPane, testHiredWL, screen, keys, child.Process.Pid)
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunDismiss(context.Background(), cli, "/tmp/zentty.sock", testHiredWL, testHiredPane, home); err != nil {
+		t.Fatalf("RunDismiss err=%v", err)
+	}
+	data, err := os.ReadFile(keys)
+	if err != nil || !strings.Contains(string(data), " C-c\n") || strings.Contains(string(data), " Enter") {
+		t.Fatalf("dismiss keys=%q err=%v, want Ctrl+C and no Enter", data, err)
 	}
 }
 
