@@ -162,6 +162,11 @@ func TestParseCodexWrappedApprovalOptionAndLongCommand(t *testing.T) {
 	if menu == nil || len(menu.Options) != 3 || menu.Options[1].Label != wantWrapped || menu.Options[2].Label != "No, and tell Codex what to do differently (esc)" {
 		t.Fatalf("wrapped approval menu = %#v", menu)
 	}
+	history := "• Earlier I asked: Would you like to run the following command?\n  $ rm -rf build\n› 1. Yes, proceed (y)\n  2. No (esc)\n• Ran rm -rf build\n• Next step\n" + string(wrapped)
+	menu = ParseCodexMenu(history)
+	if menu == nil || len(menu.Options) != 3 || !strings.Contains(menu.Question, "run a long command") || menu.Options[1].Label != wantWrapped {
+		t.Fatalf("current approval menu after history = %#v", menu)
+	}
 
 	long, err := os.ReadFile(filepath.Join("testdata", "codex-permission-long-command.txt"))
 	if err != nil {

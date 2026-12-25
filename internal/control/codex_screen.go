@@ -385,24 +385,36 @@ func codexMenuIndex(lines []string) (int, CodexScreenKind) {
 	if strings.Contains(joined, "computer use") && strings.Contains(joined, "allow") && strings.Contains(joined, "cancel") {
 		return lastLineContaining(lines, "computer use"), CodexScreenComputerUse
 	}
+	menuIndex, menuKind := -1, CodexScreenUnknown
+	fallbackIndex, fallbackKind := -1, CodexScreenUnknown
 	for i, line := range lines {
 		if strings.Contains(line, "would you like to run the following command") ||
 			strings.Contains(line, "action required") && strings.Contains(joined, "would you like to run") {
-			return i, CodexScreenPermission
+			menuIndex, menuKind = i, CodexScreenPermission
 		}
 		if strings.Contains(line, "enter to submit") && strings.Contains(joined, "esc to cancel") || strings.Contains(line, "press enter to confirm") || strings.Contains(line, "esc to cancel") {
+			candidate := i
 			if title := lastMenuTitleBefore(lines, i); title >= 0 {
-				return title, CodexScreenPermission
-			}
-			for j := i - 1; j >= 0; j-- {
-				if strings.HasSuffix(strings.TrimSpace(lines[j]), "?") {
-					return j, CodexScreenPermission
+				candidate = title
+			} else {
+				for j := i - 1; j >= 0; j-- {
+					if strings.HasSuffix(strings.TrimSpace(lines[j]), "?") {
+						candidate = j
+						break
+					}
 				}
 			}
-			return i, CodexScreenPermission
+			if candidate >= 0 && candidate > menuIndex {
+				menuIndex, menuKind = candidate, CodexScreenPermission
+			} else if fallbackIndex < 0 || candidate > fallbackIndex {
+				fallbackIndex, fallbackKind = candidate, CodexScreenPermission
+			}
 		}
 	}
-	return -1, CodexScreenUnknown
+	if menuIndex >= 0 {
+		return menuIndex, menuKind
+	}
+	return fallbackIndex, fallbackKind
 }
 
 func lastMenuTitleBefore(lines []string, index int) int {
