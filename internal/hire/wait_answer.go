@@ -984,11 +984,11 @@ func readTarget(ctx context.Context, cli, socket, wl, pane string) (targetPane, 
 	cmd.Env = zentty.CommandEnv(socket)
 	b, e := cmd.Output()
 	if e != nil {
-		return targetPane{}, errors.New("zentty-failed")
+		return targetPane{}, errors.New("pane-unavailable")
 	}
 	var rows []targetPane
 	if json.Unmarshal(b, &rows) != nil {
-		return targetPane{}, errors.New("zentty-failed")
+		return targetPane{}, errors.New("pane-unavailable")
 	}
 	for _, p := range rows {
 		if p.ID == pane {
@@ -1033,7 +1033,7 @@ func readTarget(ctx context.Context, cli, socket, wl, pane string) (targetPane, 
 			}
 		}
 	} else {
-		return targetPane{}, errors.New("zentty-failed")
+		return targetPane{}, errors.New("pane-unavailable")
 	}
 	return targetPane{}, errors.New("unknown-pane")
 }
@@ -1139,7 +1139,7 @@ func readScreen(ctx context.Context, cli, socket, wl, pane, token string, tail i
 	cmd.Env = zentty.CommandEnv(socket)
 	b, e := cmd.Output()
 	if e != nil {
-		return "", errors.New("zentty-failed")
+		return "", errors.New("pane-unavailable")
 	}
 	screen := trimBlankEdges(string(b))
 	if strings.TrimSpace(screen) != "" {
@@ -1149,7 +1149,7 @@ func readScreen(ctx context.Context, cli, socket, wl, pane, token string, tail i
 	current.Env = zentty.CommandEnv(socket)
 	b, e = current.Output()
 	if e != nil {
-		return "", errors.New("zentty-failed")
+		return "", errors.New("pane-unavailable")
 	}
 	return trimBlankEdges(string(b)), nil
 }
@@ -1170,7 +1170,7 @@ func runTarget(ctx context.Context, cli, socket string, args ...string) error {
 	cmd.Env = zentty.CommandEnv(socket)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		lower := strings.ToLower(string(output))
-		result := "zentty-failed"
+		result := "pane-unavailable"
 		reason := "zentty-command-failed"
 		if strings.Contains(lower, "mid-turn") || strings.Contains(lower, "approval") || strings.Contains(lower, "decision") || strings.Contains(lower, "prompt") {
 			result = "agent-busy"
@@ -1460,6 +1460,13 @@ func runWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 			lastTarget = p
 		}
 		if err != nil {
+			if err.Error() == "pane-unavailable" {
+				if deadline.Err() != nil {
+					return err
+				}
+				sleepWaitBackoff(deadline, 700*time.Millisecond)
+				continue
+			}
 			if deadline.Err() != nil {
 				return emitTimeoutForTarget(wrappedEmit, pane, lastTarget, tail, cli, socket, wl)
 			}
@@ -1498,7 +1505,17 @@ func runWait(ctx context.Context, cli, socket, wl, pane string, tail int, timeou
 				return e
 			}
 		}
-		screen, _ := readScreen(deadline, cli, socket, wl, pane, p.Token, maxInt(tail, 80))
+		screen, screenErr := readScreen(deadline, cli, socket, wl, pane, p.Token, maxInt(tail, 80))
+		if screenErr != nil && screenErr.Error() == "pane-unavailable" {
+			if deadline.Err() != nil {
+				return screenErr
+			}
+			sleepWaitBackoff(deadline, 700*time.Millisecond)
+			continue
+		}
+		if screenErr != nil {
+			return screenErr
+		}
 		if p.HiredRecord {
 			if normalizeAgent(p.Agent) == "codex" {
 				if p.SessionID == "" {
@@ -2564,7 +2581,7 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 		if sendErr != nil {
 			err = sendErr
-			if (err.Error() == "agent-busy" || err.Error() == "zentty-failed" && !codex) && p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
+			if (err.Error() == "agent-busy" || err.Error() == "pane-unavailable" && !codex) && p.HiredRecord && (strings.EqualFold(agent, "claude") || strings.EqualFold(agent, "codex") || strings.EqualFold(agent, "gemini") || normalizeAgent(agent) == "agy") {
 				if !setHiredPaneLastAnswer(homeDir, cli, socket, pane, wl, p.AgentPID, previousLastAnswerAt) {
 					return answerResult{}, meta, "answer-state-unavailable", errors.New("answer-state-unavailable")
 				}

@@ -229,7 +229,7 @@ func TestStartLocalRejectsHiredAndMissingZentty(t *testing.T) {
 	if _, err := svc.StartLocal(context.Background(), req, t.TempDir(), "", []string{"AGENT_OFFICE_HIRED=1"}); err == nil || err.Error() != "hired-cannot-hire" {
 		t.Fatalf("hired recursion: %v", err)
 	}
-	if _, err := svc.StartLocal(context.Background(), req, t.TempDir(), "", nil); err == nil || err.Error() != "not-in-zentty" {
+	if _, err := svc.StartLocal(context.Background(), req, t.TempDir(), "", nil); err == nil || err.Error() != "not-in-office" {
 		t.Fatalf("missing identity: %v", err)
 	}
 }

@@ -460,7 +460,7 @@ func TestDeliverCodexUsesScreenCheckedPaneFallback(t *testing.T) {
 		{name: "missing agent tool accepted for Codex footer", screen: "codex-empty-input-codex-footer.txt", emptyTool: true, wantOK: true},
 		{name: "missing agent tool needs positive Codex screen", screen: "codex-generic-empty-input.txt", emptyTool: true, wantReason: "screen-unknown"},
 		{name: "stale permission does not block empty composer", screen: "codex-old-permission-current-empty.txt", wantOK: true},
-		{name: "other agent tool refused", screen: "codex-empty-input.txt", agentTool: "Claude", wantReason: "not-in-zentty"},
+		{name: "other agent tool refused", screen: "codex-empty-input.txt", agentTool: "Claude", wantReason: "not-in-office"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()

@@ -63,7 +63,7 @@ func (s *Server) handlePostHire(w http.ResponseWriter, r *http.Request, body []b
 			payload["detail"] = err.Error()
 		}
 		switch err.Error() {
-		case "agent-unavailable", "zentty-unavailable", "no-focused-worklane", "ambiguous-focused-worklane":
+		case "agent-unavailable", "office-unavailable", "no-focused-worklane", "ambiguous-focused-worklane":
 			status = http.StatusConflict
 		case "worklane-closed", "ambiguous-worklane":
 			status = http.StatusBadRequest

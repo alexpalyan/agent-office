@@ -235,7 +235,7 @@ func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string
 	if cli == "" {
 		cli, err = s.deps.LookPath("zentty")
 		if err != nil {
-			return Started{}, errors.New("zentty-unavailable")
+			return Started{}, errors.New("office-unavailable")
 		}
 	}
 	_ = CleanupHiredRecords(s.homeDir, cli, socket)
@@ -284,7 +284,7 @@ func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []st
 		var err error
 		cli, err = s.deps.LookPath("zentty")
 		if err != nil {
-			return Started{}, errors.New("zentty-unavailable")
+			return Started{}, errors.New("office-unavailable")
 		}
 	}
 	client, err := stateclient.NewWithPort(s.homeDir, s.port, 0)
@@ -306,7 +306,7 @@ func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []st
 		if state.Hired.BootTime == bootTime.Unix() && !processConfirmedDead(state.Hired.AgentPID) {
 			return Started{}, errors.New("already-running")
 		}
-		if err := client.DeleteHired(sourcePaneID); err != nil {
+		if err := closeHiredRecord(s.homeDir, sourcePaneID, "cli", "rehire", client); err != nil {
 			return Started{}, err
 		}
 	}
@@ -636,7 +636,7 @@ func (s *Service) DismissSession(ctx context.Context, sessionID string) error {
 				Pane:     record.PaneID,
 				Worklane: record.WorklaneID,
 				Result:   "dismiss-failed",
-				Reason:   "server-dismiss-zentty-unavailable",
+				Reason:   "server-dismiss-office-unavailable",
 			})
 			return errors.New("dismiss-failed")
 		}
@@ -693,7 +693,7 @@ func focusReason(err error) string {
 	if errors.As(err, &focusErr) {
 		return focusErr.Code
 	}
-	return "zentty-unavailable"
+	return "office-unavailable"
 }
 
 func targetReason(err error) string {
@@ -701,7 +701,7 @@ func targetReason(err error) string {
 	if errors.As(err, &focusErr) {
 		return focusErr.Code
 	}
-	return "zentty-unavailable"
+	return "office-unavailable"
 }
 
 func newLaunchID() (string, error) {

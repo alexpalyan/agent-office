@@ -36,7 +36,7 @@ Output JSON examples:
 Exit codes: 0 event received; 1 error; 2 timeout.
 Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
 unknown-pane, pane-not-in-worklane, own-pane, no-agent, pane-exited, and
-zentty-failed. A pane-id-incomplete error includes the full paneId.
+pane-unavailable. A pane-id-incomplete error includes the full paneId.
 `
 
 const dismissCLIHelpText = `Usage: agent-office dismiss <paneId>
@@ -78,7 +78,7 @@ unknown-pane, pane-not-in-worklane, own-pane, no-agent, hired-cannot-answer,
 pane-exited, prompt-changed, prompt-needs-option, option-takes-no-text,
 bad-option, screen-unknown, empty-text, question-closed, question-not-opened,
 question-not-answered, agent-busy, composer-not-empty, agent-not-started,
-prompt-not-answered, and zentty-failed. A pane-id-incomplete error includes the
+prompt-not-answered, and pane-unavailable. A pane-id-incomplete error includes the
 full paneId.
 Escape stops an agent's turn, but background processes it started can keep running.
 `
@@ -142,7 +142,7 @@ func localCommandContext() (string, string, string, string, string, error) {
 	}
 	cli, err := exec.LookPath("zentty")
 	if err != nil {
-		return "", "", "", "", "", fmt.Errorf("zentty-unavailable")
+		return "", "", "", "", "", fmt.Errorf("office-unavailable")
 	}
 	return pane, token, wl, socket, cli, nil
 }
@@ -381,7 +381,7 @@ func runHiredCLI(args []string) {
 	}
 	cli, err := exec.LookPath("zentty")
 	if err != nil {
-		interactionError(fmt.Errorf("zentty-unavailable"))
+		interactionError(fmt.Errorf("office-unavailable"))
 	}
 	rt := config.LoadRuntime()
 	if err := setClientPaneSource(rt.HomeDir); err != nil {

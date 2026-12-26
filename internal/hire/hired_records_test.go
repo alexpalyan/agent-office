@@ -153,7 +153,7 @@ func TestLoadValidHiredRecordsRequiresLiveSameBootPaneAndRecentRecord(t *testing
 		{name: "valid", record: hiredPaneRecord{Agent: "gemini", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: now}, listOutput: `[ {"id":"` + testHiredPane + `","worklaneID":"` + testHiredWL + `"} ]`, wantValid: true},
 		{name: "different boot", record: hiredPaneRecord{Agent: "gemini", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot.Add(-time.Second), CreatedAt: now}, wantRemove: true},
 		{name: "dead pid", record: hiredPaneRecord{Agent: "gemini", WorklaneID: testHiredWL, PID: 1 << 30, AgentPID: os.Getpid(), BootTime: boot, CreatedAt: now}, wantRemove: true},
-		{name: "pane missing", record: hiredPaneRecord{Agent: "gemini", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: now}, listOutput: `[]`, wantRemove: true},
+		{name: "pane missing but wrapper alive", record: hiredPaneRecord{Agent: "gemini", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: now}, listOutput: `[]`, wantValid: true},
 		{name: "older than seven days", record: hiredPaneRecord{Agent: "gemini", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: now.Add(-hiredRecordTTL - time.Second)}, listOutput: `[]`, wantRemove: true},
 	}
 	for _, tc := range tests {
@@ -210,6 +210,26 @@ func TestReadTargetUsesValidHiredRecordWhenZenttyOmitsAgentTool(t *testing.T) {
 	target, err := readTargetWithHired(context.Background(), cli, "/tmp/hired-records-test.sock", testHiredWL, testHiredPane, home)
 	if err != nil || target.Agent != "claude" {
 		t.Fatalf("target=%#v err=%v, want agent from valid record", target, err)
+	}
+}
+
+func TestReadValidHiredRecordIgnoresMissingPaneListing(t *testing.T) {
+	home := t.TempDir()
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	cli := writeHiredListCLI(t, `[]`)
+	record, ok := readValidHiredRecord(home, cli, "/tmp/hired-records-test.sock", testHiredPane, testHiredWL)
+	if !ok || record.Agent != "claude" {
+		t.Fatalf("record=%#v ok=%t, want live record", record, ok)
+	}
+	client, _ := hiredStateClient(home)
+	if _, err := client.GetHired(testHiredPane); err != nil {
+		t.Fatalf("record was deleted: %v", err)
 	}
 }
 
@@ -339,6 +359,29 @@ func TestListHiredAgentsCleanupRemovesDeadAgentRecord(t *testing.T) {
 	client, _ := hiredStateClient(home)
 	if _, err := client.GetHired(deadPane); err == nil {
 		t.Fatal("dead agent record remains in server after cleanup")
+	}
+	log, err := os.ReadFile(filepath.Join(home, "logs", "control.log"))
+	if err != nil || !strings.Contains(string(log), `"reason":"wrapper-dead"`) || !strings.Contains(string(log), deadPane) {
+		t.Fatalf("dead record close was not logged: %s (err %v)", log, err)
+	}
+}
+
+func TestListHiredAgentsKeepsLiveRecordUnknownWhenPaneListingFails(t *testing.T) {
+	home := t.TempDir()
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: os.Getpid(), AgentPID: os.Getpid(), BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(t.TempDir(), "zentty")
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListHiredAgents(context.Background(), home, cli, "/tmp/zentty.sock", testHiredWL, "")
+	if err != nil || len(got) != 1 || got[0].PaneID != testHiredPane || got[0].State != "unknown" {
+		t.Fatalf("listed agents=%#v err=%v, want live unknown agent", got, err)
 	}
 }
 

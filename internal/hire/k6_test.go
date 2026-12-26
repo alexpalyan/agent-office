@@ -479,8 +479,8 @@ esac
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "message", false, false, home); err == nil || err.Error() != "zentty-failed" {
-		t.Fatalf("RunAnswer error=%v, want zentty-failed", err)
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "gemini", "", 0, "message", false, false, home); err == nil || err.Error() != "pane-unavailable" {
+		t.Fatalf("RunAnswer error=%v, want pane-unavailable", err)
 	}
 	record := readHiredPaneForTest(t, home, k6Pane)
 	if !record.LastAnswerAt.IsZero() {
@@ -520,8 +520,8 @@ esac
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "codex", "", 0, "message", false, false, home); err == nil || err.Error() != "zentty-failed" {
-		t.Fatalf("RunAnswer error=%v, want zentty-failed", err)
+	if _, err := RunAnswer(context.Background(), cli, "/tmp/zentty.sock", k6Worklane, k6Pane, "codex", "", 0, "message", false, false, home); err == nil || err.Error() != "pane-unavailable" {
+		t.Fatalf("RunAnswer error=%v, want pane-unavailable", err)
 	}
 	record := readHiredPaneForTest(t, home, k6Pane)
 	if record.LastAnswerAt.IsZero() {

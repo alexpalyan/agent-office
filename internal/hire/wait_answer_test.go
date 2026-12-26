@@ -1606,6 +1606,36 @@ func TestRunWaitReturnsPaneExitedWhenExitedIsFilteredOut(t *testing.T) {
 	}
 }
 
+func TestRunWaitRetriesTemporaryPaneReadFailure(t *testing.T) {
+	dir := t.TempDir()
+	count := filepath.Join(dir, "count")
+	cli := filepath.Join(dir, "zentty")
+	row := `[{"id":"pn_11111111-1111-1111-1111-111111111111","worklaneID":"wl_11111111-1111-1111-1111-111111111111","controlToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","agentTool":"Codex","agentStatus":"exited"}]`
+	script := "#!/bin/sh\ncase \"$1 $2\" in\n  'list --include-control-token')\n    n=0; test -f " + count + " && n=$(cat " + count + "); n=$((n+1)); echo $n > " + count + "\n    if [ $n -eq 1 ]; then exit 1; fi\n    printf '%s\\n' '" + row + "' ;;\n  'list --json') printf '%s\\n' '[]' ;;\n  *) exit 0 ;;\nesac\n"
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var event string
+	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, 4*time.Second, func(r WaitResult) error { event = r.Event; return nil })
+	if err != nil || event != "exited" {
+		t.Fatalf("RunWait err=%v event=%q, want exited event", err, event)
+	}
+	if raw, err := os.ReadFile(count); err != nil || strings.TrimSpace(string(raw)) != "2" {
+		t.Fatalf("list attempts=%q err=%v, want 2", raw, err)
+	}
+}
+
+func TestRunWaitReturnsPaneUnavailableAfterRepeatedReadFailure(t *testing.T) {
+	cli := filepath.Join(t.TempDir(), "zentty")
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := RunWait(context.Background(), cli, "/tmp/zentty.sock", "wl_11111111-1111-1111-1111-111111111111", "pn_11111111-1111-1111-1111-111111111111", 40, 250*time.Millisecond, func(WaitResult) error { return nil })
+	if err == nil || err.Error() != "pane-unavailable" {
+		t.Fatalf("RunWait err=%v, want pane-unavailable", err)
+	}
+}
+
 func TestPaneResolutionDistinguishesIncompleteUnknownAndExited(t *testing.T) {
 	defer zentty.SetPaneSource(nil)
 	zentty.SetPaneSource(&zentty.PaneSource{Get: func(id string) (zentty.PaneRecord, bool, error) {

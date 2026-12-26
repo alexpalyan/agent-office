@@ -43,20 +43,24 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 		}
 		record := hiredFromState(&value)
 		if !processIsAlive(record.PID) {
-			_ = client.DeleteHired(paneID)
+			_ = closeHiredRecord(homeDir, paneID, "cli", "wrapper-dead", client)
 			continue
 		}
 		boot, bootErr := systemBootTime()
 		if bootErr == nil && record.BootTime.Unix() != boot.Unix() {
-			_ = client.DeleteHired(paneID)
+			_ = closeHiredRecord(homeDir, paneID, "cli", "boot-changed", client)
 			continue
 		}
 		pane, err := readTargetWithHired(ctx, cli, socket, worklaneID, paneID, homeDir)
-		if err != nil || !pane.HiredRecord {
-			continue
+		state := "unknown"
+		if err == nil && pane.HiredRecord {
+			screen, screenErr := readScreen(ctx, cli, socket, worklaneID, paneID, pane.Token, 80)
+			if screenErr == nil {
+				state = resolveHiredAgentState(&pane, screen)
+			}
+		} else {
+			pane = targetPane{ID: paneID, Worklane: worklaneID, HiredRecord: true, Agent: record.Agent}
 		}
-		screen, _ := readScreen(ctx, cli, socket, worklaneID, paneID, pane.Token, 80)
-		state := resolveHiredAgentState(&pane, screen)
 		agent := HiredAgent{PaneID: paneID, Agent: record.Agent, Title: pane.Title, State: state, StartedAt: record.CreatedAt.UTC(), ResumeFailed: record.ResumeFailed}
 		if normalizeAgent(record.Agent) == "codex" {
 			agent.Questions = openCodexQuestions(pane)

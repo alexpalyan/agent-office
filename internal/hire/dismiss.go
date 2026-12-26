@@ -152,7 +152,7 @@ func runDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 	}
 	if _, innerMeta, innerReason, err := runAnswerWithMeta(ctx, cli, socket, worklaneID, paneID, agent, "", 0, exitCommand, false, false, "dismiss", homeDir); err != nil {
 		meta.stateSource = innerMeta.stateSource
-		if err.Error() == "agent-busy" || err.Error() == "zentty-failed" {
+		if err.Error() == "agent-busy" || err.Error() == "pane-unavailable" {
 			if killErr := signalDismissedAgent(ctx, cli, socket, worklaneID, paneID, homeDir, marked.AgentPID); killErr == nil {
 				logAnswerOutcome(meta, dismissSuccessReason(meta, "dismissed-sigterm-after-busy"), nil)
 				return nil
