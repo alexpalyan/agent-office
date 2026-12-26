@@ -24,7 +24,7 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 	if !worklaneRE.MatchString(worklaneID) {
 		return nil, errors.New("no-worklane")
 	}
-	if err := CleanupHiredRecords(homeDir, cli, socket); err != nil {
+	if err := cleanupHiredRecords(homeDir, cli, socket, "cli", "hired"); err != nil {
 		return nil, err
 	}
 	client, err := hiredStateClient(homeDir)
@@ -42,13 +42,13 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 			continue
 		}
 		record := hiredFromState(&value)
-		if !processIsAlive(record.PID) {
-			_ = closeHiredRecord(homeDir, paneID, "cli", "wrapper-dead", client)
+		if !hiredWrapperIsAlive(record) {
+			_ = closeHiredRecord(homeDir, paneID, "cli", "hired", "wrapper-dead", client)
 			continue
 		}
 		boot, bootErr := systemBootTime()
 		if bootErr == nil && record.BootTime.Unix() != boot.Unix() {
-			_ = closeHiredRecord(homeDir, paneID, "cli", "boot-changed", client)
+			_ = closeHiredRecord(homeDir, paneID, "cli", "hired", "boot-changed", client)
 			continue
 		}
 		pane, err := readTargetWithHired(ctx, cli, socket, worklaneID, paneID, homeDir)

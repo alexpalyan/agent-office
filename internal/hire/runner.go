@@ -321,7 +321,7 @@ func runTrackedAgentWithBootTime(homeDir, agent, worklaneID, paneID, program str
 		}
 		if client != nil {
 			if err := client.ReadyLaunch(launchID, paneID); err != nil {
-				_ = closeHiredRecord(homeDir, paneID, "wrapper", "launch-failed")
+				_ = closeHiredRecord(homeDir, paneID, "wrapper", "hire", "launch-failed")
 				_ = client.FailLaunch(launchID)
 				return fmt.Errorf("could not mark launch ready: %w", err)
 			}

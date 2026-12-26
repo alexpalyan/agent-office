@@ -366,6 +366,49 @@ func TestListHiredAgentsCleanupRemovesDeadAgentRecord(t *testing.T) {
 	}
 }
 
+func TestHiredRecordCleanupLogsCallingOperation(t *testing.T) {
+	boot, err := systemBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPID := 1 << 30
+	newHomeWithDeadRecord := func(t *testing.T) string {
+		t.Helper()
+		home := t.TempDir()
+		if err := writeHiredPaneForTest(t, home, testHiredPane, hiredPaneRecord{Agent: "claude", WorklaneID: testHiredWL, PID: deadPID, AgentPID: deadPID, BootTime: boot, CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		return home
+	}
+
+	hiredHome := newHomeWithDeadRecord(t)
+	if _, err := ListHiredAgents(context.Background(), hiredHome, writeHiredListCLI(t, `[]`), "/tmp/hired-records-test.sock", testHiredWL, ""); err != nil {
+		t.Fatal(err)
+	}
+	hiredLog, err := os.ReadFile(filepath.Join(hiredHome, "logs", "control.log"))
+	if err != nil || !strings.Contains(string(hiredLog), `"proc":"cli","op":"hired"`) {
+		t.Fatalf("hired close log=%s err=%v", hiredLog, err)
+	}
+
+	waitHome := newHomeWithDeadRecord(t)
+	cli := fakePaneResolutionCLI(t, `[]`, `[]`)
+	_ = RunWait(context.Background(), cli, "/tmp/hired-records-test.sock", testHiredWL, testHiredPane, 40, time.Second, func(WaitResult) error { return nil }, waitHome)
+	waitLog, err := os.ReadFile(filepath.Join(waitHome, "logs", "control.log"))
+	if err != nil || !strings.Contains(string(waitLog), `"proc":"cli","op":"wait"`) {
+		t.Fatalf("wait close log=%s err=%v", waitLog, err)
+	}
+}
+
+func TestWrapperPIDStartTimeMustPrecedeRecord(t *testing.T) {
+	createdAt := time.UnixMilli(1_800_000_000_000)
+	if !wrapperStartTimeMatches(createdAt, createdAt.UnixMilli(), true) || !wrapperStartTimeMatches(createdAt, 0, false) {
+		t.Fatal("matching or unavailable process start time should remain acceptable")
+	}
+	if wrapperStartTimeMatches(createdAt, createdAt.UnixMilli()+1, true) {
+		t.Fatal("a process started after record creation must be treated as PID reuse")
+	}
+}
+
 func TestListHiredAgentsKeepsLiveRecordUnknownWhenPaneListingFails(t *testing.T) {
 	home := t.TempDir()
 	boot, err := systemBootTime()

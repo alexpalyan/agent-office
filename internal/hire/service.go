@@ -238,7 +238,7 @@ func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string
 			return Started{}, errors.New("office-unavailable")
 		}
 	}
-	_ = CleanupHiredRecords(s.homeDir, cli, socket)
+	_ = cleanupHiredRecords(s.homeDir, cli, socket, "cli", "hire")
 	launch := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: cwd, Title: title, ResumeSessionID: req.ResumeSessionID, ResumeLatest: req.ResumeLatest, CreatedAt: s.deps.Now().UTC()}
 	client, err := stateclient.NewWithPort(s.homeDir, s.port, 0)
 	if err != nil {
@@ -306,7 +306,7 @@ func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []st
 		if state.Hired.BootTime == bootTime.Unix() && !processConfirmedDead(state.Hired.AgentPID) {
 			return Started{}, errors.New("already-running")
 		}
-		if err := closeHiredRecord(s.homeDir, sourcePaneID, "cli", "rehire", client); err != nil {
+		if err := closeHiredRecord(s.homeDir, sourcePaneID, "cli", "rehire", "rehire", client); err != nil {
 			return Started{}, err
 		}
 	}
@@ -533,7 +533,7 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if err != nil {
 		return Started{}, errors.New(targetReason(err))
 	}
-	_ = CleanupHiredRecords(s.homeDir, focus.CLI, focus.Socket)
+	_ = cleanupHiredRecords(s.homeDir, focus.CLI, focus.Socket, "server", "hire")
 	id, err := newLaunchID()
 	if err != nil {
 		return Started{}, errors.New("launch-failed")

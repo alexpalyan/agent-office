@@ -69,14 +69,14 @@ func runDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 		logAnswerOutcome(meta, "dismiss-no-exit-command", outErr)
 		return outErr
 	}
-	marked, ok := setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID, target.AgentPID, true)
+	marked, ok := setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID, target.AgentPID, true, proc, op)
 	if !ok {
 		outErr := errors.New("not-hired")
 		logAnswerOutcome(meta, "dismiss-mark-failed", outErr)
 		return outErr
 	}
 	undoMark := func() {
-		_, _ = setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID, marked.AgentPID, false)
+		_, _ = setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID, marked.AgentPID, false, proc, op)
 	}
 
 	screen, err := readScreen(ctx, cli, socket, worklaneID, paneID, target.Token, 80)
@@ -187,7 +187,11 @@ func dismissSuccessReason(meta *controlLogMeta, cliReason string) string {
 }
 
 func signalDismissedAgent(ctx context.Context, cli, socket, worklaneID, paneID, homeDir string, expectedPID int) error {
-	current, valid := readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID)
+	proc, op := "cli", "dismiss"
+	if meta := controlLogMetaFromContext(ctx); meta != nil {
+		proc, op = meta.proc, meta.op
+	}
+	current, valid := readValidHiredRecordBy(homeDir, cli, socket, paneID, worklaneID, proc, op)
 	if !valid || current.AgentPID != expectedPID || !processIsAlive(current.AgentPID) {
 		if waitDismissed(ctx, cli, socket, worklaneID, paneID, expectedPID, dismissTermGracePeriod) {
 			return nil
