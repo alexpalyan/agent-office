@@ -74,7 +74,7 @@ func TestDeliverAntigravityNeverSendsForNonIdleOrMissingPane(t *testing.T) {
 		{name: "running", tool: "Antigravity", status: "running", present: true, wantReason: "not-idle"},
 		{name: "office says running", officeState: "working", present: true, wantReason: "not-idle"},
 		{name: "missing agentTool", status: "starting", present: true, wantReason: "not-idle"},
-		{name: "missing pane", present: false, wantReason: "not-in-zentty"},
+		{name: "missing pane", present: false, wantReason: "not-in-office"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,8 +126,8 @@ func TestInterruptUsesFreshPaneAndOnlySendsEscapeWhenRunning(t *testing.T) {
 		{name: "idle", tool: "Antigravity", status: "idle", agentTool: "Antigravity", present: true, wantReason: "already-idle"},
 		{name: "starting", tool: "Claude", status: "starting", agentTool: "Claude", present: true, wantReason: "not-running"},
 		{name: "office state fallback", status: "", present: true, wantSend: true},
-		{name: "foreign tool", tool: "Claude", status: "running", agentTool: "Codex", present: true, wantReason: "not-in-zentty"},
-		{name: "missing pane", present: false, wantReason: "zentty-failed"},
+		{name: "foreign tool", tool: "Claude", status: "running", agentTool: "Codex", present: true, wantReason: "not-in-office"},
+		{name: "missing pane", present: false, wantReason: "pane-unavailable"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

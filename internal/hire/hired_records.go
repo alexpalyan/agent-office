@@ -1,8 +1,6 @@
 package hire
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,16 +11,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alexpalyan/agent-office/internal/state"
 	"github.com/alexpalyan/agent-office/internal/stateclient"
 	"github.com/alexpalyan/agent-office/internal/statedb"
 	"github.com/alexpalyan/agent-office/internal/transcript"
-	"github.com/alexpalyan/agent-office/internal/zentty"
 )
 
 const hiredRecordTTL = 7 * 24 * time.Hour
 
 var bootTimeSecondsPattern = regexp.MustCompile(`\bsec\s*=\s*(\d+)`)
 var systemBootTime = readSystemBootTime
+var processStartTimeMs = state.ProcessStartTimeMs
 
 type hiredPaneRecord struct {
 	LaunchID          string    `json:"launchId,omitempty"`
@@ -98,11 +97,36 @@ func deleteHiredRecord(homeDir, paneID string) error {
 	if err != nil {
 		return err
 	}
-	return c.DeleteHired(paneID)
+	reason := "wrapper-exited"
+	if hiredPaneMarkedDismissing(homeDir, paneID) {
+		reason = "dismiss"
+	}
+	return closeHiredRecord(homeDir, paneID, "wrapper", "agent", reason, c)
 }
 
-func setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID string, expectedAgentPID int, dismissing bool) (hiredPaneRecord, bool) {
-	record, ok := readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID)
+func closeHiredRecord(homeDir, paneID, proc, op, reason string, clients ...*stateclient.Client) error {
+	var client *stateclient.Client
+	if len(clients) > 0 {
+		client = clients[0]
+	} else {
+		var err error
+		client, err = hiredStateClient(homeDir)
+		if err != nil {
+			return err
+		}
+	}
+	err := client.DeleteHired(paneID)
+	result := "hired-closed"
+	if err != nil {
+		result = "hired-close-failed"
+	}
+	writeControlLog(homeDir, controlLogEntry{Proc: proc, Op: op, Pane: paneID, Result: result, Reason: reason})
+	return err
+}
+
+func setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID string, expectedAgentPID int, dismissing bool, callers ...string) (hiredPaneRecord, bool) {
+	proc, op := callerFields(callers)
+	record, ok := readValidHiredRecordBy(homeDir, cli, socket, paneID, worklaneID, proc, op)
 	if !ok || (expectedAgentPID > 1 && record.AgentPID != expectedAgentPID) {
 		return hiredPaneRecord{}, false
 	}
@@ -120,8 +144,9 @@ func setHiredPaneDismissing(homeDir, cli, socket, paneID, worklaneID string, exp
 	return record, true
 }
 
-func setHiredPaneLastAnswer(homeDir, cli, socket, paneID, worklaneID string, expectedAgentPID int, at time.Time) bool {
-	record, ok := readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID)
+func setHiredPaneLastAnswer(homeDir, cli, socket, paneID, worklaneID string, expectedAgentPID int, at time.Time, callers ...string) bool {
+	proc, op := callerFields(callers)
+	record, ok := readValidHiredRecordBy(homeDir, cli, socket, paneID, worklaneID, proc, op)
 	if !ok || record.AgentPID != expectedAgentPID {
 		return false
 	}
@@ -176,13 +201,18 @@ func UpdateHiredTranscriptPath(homeDir, paneID, path string) bool {
 }
 
 // CleanupHiredRecords removes records that can be proven stale. A record is
-// returned as usable only after the current boot, process, and pane checks pass.
+// returned as usable only after the current boot and process checks pass.
 func CleanupHiredRecords(homeDir, cli, socket string) error {
-	_, err := loadValidHiredRecords(homeDir, cli, socket, time.Now().UTC())
+	return cleanupHiredRecords(homeDir, cli, socket, "cli", "cleanup")
+}
+
+func cleanupHiredRecords(homeDir, cli, socket, proc, op string) error {
+	_, err := loadValidHiredRecords(homeDir, cli, socket, time.Now().UTC(), proc, op)
 	return err
 }
 
-func loadValidHiredRecords(homeDir, cli, socket string, now time.Time) (map[string]hiredPaneRecord, error) {
+func loadValidHiredRecords(homeDir, cli, socket string, now time.Time, callers ...string) (map[string]hiredPaneRecord, error) {
+	proc, op := callerFields(callers)
 	valid := make(map[string]hiredPaneRecord)
 	if homeDir == "" {
 		return valid, nil
@@ -196,45 +226,57 @@ func loadValidHiredRecords(homeDir, cli, socket string, now time.Time) (map[stri
 		return valid, err
 	}
 	bootTime, bootErr := systemBootTime()
-	paneCache := make(map[string]map[string]bool)
-	checkedWorklanes := make(map[string]bool)
 	for _, stored := range records {
 		paneID := stored.PaneID
 		record := hiredFromState(&stored)
 		if !paneIDRE.MatchString(paneID) || !validHiredRecordFields(paneID, record, now) {
-			_ = client.DeleteHired(paneID)
+			reason := "invalid"
+			if !record.CreatedAt.IsZero() && (now.Before(record.CreatedAt) || now.Sub(record.CreatedAt) > hiredRecordTTL) {
+				reason = "ttl"
+			}
+			_ = closeHiredRecord(homeDir, paneID, proc, op, reason, client)
 			continue
 		}
-		if !processIsAlive(record.PID) {
-			_ = client.DeleteHired(paneID)
+		if !hiredWrapperIsAlive(record) {
+			_ = closeHiredRecord(homeDir, paneID, proc, op, "wrapper-dead", client)
 			continue
 		}
 		if bootErr != nil {
 			continue
 		}
 		if record.BootTime.Unix() != bootTime.Unix() {
-			_ = client.DeleteHired(paneID)
-			continue
-		}
-		if !checkedWorklanes[record.WorklaneID] {
-			checkedWorklanes[record.WorklaneID] = true
-			if cli != "" {
-				paneCache[record.WorklaneID], _ = listWorklanePaneIDs(context.Background(), cli, socket, record.WorklaneID)
-			}
-		}
-		panes, listed := paneCache[record.WorklaneID]
-		if !listed {
-			// Zentty could not confirm presence, so the record is unusable. Keep it
-			// until a successful listing can prove it stale.
-			continue
-		}
-		if !panes[paneID] {
-			_ = client.DeleteHired(paneID)
+			_ = closeHiredRecord(homeDir, paneID, proc, op, "boot-changed", client)
 			continue
 		}
 		valid[paneID] = record
 	}
 	return valid, nil
+}
+
+func callerFields(callers []string) (proc, op string) {
+	proc, op = "cli", "cleanup"
+	if len(callers) > 0 && callers[0] != "" {
+		proc = callers[0]
+	}
+	if len(callers) > 1 && callers[1] != "" {
+		op = callers[1]
+	}
+	return proc, op
+}
+
+func hiredWrapperIsAlive(record hiredPaneRecord) bool {
+	if !processIsAlive(record.PID) {
+		return false
+	}
+	if record.CreatedAt.IsZero() {
+		return true
+	}
+	started, known := processStartTimeMs(record.PID)
+	return wrapperStartTimeMatches(record.CreatedAt, started, known)
+}
+
+func wrapperStartTimeMatches(createdAt time.Time, startedAtMs int64, known bool) bool {
+	return !known || startedAtMs <= createdAt.UnixMilli()
 }
 
 func validHiredRecordMetadata(paneID string, record hiredPaneRecord, now, bootTime time.Time, haveBootTime bool) bool {
@@ -255,6 +297,10 @@ func validHiredRecordFields(paneID string, record hiredPaneRecord, now time.Time
 }
 
 func readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID string) (hiredPaneRecord, bool) {
+	return readValidHiredRecordBy(homeDir, cli, socket, paneID, worklaneID, "cli", "read-hired")
+}
+
+func readValidHiredRecordBy(homeDir, cli, socket, paneID, worklaneID, proc, op string) (hiredPaneRecord, bool) {
 	if homeDir == "" || !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(worklaneID) {
 		return hiredPaneRecord{}, false
 	}
@@ -282,47 +328,23 @@ func readValidHiredRecord(homeDir, cli, socket, paneID, worklaneID string) (hire
 	if err != nil {
 		return hiredPaneRecord{}, false
 	}
-	if !validHiredRecordMetadata(paneID, record, time.Now().UTC(), bootTime, true) || !processIsAlive(record.PID) {
-		_ = client.DeleteHired(paneID)
-		return hiredPaneRecord{}, false
-	}
-	panes, err := listWorklanePaneIDs(context.Background(), cli, socket, worklaneID)
-	if err != nil {
-		return hiredPaneRecord{}, false
-	}
-	if !panes[paneID] {
-		_ = client.DeleteHired(paneID)
+	if !validHiredRecordMetadata(paneID, record, time.Now().UTC(), bootTime, true) || !hiredWrapperIsAlive(record) {
+		reason := "invalid"
+		if !hiredWrapperIsAlive(record) {
+			reason = "wrapper-dead"
+		} else if record.BootTime.Unix() != bootTime.Unix() {
+			reason = "boot-changed"
+		} else if !nowWithinTTL(record, time.Now().UTC()) {
+			reason = "ttl"
+		}
+		_ = closeHiredRecord(homeDir, paneID, proc, op, reason, client)
 		return hiredPaneRecord{}, false
 	}
 	return record, true
 }
 
-func listWorklanePaneIDs(parent context.Context, cli, socket, worklaneID string) (map[string]bool, error) {
-	if cli == "" || !worklaneRE.MatchString(worklaneID) {
-		return nil, errors.New("invalid Zentty listing request")
-	}
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, cli, "list", "--json", "--worklane-id", worklaneID, "panes")
-	cmd.Env = zentty.CommandEnv(socket)
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-	var rows []struct {
-		ID       string `json:"id"`
-		Worklane string `json:"worklaneID"`
-	}
-	if err := json.Unmarshal(output, &rows); err != nil {
-		return nil, err
-	}
-	panes := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		if row.ID != "" && row.Worklane == worklaneID {
-			panes[row.ID] = true
-		}
-	}
-	return panes, nil
+func nowWithinTTL(record hiredPaneRecord, now time.Time) bool {
+	return !record.CreatedAt.IsZero() && !now.Before(record.CreatedAt) && now.Sub(record.CreatedAt) <= hiredRecordTTL
 }
 
 func processIsAlive(pid int) bool {

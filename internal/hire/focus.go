@@ -73,7 +73,7 @@ func FindFocusedWorklane(ctx context.Context, officeHome string, lookPath func(s
 		}
 	}
 	if len(bySocket) == 0 {
-		return Focus{}, &FocusError{Code: "zentty-unavailable"}
+		return Focus{}, &FocusError{Code: "office-unavailable"}
 	}
 
 	type candidate struct {
@@ -111,14 +111,14 @@ func FindFocusedWorklane(ctx context.Context, officeHome string, lookPath func(s
 		if answered {
 			return Focus{}, &FocusError{Code: "no-focused-worklane"}
 		}
-		return Focus{}, &FocusError{Code: "zentty-unavailable"}
+		return Focus{}, &FocusError{Code: "office-unavailable"}
 	}
 
 	selected := focused[0]
 	selected.focus.CLI = selected.cli
 	panes, err := listPanes(ctx, selected.cli, selected.focus.Socket, selected.focus.WorklaneID)
 	if err != nil {
-		return Focus{}, &FocusError{Code: "zentty-unavailable"}
+		return Focus{}, &FocusError{Code: "office-unavailable"}
 	}
 	for _, pane := range panes {
 		if pane.ID == selected.focus.PaneID && pane.WorklaneID == selected.focus.WorklaneID && pane.IsFocused && tokenRE.MatchString(pane.ControlToken) {
@@ -129,7 +129,7 @@ func FindFocusedWorklane(ctx context.Context, officeHome string, lookPath func(s
 		}
 	}
 	if selected.focus.PaneToken == "" {
-		return Focus{}, &FocusError{Code: "zentty-unavailable"}
+		return Focus{}, &FocusError{Code: "office-unavailable"}
 	}
 	return selected.focus, nil
 }
@@ -146,7 +146,7 @@ func FindWorklane(ctx context.Context, officeHome, worklaneID string, lookPath f
 	}
 	bySocket := zentty.DiscoverSocketCLIs(officeHome, lookPath)
 	if len(bySocket) == 0 {
-		return Focus{}, &FocusError{Code: "zentty-unavailable"}
+		return Focus{}, &FocusError{Code: "office-unavailable"}
 	}
 	var found *Focus
 	answered := false
@@ -198,7 +198,7 @@ func FindWorklane(ctx context.Context, officeHome, worklaneID string, lookPath f
 		return *found, nil
 	}
 	if !answered {
-		return Focus{}, &FocusError{Code: "zentty-unavailable"}
+		return Focus{}, &FocusError{Code: "office-unavailable"}
 	}
 	return Focus{}, &FocusError{Code: "worklane-closed"}
 }
@@ -252,7 +252,7 @@ func socketExists(path string) bool {
 // launch can issue a split command.
 func ValidateLocalIdentity(paneID, paneToken, worklaneID, socket string) error {
 	if !paneIDRE.MatchString(paneID) || !tokenRE.MatchString(paneToken) || !worklaneRE.MatchString(worklaneID) || !socketExists(socket) {
-		return errors.New("not-in-zentty")
+		return errors.New("not-in-office")
 	}
 	return nil
 }

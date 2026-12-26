@@ -84,7 +84,7 @@ func Interrupt(parent context.Context, req Request) Result {
 		return Result{Reason: "unsupported-tool"}
 	}
 	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, wantTool) {
-		return Result{Reason: "not-in-zentty"}
+		return Result{Reason: "not-in-office"}
 	}
 	switch effectiveAgentStatus(target, req) {
 	case "idle":
@@ -113,7 +113,7 @@ func Interrupt(parent context.Context, req Request) Result {
 		if ctx.Err() != nil {
 			return Result{Reason: "timeout"}
 		}
-		return Result{Reason: "zentty-failed"}
+		return Result{Reason: "pane-unavailable"}
 	}
 	return Result{OK: true}
 }
@@ -131,11 +131,11 @@ func SteerCodexDuringTurn(parent context.Context, sessionID, text string) Result
 		return result
 	}
 	if !matchesZenttyTool(target.AgentTool, "Codex") {
-		return Result{Reason: "not-in-zentty"}
+		return Result{Reason: "not-in-office"}
 	}
 	screen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return codexScreenFailure(parent, "zentty-failed")
+		return codexScreenFailure(parent, "pane-unavailable")
 	}
 	if parent.Err() != nil {
 		return Result{Reason: "timeout"}
@@ -153,7 +153,7 @@ func SteerCodexDuringTurn(parent context.Context, sessionID, text string) Result
 		if ctx.Err() != nil {
 			return Result{Reason: "timeout"}
 		}
-		return Result{Reason: "zentty-failed"}
+		return Result{Reason: "pane-unavailable"}
 	}
 	time.Sleep(300 * time.Millisecond)
 	updatedScreen, err := readCodexScreen(parent, cli, record)
@@ -228,14 +228,14 @@ func findZenttyPane(parent context.Context, req Request) (zentty.PaneRecord, *pa
 		return zentty.PaneRecord{}, nil, "", Result{Reason: lookupErr.Error()}
 	}
 	if !ok || record.Tool != req.Tool || record.WorklaneID == "" {
-		return zentty.PaneRecord{}, nil, "", Result{Reason: "not-in-zentty"}
+		return zentty.PaneRecord{}, nil, "", Result{Reason: "not-in-office"}
 	}
 	cli := record.CLI
 	if cli == "" {
 		cli = zentty.DefaultCLIPath
 	}
 	if !filepath.IsAbs(cli) || filepath.Base(cli) != "zentty" {
-		return zentty.PaneRecord{}, nil, "", Result{Reason: "zentty-unavailable"}
+		return zentty.PaneRecord{}, nil, "", Result{Reason: "office-unavailable"}
 	}
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
@@ -246,7 +246,7 @@ func findZenttyPane(parent context.Context, req Request) (zentty.PaneRecord, *pa
 		if ctx.Err() != nil {
 			return zentty.PaneRecord{}, nil, "", Result{Reason: "timeout"}
 		}
-		return zentty.PaneRecord{}, nil, "", Result{Reason: "zentty-failed"}
+		return zentty.PaneRecord{}, nil, "", Result{Reason: "pane-unavailable"}
 	}
 	var panes []paneStatus
 	if json.Unmarshal(output, &panes) != nil {
@@ -254,7 +254,7 @@ func findZenttyPane(parent context.Context, req Request) (zentty.PaneRecord, *pa
 			Panes []paneStatus `json:"panes"`
 		}
 		if json.Unmarshal(output, &envelope) != nil || envelope.Panes == nil {
-			return zentty.PaneRecord{}, nil, "", Result{Reason: "zentty-failed"}
+			return zentty.PaneRecord{}, nil, "", Result{Reason: "pane-unavailable"}
 		}
 		panes = envelope.Panes
 	}
@@ -263,7 +263,7 @@ func findZenttyPane(parent context.Context, req Request) (zentty.PaneRecord, *pa
 			return record, &panes[i], cli, Result{OK: true}
 		}
 	}
-	return zentty.PaneRecord{}, nil, "", Result{Reason: "not-in-zentty"}
+	return zentty.PaneRecord{}, nil, "", Result{Reason: "not-in-office"}
 }
 
 func deliverCodex(ctx context.Context, req Request) Result {
@@ -373,11 +373,11 @@ func deliverCodexToPane(parent context.Context, req Request) Result {
 		return result
 	}
 	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Codex") {
-		return Result{Reason: "not-in-zentty"}
+		return Result{Reason: "not-in-office"}
 	}
 	screen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return codexScreenFailure(parent, "zentty-failed")
+		return codexScreenFailure(parent, "pane-unavailable")
 	}
 	if parent.Err() != nil {
 		return Result{Reason: "timeout"}
@@ -395,12 +395,12 @@ func deliverCodexToPane(parent context.Context, req Request) Result {
 		if ctx.Err() != nil {
 			return Result{Reason: "timeout"}
 		}
-		return Result{Reason: "zentty-failed"}
+		return Result{Reason: "pane-unavailable"}
 	}
 	time.Sleep(300 * time.Millisecond)
 	updatedScreen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
-		return codexScreenFailure(parent, "zentty-failed")
+		return codexScreenFailure(parent, "pane-unavailable")
 	}
 	if parent.Err() != nil {
 		return Result{Reason: "timeout"}
@@ -417,7 +417,7 @@ func deliverCodexToPane(parent context.Context, req Request) Result {
 		if enterCtx.Err() != nil {
 			return Result{Reason: "timeout"}
 		}
-		return Result{Reason: "zentty-failed"}
+		return Result{Reason: "pane-unavailable"}
 	}
 	return Result{OK: true}
 }
@@ -456,7 +456,7 @@ func InspectCodexMenu(parent context.Context, sessionID string, office Request) 
 		return nil, result
 	}
 	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Codex") {
-		return nil, Result{Reason: "not-in-zentty"}
+		return nil, Result{Reason: "not-in-office"}
 	}
 	if target.AgentStatus != "" && target.AgentStatus != "needs-input" {
 		return nil, Result{Reason: "not-needs-input"}
@@ -488,7 +488,7 @@ func AnswerCodexMenu(parent context.Context, sessionID string, expected ScreenMe
 		return result
 	}
 	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Codex") {
-		return Result{Reason: "not-in-zentty"}
+		return Result{Reason: "not-in-office"}
 	}
 	screen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
@@ -600,7 +600,7 @@ func sendCodexMenuKey(parent context.Context, cli string, record zentty.PaneReco
 		if ctx.Err() != nil {
 			return Result{Reason: "timeout"}
 		}
-		return Result{Reason: "zentty-failed"}
+		return Result{Reason: "pane-unavailable"}
 	}
 	return Result{OK: true}
 }
@@ -637,7 +637,7 @@ func deliverAntigravity(parent context.Context, req Request) Result {
 		if strings.Contains(lower, "mid-turn") || strings.Contains(lower, "approval") || strings.Contains(lower, "decision") || strings.Contains(lower, "sign-in") {
 			return Result{Reason: "not-idle"}
 		}
-		return Result{Reason: "zentty-failed"}
+		return Result{Reason: "pane-unavailable"}
 	}
 	return Result{OK: true}
 }

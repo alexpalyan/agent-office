@@ -168,7 +168,7 @@ func InspectAgyMenu(parent context.Context, sessionID string) (*ScreenMenu, Resu
 		return nil, result
 	}
 	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Antigravity") {
-		return nil, Result{Reason: "not-in-zentty"}
+		return nil, Result{Reason: "not-in-office"}
 	}
 	if target.AgentStatus != "needs-input" && target.AgentStatus != "running" {
 		return nil, Result{Reason: "not-needs-input"}
@@ -195,7 +195,7 @@ func AnswerAgyMenu(parent context.Context, sessionID string, expected ScreenMenu
 		return result
 	}
 	if target.AgentTool != "" && !matchesZenttyTool(target.AgentTool, "Antigravity") {
-		return Result{Reason: "not-in-zentty"}
+		return Result{Reason: "not-in-office"}
 	}
 	screen, err := readCodexScreen(parent, cli, record)
 	if err != nil {
@@ -278,7 +278,7 @@ func sendScreenMenuKey(parent context.Context, cli string, record zentty.PaneRec
 		if ctx.Err() != nil {
 			return Result{Reason: "timeout"}
 		}
-		return Result{Reason: "zentty-failed"}
+		return Result{Reason: "pane-unavailable"}
 	}
 	return Result{OK: true}
 }

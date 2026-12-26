@@ -97,7 +97,7 @@ func RunLocal(homeDir, launchID string) error {
 
 func renameOwnPane(title string) error {
 	if !paneIDRE.MatchString(os.Getenv("ZENTTY_PANE_ID")) || !tokenRE.MatchString(os.Getenv("ZENTTY_PANE_TOKEN")) {
-		return errors.New("missing Zentty pane identity")
+		return errors.New("missing office pane identity")
 	}
 	cli := os.Getenv("ZENTTY_CLI_BIN")
 	if cli == "" {
@@ -321,7 +321,7 @@ func runTrackedAgentWithBootTime(homeDir, agent, worklaneID, paneID, program str
 		}
 		if client != nil {
 			if err := client.ReadyLaunch(launchID, paneID); err != nil {
-				_ = deleteHiredRecord(homeDir, paneID)
+				_ = closeHiredRecord(homeDir, paneID, "wrapper", "hire", "launch-failed")
 				_ = client.FailLaunch(launchID)
 				return fmt.Errorf("could not mark launch ready: %w", err)
 			}
@@ -417,14 +417,14 @@ func runAgentLifecycle(program string, args, env []string, onStarted func(int) e
 func closeOwnPane() error {
 	paneID, token, worklaneID := os.Getenv("ZENTTY_PANE_ID"), os.Getenv("ZENTTY_PANE_TOKEN"), os.Getenv("ZENTTY_WORKLANE_ID")
 	if !paneIDRE.MatchString(paneID) || !worklaneRE.MatchString(worklaneID) || !tokenRE.MatchString(token) {
-		return errors.New("missing Zentty pane credentials")
+		return errors.New("missing office pane credentials")
 	}
 	cli := os.Getenv("ZENTTY_CLI_BIN")
 	if cli == "" {
 		var err error
 		cli, err = exec.LookPath("zentty")
 		if err != nil {
-			return errors.New("zentty executable is unavailable")
+			return errors.New("office-unavailable")
 		}
 	}
 	cmd := exec.Command(cli, "pane", "close", "--pane-id", paneID, "--worklane-id", worklaneID, "--pane-token", token)

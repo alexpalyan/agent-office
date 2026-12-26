@@ -24,7 +24,7 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 	if !worklaneRE.MatchString(worklaneID) {
 		return nil, errors.New("no-worklane")
 	}
-	if err := CleanupHiredRecords(homeDir, cli, socket); err != nil {
+	if err := cleanupHiredRecords(homeDir, cli, socket, "cli", "hired"); err != nil {
 		return nil, err
 	}
 	client, err := hiredStateClient(homeDir)
@@ -42,21 +42,25 @@ func ListHiredAgents(ctx context.Context, homeDir, cli, socket, worklaneID, ownP
 			continue
 		}
 		record := hiredFromState(&value)
-		if !processIsAlive(record.PID) {
-			_ = client.DeleteHired(paneID)
+		if !hiredWrapperIsAlive(record) {
+			_ = closeHiredRecord(homeDir, paneID, "cli", "hired", "wrapper-dead", client)
 			continue
 		}
 		boot, bootErr := systemBootTime()
 		if bootErr == nil && record.BootTime.Unix() != boot.Unix() {
-			_ = client.DeleteHired(paneID)
+			_ = closeHiredRecord(homeDir, paneID, "cli", "hired", "boot-changed", client)
 			continue
 		}
 		pane, err := readTargetWithHired(ctx, cli, socket, worklaneID, paneID, homeDir)
-		if err != nil || !pane.HiredRecord {
-			continue
+		state := "unknown"
+		if err == nil && pane.HiredRecord {
+			screen, screenErr := readScreen(ctx, cli, socket, worklaneID, paneID, pane.Token, 80)
+			if screenErr == nil {
+				state = resolveHiredAgentState(&pane, screen)
+			}
+		} else {
+			pane = targetPane{ID: paneID, Worklane: worklaneID, HiredRecord: true, Agent: record.Agent}
 		}
-		screen, _ := readScreen(ctx, cli, socket, worklaneID, paneID, pane.Token, 80)
-		state := resolveHiredAgentState(&pane, screen)
 		agent := HiredAgent{PaneID: paneID, Agent: record.Agent, Title: pane.Title, State: state, StartedAt: record.CreatedAt.UTC(), ResumeFailed: record.ResumeFailed}
 		if normalizeAgent(record.Agent) == "codex" {
 			agent.Questions = openCodexQuestions(pane)
