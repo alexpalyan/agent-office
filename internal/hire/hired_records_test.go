@@ -386,7 +386,7 @@ func TestHiredRecordCleanupLogsCallingOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	hiredLog, err := os.ReadFile(filepath.Join(hiredHome, "logs", "control.log"))
-	if err != nil || !strings.Contains(string(hiredLog), `"proc":"cli","op":"hired"`) {
+	if err != nil || !strings.Contains(string(hiredLog), `"proc":"cli","op":"hired"`) || !strings.Contains(string(hiredLog), `"result":"hired-closed"`) {
 		t.Fatalf("hired close log=%s err=%v", hiredLog, err)
 	}
 
@@ -394,7 +394,7 @@ func TestHiredRecordCleanupLogsCallingOperation(t *testing.T) {
 	cli := fakePaneResolutionCLI(t, `[]`, `[]`)
 	_ = RunWait(context.Background(), cli, "/tmp/hired-records-test.sock", testHiredWL, testHiredPane, 40, time.Second, func(WaitResult) error { return nil }, waitHome)
 	waitLog, err := os.ReadFile(filepath.Join(waitHome, "logs", "control.log"))
-	if err != nil || !strings.Contains(string(waitLog), `"proc":"cli","op":"wait"`) {
+	if err != nil || !strings.Contains(string(waitLog), `"proc":"cli","op":"wait"`) || !strings.Contains(string(waitLog), `"result":"hired-closed"`) {
 		t.Fatalf("wait close log=%s err=%v", waitLog, err)
 	}
 }

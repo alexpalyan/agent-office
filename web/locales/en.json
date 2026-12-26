@@ -34,7 +34,7 @@
         "unknown-model": "Choose a listed model.",
         "unknown-effort": "Choose a listed reasoning level.",
         "unknown-role": "Choose a listed role.",
-        "zentty-unavailable": "Zentty is unavailable.",
+        "office-unavailable": "Zentty is unavailable.",
         "no-focused-worklane": "Focus a Zentty room, then try again.",
         "ambiguous-focused-worklane": "More than one Zentty room is focused. Focus one room and try again.",
         "split-failed": "Could not open an agent panel.",
@@ -635,7 +635,8 @@
       "stopErrors": {
         "no-channel": "No stop channel is available for this session.",
         "not-running": "This agent is not running now.",
-        "not-in-zentty": "This session is no longer in Zentty.",
+        "not-in-office": "This session is no longer in Zentty.",
+        "pane-unavailable": "The pane is temporarily unavailable.",
         "companion-offline": "The agent's companion is offline.",
         "generic": "Could not stop this agent."
       },

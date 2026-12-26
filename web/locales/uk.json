@@ -35,7 +35,7 @@
         "unknown-model": "Оберіть модель зі списку.",
         "unknown-effort": "Оберіть рівень міркування зі списку.",
         "unknown-role": "Оберіть роль зі списку.",
-        "zentty-unavailable": "Zentty недоступний.",
+        "office-unavailable": "Zentty недоступний.",
         "no-focused-worklane": "Активуйте кімнату Zentty й повторіть спробу.",
         "ambiguous-focused-worklane": "Активно кілька кімнат Zentty. Залиште активною одну й повторіть спробу.",
         "split-failed": "Не вдалося відкрити панель агента.",
@@ -668,7 +668,8 @@
       "stopErrors": {
         "no-channel": "Для цієї сесії немає доступного каналу зупинки.",
         "not-running": "Агент зараз не працює.",
-        "not-in-zentty": "Цієї сесії вже немає в Zentty.",
+        "not-in-office": "Цієї сесії вже немає в Zentty.",
+        "pane-unavailable": "Панель тимчасово недоступна.",
         "companion-offline": "Зв'язок з агентом недоступний.",
         "generic": "Не вдалося зупинити агента."
       },

@@ -116,9 +116,9 @@ func closeHiredRecord(homeDir, paneID, proc, op, reason string, clients ...*stat
 		}
 	}
 	err := client.DeleteHired(paneID)
-	result := "closed"
+	result := "hired-closed"
 	if err != nil {
-		result = "close-failed"
+		result = "hired-close-failed"
 	}
 	writeControlLog(homeDir, controlLogEntry{Proc: proc, Op: op, Pane: paneID, Result: result, Reason: reason})
 	return err
