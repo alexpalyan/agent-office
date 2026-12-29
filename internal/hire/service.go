@@ -216,6 +216,9 @@ func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string
 	if err != nil {
 		return Started{}, err
 	}
+	if err := checkCodexResumeLock(s.homeDir, req, env, "hire"); err != nil {
+		return Started{}, err
+	}
 	if envValue(env, "AGENT_OFFICE_HIRED") == "1" {
 		return Started{}, errors.New("hired-cannot-hire")
 	}
@@ -299,6 +302,7 @@ func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []st
 		return Started{}, err
 	}
 	bootTime, bootErr := systemBootTime()
+	closeOldRecord := false
 	if state.Hired.EndedAt == nil {
 		if bootErr != nil || state.Hired.BootTime <= 0 {
 			return Started{}, errors.New("already-running")
@@ -306,9 +310,7 @@ func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []st
 		if state.Hired.BootTime == bootTime.Unix() && !processConfirmedDead(state.Hired.AgentPID) {
 			return Started{}, errors.New("already-running")
 		}
-		if err := closeHiredRecord(s.homeDir, sourcePaneID, "cli", "rehire", "rehire", client); err != nil {
-			return Started{}, err
-		}
+		closeOldRecord = true
 	}
 	if state.Hired.SessionID == "" {
 		return Started{}, errors.New("unknown-session")
@@ -324,6 +326,9 @@ func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []st
 	launch.Task = ""
 	launch.ResumeLatest = false
 	launch.ResumeSessionID = sessionID
+	if err := checkCodexResumeLock(s.homeDir, Request{Agent: launch.Agent, ResumeSessionID: launch.ResumeSessionID}, env, "rehire"); err != nil {
+		return Started{}, err
+	}
 	if launch.CWD == "" {
 		launch.CWD, err = ResolveResumeSession(launch.Agent, sessionID)
 		if err != nil {
@@ -336,6 +341,11 @@ func (s *Service) RehireLocal(ctx context.Context, sourcePaneID string, env []st
 	}
 	if launch.Title, err = ValidateTitle(launch.Title); err != nil {
 		return Started{}, errors.New("invalid-title")
+	}
+	if closeOldRecord {
+		if err := closeHiredRecord(s.homeDir, sourcePaneID, "cli", "rehire", "rehire", client); err != nil {
+			return Started{}, err
+		}
 	}
 	return s.startLocalLaunch(ctx, client, launch, paneID, paneToken, worklaneID, socket, cli)
 }
@@ -517,6 +527,9 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if err != nil {
 		return Started{}, err
 	}
+	if err := checkCodexResumeLock(s.homeDir, req, os.Environ(), "server-hire"); err != nil {
+		return Started{}, err
+	}
 	var focus Focus
 	if req.WorklaneID == "" || !worklaneRE.MatchString(req.WorklaneID) {
 		err = errors.New("worklane-closed")
@@ -541,7 +554,7 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if s.binary == "" {
 		return Started{}, errors.New("launch-failed")
 	}
-	data := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: req.CWD, Title: req.Title, CreatedAt: s.deps.Now().UTC()}
+	data := launchFile{Agent: req.Agent, BinaryPath: spec.launchBinary, Model: model.ID, Effort: req.Effort, Role: selected.Prompt, AgentArgs: append([]string(nil), selected.Args[req.Agent]...), Task: req.Task, CWD: req.CWD, Title: req.Title, ResumeSessionID: req.ResumeSessionID, ResumeLatest: req.ResumeLatest, CreatedAt: s.deps.Now().UTC()}
 	if data.CWD == "" {
 		data.CWD = focus.CWD
 	}

@@ -14,6 +14,7 @@ const (
 	CodexScreenRunning       CodexScreenKind = "running"
 	CodexScreenPermission    CodexScreenKind = "permission-menu"
 	CodexScreenComputerUse   CodexScreenKind = "computer-use-menu"
+	CodexScreenSessionLocked CodexScreenKind = "session-locked-menu"
 	CodexScreenInterrupted   CodexScreenKind = "interrupted"
 )
 
@@ -63,6 +64,9 @@ func ParseCodexScreen(text string) CodexScreen {
 
 	// A menu above the current composer belongs to history, not the active screen.
 	menuIndex, menuKind := codexMenuIndex(lowerLines)
+	if menuIndex >= 0 && menuKind == CodexScreenSessionLocked {
+		return CodexScreen{Kind: menuKind}
+	}
 	composerIndex, _, _, _ := parseCodexComposer(visible, 0)
 	if menuIndex >= 0 && (composerIndex < 0 || menuIndex > composerIndex) {
 		return CodexScreen{Kind: menuKind}
@@ -148,6 +152,24 @@ func normalizeComposerText(value string) string { return strings.Join(strings.Fi
 
 // ParseCodexMenu recognizes only active menus in the lower screen region.
 func ParseCodexMenu(text string) *ScreenMenu {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	visible := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			visible = append(visible, line)
+		}
+	}
+	if len(visible) > 12 {
+		visible = visible[len(visible)-12:]
+	}
+	tail := strings.Join(visible, "\n")
+	if idx, kind := codexMenuIndex(strings.Split(strings.ToLower(tail), "\n")); idx >= 0 && kind == CodexScreenSessionLocked {
+		return &ScreenMenu{Kind: string(kind), Question: strings.TrimSpace(visible[idx]) + "\n" + strings.TrimSpace(visible[idx+1]), Options: []ScreenOption{
+			{Key: "r", Label: "retry", Safe: true},
+			{Key: "f", Label: "fork", Safe: true},
+			{Key: "q", Label: "exit", Safe: true},
+		}}
+	}
 	block, ok := activeCodexModalBlock(text)
 	if !ok {
 		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
@@ -382,6 +404,19 @@ func isCodexMenuChoice(value string) bool {
 
 func codexMenuIndex(lines []string) (int, CodexScreenKind) {
 	joined := strings.Join(lines, "\n")
+	lockNotice := -1
+	lockHint := -1
+	for i, line := range lines {
+		if strings.Contains(line, "this conversation is open in another app") {
+			lockNotice = i
+		}
+		if strings.Contains(line, "retry") && strings.Contains(line, "fork") && strings.Contains(line, "exit") {
+			lockHint = i
+		}
+	}
+	if lockNotice >= 0 && lockHint > lockNotice && lockHint == len(lines)-1 {
+		return lockNotice, CodexScreenSessionLocked
+	}
 	if strings.Contains(joined, "computer use") && strings.Contains(joined, "allow") && strings.Contains(joined, "cancel") {
 		return lastLineContaining(lines, "computer use"), CodexScreenComputerUse
 	}

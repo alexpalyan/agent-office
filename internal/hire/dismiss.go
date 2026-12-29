@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"syscall"
 	"time"
+
+	"github.com/alexpalyan/agent-office/internal/control"
 )
 
 var dismissAgentGracePeriod = 10 * time.Second
@@ -118,6 +120,25 @@ func runDismiss(ctx context.Context, cli, socket, worklaneID, paneID, homeDir st
 	}
 	if prompt, hasMenu := promptForScreen(agent, screen, target.Status == "needs-input"); hasMenu {
 		meta.menu = true
+		codexLock := agent == "codex" && control.ParseCodexScreen(screen).Kind == control.CodexScreenSessionLocked
+		if codexLock {
+			if err := sendKey(ctx, cli, socket, worklaneID, paneID, target.Token, "q", true); err != nil {
+				undoMark()
+				logAnswerOutcome(meta, "dismiss-codex-lock-quit-failed", err)
+				return err
+			}
+			if waitDismissed(ctx, cli, socket, worklaneID, paneID, marked.AgentPID, dismissAgentGracePeriod) {
+				logAnswerOutcome(meta, dismissSuccessReason(meta, "dismissed-codex-lock"), nil)
+				return nil
+			}
+			if err := signalDismissedAgent(ctx, cli, socket, worklaneID, paneID, homeDir, marked.AgentPID); err != nil {
+				undoMark()
+				logAnswerOutcome(meta, err.Error(), err)
+				return err
+			}
+			logAnswerOutcome(meta, dismissSuccessReason(meta, "dismissed-codex-lock-sigterm"), nil)
+			return nil
+		}
 		if isCodexTrustPrompt(agent, prompt) {
 			if err := sendKey(ctx, cli, socket, worklaneID, paneID, target.Token, "C-c", true); err != nil {
 				undoMark()

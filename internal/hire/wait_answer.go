@@ -2530,6 +2530,9 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	if strings.EqualFold(agent, "codex") && !menu && codexComposerNotEmpty(screen) {
 		return answerResult{}, meta, "codex-composer-not-empty", errors.New("composer-not-empty")
 	}
+	if normalizeAgent(agent) == "codex" && control.ParseCodexScreen(screen).Kind == control.CodexScreenSessionLocked && !hasNumber {
+		return answerResult{}, meta, "session-open-elsewhere", errors.New("session-open-elsewhere")
+	}
 	pid := ""
 	if menu {
 		pid = promptID(prompt)
@@ -2619,6 +2622,16 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 	}
 	if idx < 0 {
 		return answerResult{}, meta, "bad-option", errors.New("bad-option")
+	}
+	if normalizeAgent(agent) == "codex" && control.ParseCodexScreen(screen).Kind == control.CodexScreenSessionLocked {
+		key := prompt.Options[idx].Label[:1]
+		if err := sendKey(ctx, cli, socket, wl, pane, p.Token, key, true); err != nil {
+			return answerResult{}, meta, "menu-send-key-failed", err
+		}
+		if !waitForCodexLockToChange(ctx, cli, socket, wl, pane, p.Token, codexPromptAnswerTimeout) {
+			return answerResult{}, meta, "prompt-not-answered", errPromptNotAnswered
+		}
+		return answerResult{Status: "answered", PaneID: pane, PromptID: pid}, meta, "answered", nil
 	}
 	for steps := 0; steps <= len(prompt.Options); steps++ {
 		fresh, readErr := readScreen(ctx, cli, socket, wl, pane, p.Token, 80)
@@ -2819,6 +2832,19 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		}
 	}
 	return answerResult{Status: "answered", PaneID: pane, PromptID: pid}, meta, "answered", nil
+}
+
+func waitForCodexLockToChange(parent context.Context, cli, socket, wl, pane, token string, timeout time.Duration) bool {
+	deadline, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	for deadline.Err() == nil {
+		screen, err := readScreen(deadline, cli, socket, wl, pane, token, 80)
+		if err == nil && control.ParseCodexScreen(screen).Kind != control.CodexScreenSessionLocked {
+			return true
+		}
+		sleepWaitBackoff(deadline, 100*time.Millisecond)
+	}
+	return false
 }
 
 func isCodexTrustPrompt(agent string, prompt screenPrompt) bool {
