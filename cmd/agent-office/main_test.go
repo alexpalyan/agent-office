@@ -143,7 +143,7 @@ func TestWaitAndAnswerHelp(t *testing.T) {
 			t.Errorf("wait --help missing %q:\n%s", want, waitOutput)
 		}
 	}
-	for _, want := range []string{"Usage: agent-office answer", "--prompt <promptId>", "-- <text>", `"status":"answered"`, `"status":"error"`, "Exit codes: 0", "1 error", "2 timeout", "hired-cannot-answer", "composer-not-empty", "agent-not-started"} {
+	for _, want := range []string{"Usage: agent-office answer", "--prompt <promptId>", "-- <text>", `"status":"answered"`, `"status":"error"`, "Exit codes: 0", "1 error", "2 timeout", "hired-cannot-answer", "composer-not-empty", "session-open-elsewhere", "agent-not-started"} {
 		if !strings.Contains(answerOutput, want) {
 			t.Errorf("answer --help missing %q:\n%s", want, answerOutput)
 		}

@@ -155,5 +155,6 @@ func CLIHelp() string {
 		"Task may be passed as arguments after the options, or use '-' to read it from stdin.\n\n" +
 		"Output: one JSON line on stdout. Success returns {\"status\":\"started\",\"paneId\":\"...\",\"worklaneId\":\"...\"} and exit code 0.\n" +
 		"Use the full paneId from agent-office hired with wait, answer, or dismiss.\n" +
-		"Errors return {\"status\":\"error\",\"reason\":\"...\"} and exit code 1; a rejected request uses status \"rejected\" and exit code 3.\n"
+		"Errors return {\"status\":\"error\",\"reason\":\"...\"} and exit code 1; a rejected request uses status \"rejected\" and exit code 3.\n" +
+		"Resuming a Codex conversation that is open elsewhere returns session-open-elsewhere without opening another pane.\n"
 }

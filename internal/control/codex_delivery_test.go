@@ -33,6 +33,7 @@ func TestParseCodexScreenFixtures(t *testing.T) {
 		{"codex-old-running-current-empty.txt", CodexScreenEmptyInput},
 		{"codex-enter-to-submit-menu.txt", CodexScreenPermission},
 		{"codex-enter-to-confirm-menu.txt", CodexScreenPermission},
+		{"codex-session-locked.txt", CodexScreenSessionLocked},
 	}
 	for _, tc := range tests {
 		t.Run(tc.file, func(t *testing.T) {
@@ -54,6 +55,24 @@ func TestParseCodexScreenFixtures(t *testing.T) {
 				t.Fatalf("wrapped composer text = %q", got.InputText)
 			}
 		})
+	}
+}
+
+func TestParseCodexSessionLockMenuAndHistory(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "codex-session-locked.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	menu := ParseCodexMenu(string(data))
+	if menu == nil || menu.Kind != string(CodexScreenSessionLocked) || len(menu.Options) != 3 || menu.Options[0].Key != "r" || menu.Options[1].Key != "f" || menu.Options[2].Key != "q" {
+		t.Fatalf("lock menu = %#v", menu)
+	}
+	history := "This conversation is open in another app\nClose it there and press R to continue here.\nr retry f fork q exit\n" + strings.Repeat("ordinary conversation history\n", 15) + "› Ask Codex to do anything\n›"
+	if got := ParseCodexScreen(history); got.Kind == CodexScreenSessionLocked {
+		t.Fatalf("historical lock text parsed as active: %+v", got)
+	}
+	if got := ParseCodexMenu(history); got != nil && got.Kind == string(CodexScreenSessionLocked) {
+		t.Fatalf("historical lock text parsed as active menu: %+v", got)
 	}
 }
 

@@ -36,7 +36,8 @@ Output JSON examples:
 Exit codes: 0 event received; 1 error; 2 timeout.
 Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
 unknown-pane, pane-not-in-worklane, own-pane, no-agent, pane-exited, and
-pane-unavailable. A pane-id-incomplete error includes the full paneId.
+pane-unavailable. Waiting prompts include Codex session lock screens with
+retry, fork, and exit options. A pane-id-incomplete error includes the full paneId.
 `
 
 const dismissCLIHelpText = `Usage: agent-office dismiss <paneId>
@@ -49,8 +50,9 @@ Output JSON: {"status":"dismissed","paneId":"pn_…"}
 Exit codes: 0 dismissed; 1 error.
 Error reasons include invalid-pane, pane-id-incomplete, ambiguous-pane,
 unknown-pane, pane-not-in-worklane, pane-exited, own-pane,
-hired-cannot-dismiss, not-hired, prompt-needs-option, agent-busy, and
-dismiss-failed. A pane-id-incomplete error includes the full paneId.
+hired-cannot-dismiss, not-hired, prompt-needs-option, session-open-elsewhere,
+agent-busy, and dismiss-failed. A Codex session lock screen is dismissed with
+its exit option. A pane-id-incomplete error includes the full paneId.
 `
 
 const answerCLIHelpText = `Usage: agent-office answer <paneId> --prompt <promptId> <n> [text]
@@ -78,8 +80,9 @@ unknown-pane, pane-not-in-worklane, own-pane, no-agent, hired-cannot-answer,
 pane-exited, prompt-changed, prompt-needs-option, option-takes-no-text,
 bad-option, screen-unknown, empty-text, question-closed, question-not-opened,
 question-not-answered, agent-busy, composer-not-empty, agent-not-started,
-prompt-not-answered, and pane-unavailable. A pane-id-incomplete error includes the
-full paneId.
+prompt-not-answered, session-open-elsewhere, and pane-unavailable. A Codex session
+lock screen accepts --prompt choices for retry, fork, and exit. A pane-id-incomplete
+error includes the full paneId.
 Escape stops an agent's turn, but background processes it started can keep running.
 `
 
