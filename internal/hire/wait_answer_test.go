@@ -651,7 +651,7 @@ func TestCodexLockWaitAnswerKeysAndTextRejection(t *testing.T) {
 	}
 	lockScreen := string(lockBytes)
 	prompt, ok := parseScreen("codex", lockScreen)
-	if !ok || len(prompt.Options) != 3 || prompt.Question == "" {
+	if !ok || len(prompt.Options) != 3 || prompt.Question != "This conversation is open in another app\nClose it there and press R to continue here." {
 		t.Fatalf("lock prompt=%+v active=%t", prompt, ok)
 	}
 	oldTimeout := codexPromptAnswerTimeout
@@ -672,10 +672,10 @@ func TestCodexLockWaitAnswerKeysAndTextRejection(t *testing.T) {
 case "$1 $2" in
   "list --include-control-token") printf '[%%s]\n' %q ;;
   "pane read") if [ "$(cat %q)" = lock ]; then cat %q; else printf '› Ask Codex to do anything\n'; fi ;;
-  "pane send-key") printf '%%s\n' %q >> %q; printf changed > %q ;;
+			  "pane send-key") last=; for arg do last=$arg; done; printf '%%s\n' "$last" >> %q; printf changed > %q ;;
   *) exit 0 ;;
 esac
-`, row, statePath, screenPath, key, keyPath, statePath)
+`, row, statePath, screenPath, keyPath, statePath)
 			if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}

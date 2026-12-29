@@ -164,7 +164,14 @@ func ParseCodexMenu(text string) *ScreenMenu {
 	}
 	tail := strings.Join(visible, "\n")
 	if idx, kind := codexMenuIndex(strings.Split(strings.ToLower(tail), "\n")); idx >= 0 && kind == CodexScreenSessionLocked {
-		return &ScreenMenu{Kind: string(kind), Question: strings.TrimSpace(visible[idx]) + "\n" + strings.TrimSpace(visible[idx+1]), Options: []ScreenOption{
+		question := strings.TrimSpace(visible[idx])
+		question = strings.TrimPrefix(question, "🔒")
+		question = strings.TrimSpace(question)
+		if hint := strings.Index(strings.ToLower(question), "r to retry"); hint >= 0 {
+			question = strings.TrimSpace(question[:hint])
+		}
+		question += "\n" + strings.TrimSpace(visible[idx+1])
+		return &ScreenMenu{Kind: string(kind), Question: question, Options: []ScreenOption{
 			{Key: "r", Label: "retry", Safe: true},
 			{Key: "f", Label: "fork", Safe: true},
 			{Key: "q", Label: "exit", Safe: true},

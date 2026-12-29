@@ -27,6 +27,7 @@ type WaitOption struct {
 	N     int    `json:"n"`
 	Label string `json:"label"`
 	Text  bool   `json:"text,omitempty"`
+	Key   string `json:"-"`
 }
 type WaitResult struct {
 	Event           string       `json:"event"`
@@ -266,7 +267,7 @@ func parseScreen(agent, screen string) (screenPrompt, bool) {
 				label := o.Label
 				low := strings.ToLower(label)
 				textOpt := strings.Contains(low, "tell codex") || strings.Contains(low, "what to do differently")
-				p.Options = append(p.Options, WaitOption{N: i + 1, Label: label, Text: textOpt})
+				p.Options = append(p.Options, WaitOption{N: i + 1, Label: label, Text: textOpt, Key: o.Key})
 				if o.Selected {
 					p.Selected = i
 				}
@@ -2624,7 +2625,10 @@ func runAnswerWithMeta(ctx context.Context, cli, socket, wl, pane, agent string,
 		return answerResult{}, meta, "bad-option", errors.New("bad-option")
 	}
 	if normalizeAgent(agent) == "codex" && control.ParseCodexScreen(screen).Kind == control.CodexScreenSessionLocked {
-		key := prompt.Options[idx].Label[:1]
+		key := prompt.Options[idx].Key
+		if key == "" {
+			return answerResult{}, meta, "menu-screen-unknown", errors.New("screen-unknown")
+		}
 		if err := sendKey(ctx, cli, socket, wl, pane, p.Token, key, true); err != nil {
 			return answerResult{}, meta, "menu-send-key-failed", err
 		}
