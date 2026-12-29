@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -346,8 +347,8 @@ func TestRehireLocalUsesSavedLaunchAndConversation(t *testing.T) {
 	if err := db.PutLaunch(statedb.Launch{LaunchID: launchID, Agent: "codex", Model: "gpt-6.3-astra", Effort: "high", RolePrompt: "Keep the exact role", AgentArgsJSON: `["--sandbox","workspace-write"]`, Task: "the old private task", BinPath: "/opt/codex", WorklaneID: sourceWorklane, RequestedBy: sourcePane, CreatedAt: claimedAt, ReadyPaneID: sourcePane, ReadyAt: &readyAt, State: "ready", Origin: "test", ClaimedAt: &claimedAt, CWD: cwd, Title: "Old Worker"}); err != nil {
 		t.Fatal(err)
 	}
-	endedAt := time.Now().UnixMilli()
-	if err := db.PutHired(statedb.Hired{PaneID: sourcePane, LaunchID: launchID, Agent: "codex", WorklaneID: sourceWorklane, PID: 2, AgentPID: 2, BootTime: 1, CreatedAt: endedAt - 10, Origin: "test", SessionID: sessionID, EndedAt: &endedAt}); err != nil {
+	createdAt := time.Now().UnixMilli()
+	if err := db.PutHired(statedb.Hired{PaneID: sourcePane, LaunchID: launchID, Agent: "codex", WorklaneID: sourceWorklane, PID: 2, AgentPID: 2, BootTime: 1, CreatedAt: createdAt, Origin: "test", SessionID: sessionID}); err != nil {
 		t.Fatal(err)
 	}
 	socketDir, err := os.MkdirTemp("/tmp", "ao-")
@@ -377,6 +378,38 @@ func TestRehireLocalUsesSavedLaunchAndConversation(t *testing.T) {
 		},
 	})
 	env := []string{"ZENTTY_PANE_ID=" + requester, "ZENTTY_PANE_TOKEN=" + strings.Repeat("a", 64), "ZENTTY_WORKLANE_ID=" + currentWorklane, "ZENTTY_INSTANCE_SOCKET=" + socket.Addr().String(), "ZENTTY_CLI_BIN=/bin/zentty"}
+	codexHome := t.TempDir()
+	lockDir := filepath.Join(codexHome, "thread-writer-locks")
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(lockDir, "01234567-89ab-cdef-0123-456789abcdef.lock")
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(codexHome, "ready")
+	lockHolder := exec.Command(os.Args[0], "-test.run=^TestCodexLockHolderProcess$")
+	lockHolder.Env = append(os.Environ(), "CODEX_TEST_LOCK="+lockPath, "CODEX_TEST_READY="+ready)
+	if err := lockHolder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lockHolder.Process.Kill(); _ = lockHolder.Wait() })
+	for i := 0; i < 100 && !codexTestFileExists(ready); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !codexTestFileExists(ready) {
+		t.Fatal("lock holder did not start")
+	}
+	lockedEnv := append(append([]string(nil), env...), "CODEX_HOME="+codexHome)
+	if _, err := svc.RehireLocal(context.Background(), sourcePane, lockedEnv); err == nil || err.Error() != "session-open-elsewhere" {
+		t.Fatalf("locked rehire error=%v, want session-open-elsewhere", err)
+	}
+	stored, err := db.GetHired(sourcePane)
+	if err != nil || stored.EndedAt != nil {
+		t.Fatalf("locked rehire changed hired record: hired=%+v err=%v", stored, err)
+	}
+	_ = lockHolder.Process.Kill()
+	_ = lockHolder.Wait()
 	started, err := svc.RehireLocal(context.Background(), sourcePane, env)
 	if err != nil {
 		t.Fatal(err)
