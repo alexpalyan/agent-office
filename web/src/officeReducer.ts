@@ -2242,8 +2242,8 @@ export const ERRAND_MIN_WAIT_MS = 15_000
 /**
  * How long App.tsx watches for the boss to reach the furniture before it
  * gives up on the effect and walks him back to his desk: twice the walk plus
- * 5 s, never under 15 s. dt is capped at 3 frames, so below 20 fps he walks
- * slower than WALK_SPEED; this still covers a walk at 10 fps. A fixed 15 s was
+ * 5 s, never under 15 s. dt is capped at 15 frames, which covers the 12 fps
+ * unfocused scene cadence without slowing the walk. A fixed 15 s was
  * shorter than his walk from his desk to the whiteboard, so he got there and
  * nothing happened.
  */

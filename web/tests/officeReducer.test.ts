@@ -1734,12 +1734,12 @@ describe("the boss's errands to the furniture", () => {
     expect(errandWaitMs(1000)).toBe(ERRAND_MIN_WAIT_MS)
   })
 
-  /** Send the boss from his desk along `path` to `walkTo` as App.tsx does, animate at `fps` (dt capped at 3 like App.tsx's loop), and watch with checkErrand every 200 ms */
+  /** Send the boss from his desk along `path` to `walkTo` as App.tsx does, animate at `fps` (dt capped at 15 like App.tsx's loop), and watch with checkErrand every 200 ms */
   function runErrand(walkTo: { x: number; y: number }, path: { x: number; y: number }[], waitMs: number, fps: number) {
     let state = emptyOffice()
     state = { ...state, agents: state.agents.map(a => a.id === BOSS_ID ? { ...a, state: 'walking-to-desk' as const, targetPosition: walkTo, pathQueue: path } : a) }
     const frameMs = 1000 / fps
-    const dt = Math.min(frameMs / 16.67, 3)
+    const dt = Math.min(frameMs / 16.67, 15)
     let elapsed = 0
     let nextCheck = 200
     for (;;) {
