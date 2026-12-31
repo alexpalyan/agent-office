@@ -87,6 +87,116 @@ func TestAgyTurnStateUsesRealCompletionAndCancellationStatuses(t *testing.T) {
 	}
 }
 
+func TestAgyTurnStateTracksBackgroundTasksByID(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	started := now.Add(-time.Second).Format(time.RFC3339Nano)
+	finished := now.Add(-500 * time.Millisecond).Format(time.RFC3339Nano)
+	start := func(id, at string) string {
+		return `{"step_index":52,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"` + at + `","content":"Created At: …\nTool is running as a background task with task id: ` + id + `\nTask Description: … "}` + "\n"
+	}
+	finish := func(id, at string) string {
+		return `{"step_index":54,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"` + at + `","content":"The following is a <SYSTEM_MESSAGE> … sender=` + id + ` priority=MESSAGE_PRIORITY_HIGH content=Task id \"` + id + `\" finished with result: …"}` + "\n"
+	}
+	cancel := func(id, at string) string {
+		return `{"step_index":54,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"` + at + `","content":"The following is a <SYSTEM_MESSAGE> … sender=` + id + ` priority=MESSAGE_PRIORITY_HIGH content=Task id \"` + id + `\" was canceled with result: …"}` + "\n"
+	}
+	done := `{"step_index":53,"type":"PLANNER_RESPONSE","status":"DONE","content":"чекаю завершення."}` + "\n"
+	nextDone := `{"step_index":55,"type":"PLANNER_RESPONSE","status":"DONE","content":"Готово."}` + "\n"
+
+	for _, tc := range []struct {
+		name string
+		rows string
+		want string
+	}{
+		{name: "turn ends while task is active", rows: start("task-a", started) + done, want: "running"},
+		{name: "finished task and next turn ends", rows: start("task-a", started) + done + finish("task-a", finished) + nextDone, want: "idle"},
+		{name: "one of two tasks remains active", rows: start("task-a", started) + start("task-b", started) + done + finish("task-a", finished) + nextDone, want: "running"},
+		{name: "canceled task and next turn ends", rows: start("task-a", started) + done + cancel("task-a", finished) + nextDone, want: "idle"},
+		{name: "task runs longer than five minutes", rows: start("task-a", now.Add(-56*time.Minute).Format(time.RFC3339Nano)) + done, want: "running"},
+		{name: "abandoned task expires after one hour", rows: start("task-a", now.Add(-agyTaskMaxAge-time.Second).Format(time.RFC3339Nano)) + done, want: "idle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeAgyReplyFixture(t, home, tc.rows)
+			state, _, known := AgyTurnState(path, home, time.Time{})
+			if !known || state != tc.want {
+				t.Fatalf("state=(%q,%t), want (%q,true)", state, known, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgyTurnStateClosesTimerOnSystemSender(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	started := now.Add(-time.Second).Format(time.RFC3339Nano)
+	finished := now.Format(time.RFC3339Nano)
+	id := "conversation/task-1521"
+	start := `{"type":"RUN_COMMAND","status":"RUNNING","created_at":"` + started + `","content":"Tool is running as a background task with task id: ` + id + `\nTask Description: Timer: 30s, Prompt: Check progress"}` + "\n"
+	done := `{"type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for timer."}` + "\n"
+	timer := `{"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"` + finished + `","content":"The following is a <SYSTEM_MESSAGE> … sender=` + id + ` priority=MESSAGE_PRIORITY_HIGH content=Check progress"}` + "\n"
+	path := writeAgyReplyFixture(t, home, start+done)
+	if state, _, known := AgyTurnState(path, home, time.Time{}); !known || state != "running" {
+		t.Fatalf("active timer snapshot=(%q,%t), want (running,true)", state, known)
+	}
+	if err := os.WriteFile(path, []byte(start+done+timer+done), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, known := AgyTurnState(path, home, time.Time{}); !known || state != "idle" {
+		t.Fatalf("completed timer snapshot=(%q,%t), want (idle,true)", state, known)
+	}
+}
+
+func TestAgyTurnStateExpiresUnfiredTimersByTheirDuration(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	done := `{"type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for timer."}` + "\n"
+	for _, tc := range []struct {
+		name       string
+		duration   string
+		startedAgo time.Duration
+		want       string
+	}{
+		{name: "10 second timer expired after two minutes", duration: "10s", startedAgo: 2 * time.Minute, want: "idle"},
+		{name: "five minute timer remains active after one minute", duration: "5m", startedAgo: time.Minute, want: "running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := now.Add(-tc.startedAgo).Format(time.RFC3339Nano)
+			rows := `{"type":"GENERIC","status":"RUNNING","created_at":"` + started + `","content":"Tool is running as a background task with task id: conversation/timer-1\nTask Description: Timer: ` + tc.duration + `, Prompt: Check progress"}` + "\n" + done
+			path := writeAgyReplyFixture(t, home, rows)
+			state, _, known := AgyTurnState(path, home, time.Time{})
+			if !known || state != tc.want {
+				t.Fatalf("timer snapshot=(%q,%t), want (%q,true)", state, known, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgyTurnStateIgnoresTimerTextInCommandOutput(t *testing.T) {
+	home := t.TempDir()
+	started := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339Nano)
+	rows := `{"type":"RUN_COMMAND","status":"RUNNING","created_at":"` + started + `","content":"Tool is running as a background task with task id: conversation/command-1\nTask Description: Run the build command\nCommand output: timer: 5s"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for command."}` + "\n"
+	path := writeAgyReplyFixture(t, home, rows)
+	state, _, known := AgyTurnState(path, home, time.Time{})
+	if !known || state != "running" {
+		t.Fatalf("command output timer snapshot=(%q,%t), want (running,true)", state, known)
+	}
+}
+
+func TestAgyTurnStateFindsBackgroundStartBeyondDefaultTail(t *testing.T) {
+	home := t.TempDir()
+	started := time.Now().UTC().Format(time.RFC3339Nano)
+	rows := `{"type":"GENERIC","status":"RUNNING","created_at":"` + started + `","content":"Tool is running as a background task with task id: task-wide"}` + "\n" +
+		`{"type":"OTHER","content":"` + strings.Repeat("x", TailBytes+128) + `"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","status":"DONE","content":"waiting"}` + "\n"
+	path := writeAgyReplyFixture(t, home, rows)
+	state, _, known := AgyTurnState(path, home, time.Time{})
+	if !known || state != "running" {
+		t.Fatalf("wide-tail snapshot=(%q,%t), want (running,true)", state, known)
+	}
+}
+
 func TestAgyTurnStateAgesOutErrorMessagesAfterOneMinute(t *testing.T) {
 	home := t.TempDir()
 	now := time.Now().UTC()
