@@ -27,7 +27,7 @@ import type { DayPhase } from '../daylight'
 import type { TaskBoardsState, BoardTask } from '../taskBoard'
 import type { OfficeState } from '../officeReducer'
 import type { SessionInfo } from '../types'
-import { WORLD_W, WORLD_H, PX_SCALE, pctToWorldX, pctToWorldY } from './coords'
+import { WORLD_W, WORLD_H, PX_SCALE, pctToWorldX, pctToWorldY, sceneMaxFPS } from './coords'
 import { loadTexture } from './textures'
 import { BackdropLayer } from './BackdropLayer'
 import { WallLayer } from './WallLayer'
@@ -99,6 +99,7 @@ export class OfficeScene {
   private props: OfficeSceneProps
   private initialized = false
   private destroyedFlag = false
+  private focusRateCleanup: (() => void) | null = null
   private elapsedSec = 0
   private viewW = 756
   private viewH = 564
@@ -225,6 +226,17 @@ export class OfficeScene {
     this.applyScale()
     this.initialized = true
 
+    const updateFrameRate = () => {
+      this.app.ticker.maxFPS = sceneMaxFPS()
+    }
+    updateFrameRate()
+    window.addEventListener('focus', updateFrameRate)
+    window.addEventListener('blur', updateFrameRate)
+    this.focusRateCleanup = () => {
+      window.removeEventListener('focus', updateFrameRate)
+      window.removeEventListener('blur', updateFrameRate)
+    }
+
     this.syncLayers()
     this.app.ticker.add(ticker => {
       if (this.destroyedFlag) return
@@ -264,6 +276,8 @@ export class OfficeScene {
 
   destroy(): void {
     this.destroyedFlag = true
+    this.focusRateCleanup?.()
+    this.focusRateCleanup = null
     this.accessibilityOverlayObserver?.disconnect()
     this.accessibilityOverlayObserver = null
     if (this.initialized) {

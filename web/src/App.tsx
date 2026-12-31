@@ -40,6 +40,7 @@ import {
 import { BOSS_ROLE } from './config'
 import { officeHttpBase, officeWsUrl, sameOriginWsUrl } from './serverUrl'
 import { isPhoneFullPage, pagePhoneSecret, pageViewerKey } from './pageAuth'
+import { sceneFrameIntervalMs } from './scene/coords'
 import { canQueuePrompts, chatPostHeaders } from './officeAuth'
 import { mayCarryOfficeToken } from './viewerKey'
 import ViewerStage from './components/ViewerStage'
@@ -1360,25 +1361,34 @@ const App: React.FC = () => {
   // ---------------------------------------------------------------------------
 
   useEffect(() => {
-    let rafId: number
     let lastTime = performance.now()
+    let stopped = false
+    let rafId = 0
 
     function tick(now: number) {
-      const dt = Math.min((now - lastTime) / 16.67, 3)
-      lastTime = now
+      if (stopped) return
+      const elapsedMs = now - lastTime
+      const intervalMs = sceneFrameIntervalMs()
+      if (elapsedMs >= intervalMs) {
+        const dt = Math.min(elapsedMs / 16.67, 15)
+        lastTime = now
 
-      // stepOffice only moves agents along their paths (plus arrival, breaks,
-      // pruning and lobby seating) on top of whatever state is current *now*,
-      // so an event that landed during this frame is never overwritten (C14).
-      const { state, effects, changed } = stepOffice(officeRef.current!, dt, officeEnv())
-      if (changed) commit(state)
-      runEffects(effects)
+        // stepOffice only moves agents along their paths (plus arrival, breaks,
+        // pruning and lobby seating) on top of whatever state is current *now*,
+        // so an event that landed during this frame is never overwritten (C14).
+        const { state, effects, changed } = stepOffice(officeRef.current!, dt, officeEnv())
+        if (changed) commit(state)
+        runEffects(effects)
+      }
 
       rafId = requestAnimationFrame(tick)
     }
 
     rafId = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(rafId)
+    return () => {
+      stopped = true
+      cancelAnimationFrame(rafId)
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

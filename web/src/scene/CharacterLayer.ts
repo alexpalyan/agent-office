@@ -101,6 +101,7 @@ interface ManagedAgent {
   effectContainer: Container
   effectSprite: Sprite
   effectText: Text
+  effectFilterActive: boolean
   wipeText: Text
   unreadContainer: Container
   unreadBg: Graphics
@@ -332,7 +333,6 @@ export class CharacterLayer {
 
     // Effect bubble
     const effectContainer = new Container()
-    effectContainer.filters = [this.effectGlow]
     const effectSprite = new Sprite()
     effectSprite.anchor.set(0.5, 1)
     effectSprite.visible = false
@@ -424,6 +424,7 @@ export class CharacterLayer {
       effectContainer,
       effectSprite,
       effectText,
+      effectFilterActive: false,
       wipeText,
       unreadContainer,
       unreadBg,
@@ -826,8 +827,13 @@ export class CharacterLayer {
       m.effectSprite.visible = false
       m.effectText.visible = false
     }
-    // The boss action icon replaces the boss's regular status effect while active.
+    // The boss's scene action icon replaces his regular effect bubble.
     m.effectContainer.visible = !(agent.id === BOSS_ID && !!ctx.bossEffect && ctx.officeInView)
+    const effectFilterActive = m.effectContainer.visible && (m.effectSprite.visible || m.effectText.visible)
+    if (effectFilterActive !== m.effectFilterActive) {
+      m.effectFilterActive = effectFilterActive
+      m.effectContainer.filters = effectFilterActive ? [this.effectGlow] : []
+    }
 
     // Compacting broom
     if (mainState === 'compacting') {
