@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+const (
+	agyStateTailBytes = 4 * 1024 * 1024
+	agyTaskMaxAge     = time.Hour
+)
+
 // AgyCLITranscriptRoot returns the only root from which an AGY CLI transcript
 // may be read for the current user.
 func AgyCLITranscriptRoot(home string) string {
@@ -64,7 +69,7 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 	if !ok {
 		return "", "", false
 	}
-	raw, ok := readAllowedTail(path, []string{root}, TailBytes)
+	raw, ok := readAllowedTail(path, []string{root}, agyStateTailBytes)
 	if !ok {
 		return "", "", false
 	}
@@ -78,6 +83,12 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 	}
 	var last row
 	var lastUserInput row
+	type backgroundTask struct {
+		started time.Time
+		maxAge  time.Duration
+		active  bool
+	}
+	backgroundTasks := make(map[string]backgroundTask)
 	hasUserInput := false
 	found := false
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -93,10 +104,41 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 			if current.Type == "USER_INPUT" {
 				lastUserInput, hasUserInput = current, true
 			}
+			if strings.EqualFold(current.Status, "RUNNING") {
+				content := agyContentText(current.Content)
+				if id := agyBackgroundTaskID(content); id != "" {
+					started := current.CreatedAt
+					if started.IsZero() {
+						started = info.ModTime()
+					}
+					backgroundTasks[id] = backgroundTask{started: started, maxAge: agyBackgroundTaskMaxAge(content), active: true}
+				}
+			}
+			if current.Type == "SYSTEM_MESSAGE" {
+				message := agyContentText(current.Content)
+				if id := agySystemSenderID(message); id != "" {
+					task := backgroundTasks[id]
+					task.active = false
+					backgroundTasks[id] = task
+				}
+				if id := agyFinishedTaskID(message); id != "" {
+					task := backgroundTasks[id]
+					task.active = false
+					backgroundTasks[id] = task
+				}
+			}
 		}
 	}
 	if !found {
 		return "", "", false
+	}
+	for _, task := range backgroundTasks {
+		if task.active && time.Since(task.started) > task.maxAge {
+			continue
+		}
+		if task.active {
+			return "running", "", true
+		}
 	}
 	turnAt := info.ModTime()
 	if !last.CreatedAt.IsZero() {
@@ -151,6 +193,86 @@ func AgyTurnState(path, home string, lastAnswerAt time.Time) (state, reply strin
 		return "idle", reply, true
 	}
 	return "running", reply, true
+}
+
+func agyBackgroundTaskMaxAge(content string) time.Duration {
+	const descriptionMarker = "task description:"
+	lower := strings.ToLower(content)
+	index := strings.Index(lower, descriptionMarker)
+	if index < 0 {
+		return agyTaskMaxAge
+	}
+	description := strings.TrimSpace(content[index+len(descriptionMarker):])
+	descriptionLower := strings.ToLower(description)
+	const timerMarker = "timer:"
+	if !strings.HasPrefix(descriptionLower, timerMarker) {
+		return agyTaskMaxAge
+	}
+	value := strings.TrimSpace(description[len(timerMarker):])
+	if end := strings.IndexAny(value, ", \t\r\n"); end >= 0 {
+		value = value[:end]
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration <= 0 {
+		return agyTaskMaxAge
+	}
+	return duration + time.Minute
+}
+
+func agyContentText(content json.RawMessage) string {
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return text
+	}
+	return string(content)
+}
+
+func agyBackgroundTaskID(content string) string {
+	const marker = "background task with task id:"
+	lower := strings.ToLower(content)
+	index := strings.Index(lower, marker)
+	if index < 0 {
+		return ""
+	}
+	value := strings.TrimSpace(content[index+len(marker):])
+	if end := strings.IndexAny(value, " \t\r\n\"'"); end >= 0 {
+		value = value[:end]
+	}
+	return value
+}
+
+func agyFinishedTaskID(content string) string {
+	const marker = "task id \""
+	lower := strings.ToLower(content)
+	index := strings.Index(lower, marker)
+	if index < 0 {
+		return ""
+	}
+	value := content[index+len(marker):]
+	end := strings.IndexByte(value, '"')
+	if end < 0 {
+		return ""
+	}
+	id := value[:end]
+	trailer := strings.ToLower(strings.TrimSpace(value[end+1:]))
+	if strings.HasPrefix(trailer, "finished") || strings.HasPrefix(trailer, "was canceled") {
+		return id
+	}
+	return ""
+}
+
+func agySystemSenderID(content string) string {
+	const marker = "sender="
+	lower := strings.ToLower(content)
+	index := strings.Index(lower, marker)
+	if index < 0 {
+		return ""
+	}
+	value := strings.TrimSpace(content[index+len(marker):])
+	if end := strings.IndexAny(value, " \t\r\n"); end >= 0 {
+		value = value[:end]
+	}
+	return value
 }
 
 func validatedAgyTranscript(path, home string) (string, os.FileInfo, bool) {
