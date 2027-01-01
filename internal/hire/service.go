@@ -147,32 +147,32 @@ func launchFromState(value *statedb.Launch) (launchFile, error) {
 	return launchFile{Agent: value.Agent, BinaryPath: value.BinPath, Model: value.Model, Effort: value.Effort, Role: value.RolePrompt, AgentArgs: args, Task: value.Task, CWD: value.CWD, Title: value.Title, ResumeSessionID: value.ResumeSessionID, ResumeLatest: value.ResumeLatest, CreatedAt: time.UnixMilli(value.CreatedAt).UTC()}, nil
 }
 
-func (s *Service) validateRequest(req Request) (agentSpec, Model, Role, error) {
+func (s *Service) validateRequest(req Request) (agentSpec, Model, Role, Request, error) {
 	return s.validateRequestWithEnv(req, os.Environ())
 }
 
-func (s *Service) validateRequestWithEnv(req Request, env []string) (agentSpec, Model, Role, error) {
+func (s *Service) validateRequestWithEnv(req Request, env []string) (agentSpec, Model, Role, Request, error) {
 	if len([]rune(req.Task)) > MaxTaskRunes || strings.IndexByte(req.Task, 0) >= 0 {
-		return agentSpec{}, Model{}, Role{}, errors.New("bad-request")
+		return agentSpec{}, Model{}, Role{}, req, errors.New("bad-request")
 	}
 	spec, ok := findSpec(req.Agent)
 	if !ok {
-		return agentSpec{}, Model{}, Role{}, errors.New("unknown-agent")
+		return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-agent")
 	}
 	binOverride := s.deps.AgentBinOverrides[req.Agent]
 	program, err := agentbin.Resolve(req.Agent, binOverride, env, s.deps.LookPath)
 	if err != nil {
 		if errors.Is(err, agentbin.ErrInvalid) {
-			return agentSpec{}, Model{}, Role{}, err
+			return agentSpec{}, Model{}, Role{}, req, err
 		}
-		return agentSpec{}, Model{}, Role{}, errors.New("agent-unavailable")
+		return agentSpec{}, Model{}, Role{}, req, errors.New("agent-unavailable")
 	}
 	spec.binary = program
 	configured := binOverride != ""
 	if !configured {
 		_, configured, _, err = agentbin.Configured(req.Agent, env)
 		if err != nil {
-			return agentSpec{}, Model{}, Role{}, err
+			return agentSpec{}, Model{}, Role{}, req, err
 		}
 	}
 	if configured {
@@ -183,36 +183,49 @@ func (s *Service) validateRequestWithEnv(req Request, env []string) (agentSpec, 
 	}
 	models := s.modelsFor(req.Agent)
 	if !containsModel(models, req.Model) {
-		return agentSpec{}, Model{}, Role{}, errors.New("unknown-model")
+		return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-model")
 	}
 	model, _ := findModel(models, req.Model)
-	if req.Effort != "" && (!effortPattern.MatchString(req.Effort) || !containsEffort(model.Efforts, req.Effort)) {
-		return agentSpec{}, Model{}, Role{}, errors.New("unknown-effort")
+	defaultRequested := req.Effort == "default"
+	if defaultRequested {
+		switch {
+		case containsEffort(model.Efforts, model.DefaultEffort):
+			req.Effort = model.DefaultEffort
+		case containsEffort(model.Efforts, "default"):
+			req.Effort = ""
+		case len(model.Efforts) > 0:
+			req.Effort = model.Efforts[0]
+		default:
+			req.Effort = ""
+		}
 	}
-	if req.Effort == "" && len(model.Efforts) > 0 {
-		return agentSpec{}, Model{}, Role{}, errors.New("unknown-effort")
+	if req.Effort != "" && (!effortPattern.MatchString(req.Effort) || !containsEffort(model.Efforts, req.Effort)) {
+		return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-effort")
+	}
+	if req.Effort == "" && len(model.Efforts) > 0 && !defaultRequested {
+		return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-effort")
 	}
 	if req.Agent == "agy" && req.Effort != "" && model.VariantIDs[req.Effort] == "" {
-		return agentSpec{}, Model{}, Role{}, errors.New("unknown-effort")
+		return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-effort")
 	}
 	for _, role := range s.loadRoles() {
 		if role.ID == req.Role {
 			if err := validateRoleArgs(req.Agent, role.Args[req.Agent]); err != nil {
-				return agentSpec{}, Model{}, Role{}, errInvalidRoleArgs
+				return agentSpec{}, Model{}, Role{}, req, errInvalidRoleArgs
 			}
 			if req.Agent == "agy" && req.Effort != "" {
 				model.ID = model.VariantIDs[req.Effort]
 			}
-			return spec, model, role, nil
+			return spec, model, role, req, nil
 		}
 	}
-	return agentSpec{}, Model{}, Role{}, errors.New("unknown-role")
+	return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-role")
 }
 
 // StartLocal validates and launches directly in the caller's Zentty. It never
 // contacts the office server; approval requests are a later workflow.
 func (s *Service) StartLocal(ctx context.Context, req Request, cwd, title string, env []string) (Started, error) {
-	spec, model, selected, err := s.validateRequestWithEnv(req, env)
+	spec, model, selected, req, err := s.validateRequestWithEnv(req, env)
 	if err != nil {
 		return Started{}, err
 	}
@@ -523,7 +536,7 @@ func (s *Service) Start(ctx context.Context, req Request) (Started, error) {
 	if !validServerRuntime(s.homeDir, s.port) {
 		return Started{}, errors.New("launch-failed")
 	}
-	spec, model, selected, err := s.validateRequest(req)
+	spec, model, selected, req, err := s.validateRequest(req)
 	if err != nil {
 		return Started{}, err
 	}

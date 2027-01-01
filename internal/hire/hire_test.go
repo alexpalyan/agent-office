@@ -241,6 +241,88 @@ func TestBuildCommandPassesReasoningEffortAsControlledArguments(t *testing.T) {
 	}
 }
 
+func TestValidateRequestUsesCodexModelDefaultEffort(t *testing.T) {
+	models := []Model{
+		{ID: "default", Name: "Default"},
+		{ID: "gpt-medium", Name: "Medium", Efforts: []string{"default", "low", "medium", "high"}, DefaultEffort: "medium"},
+		{ID: "gpt-no-default", Name: "No default", Efforts: []string{"default", "low", "high"}},
+		{ID: "gpt-unsupported-default", Name: "Unsupported default", Efforts: []string{"default", "low", "high"}, DefaultEffort: "medium"},
+	}
+	s := NewService(t.TempDir(), "/bin/office", 3434, Dependencies{
+		LookPath:    func(name string) (string, error) { return "/bin/" + name, nil },
+		CodexModels: func() ([]Model, error) { return models, nil },
+	})
+	cases := []struct {
+		name   string
+		model  string
+		effort string
+		want   string
+	}{
+		{name: "model default effort", model: "gpt-medium", effort: "default", want: "medium"},
+		{name: "explicit effort", model: "gpt-medium", effort: "high", want: "high"},
+		{name: "default model", model: "default", effort: "default", want: ""},
+		{name: "missing model default", model: "gpt-no-default", effort: "default", want: ""},
+		{name: "unsupported model default", model: "gpt-unsupported-default", effort: "default", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, got, err := s.validateRequestWithEnv(Request{Agent: "codex", Model: tc.model, Effort: tc.effort, Role: "developer"}, nil)
+			if err != nil || got.Effort != tc.want {
+				t.Fatalf("effective effort = %q, err=%v; want %q", got.Effort, err, tc.want)
+			}
+			args, _, err := buildCommand(launchFile{Agent: "codex", Model: tc.model, Effort: got.Effort, Role: "role"}, "", "/bin/codex")
+			if err != nil || containsArg(args, `model_reasoning_effort="`+tc.want+`"`) != (tc.want != "") {
+				t.Fatalf("Codex args = %#v, err=%v; effort %q", args, err, tc.want)
+			}
+			if tc.name == "model default effort" {
+				resumeArgs, _, resumeErr := buildCommand(launchFile{Agent: "codex", Model: tc.model, Effort: got.Effort, Role: "role", ResumeLatest: true}, "", "/bin/codex")
+				if resumeErr != nil || !containsArg(resumeArgs, `model_reasoning_effort="medium"`) {
+					t.Fatalf("resumed Codex args = %#v, err=%v", resumeArgs, resumeErr)
+				}
+			}
+		})
+	}
+	agy := NewService(t.TempDir(), "/bin/office", 3434, Dependencies{LookPath: func(name string) (string, error) { return "/bin/" + name, nil }})
+	agy.models["agy"] = []Model{{
+		ID: "gemini-4-neon", Name: "Gemini 4 Neon", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium",
+		VariantIDs: map[string]string{"low": "gemini-4-neon-low", "medium": "gemini-4-neon-medium", "high": "gemini-4-neon-high"},
+	}}
+	_, agyModel, _, agyRequest, err := agy.validateRequestWithEnv(Request{Agent: "agy", Model: "gemini-4-neon", Effort: "default", Role: "developer"}, nil)
+	if err != nil || agyRequest.Effort != "medium" || agyModel.ID != "gemini-4-neon-medium" {
+		t.Fatalf("agy default = model %q effort %q, err=%v; want medium variant", agyModel.ID, agyRequest.Effort, err)
+	}
+	agy.models["agy"][0].DefaultEffort = ""
+	_, agyModel, _, agyRequest, err = agy.validateRequestWithEnv(Request{Agent: "agy", Model: "gemini-4-neon", Effort: "default", Role: "developer"}, nil)
+	if err != nil || agyRequest.Effort != "low" || agyModel.ID != "gemini-4-neon-low" {
+		t.Fatalf("agy first effort fallback = model %q effort %q, err=%v; want low variant", agyModel.ID, agyRequest.Effort, err)
+	}
+	for _, agent := range []string{"claude", "codex"} {
+		t.Run(agent+" default model unchanged", func(t *testing.T) {
+			_, _, _, got, err := s.validateRequestWithEnv(Request{Agent: agent, Model: "default", Effort: "default", Role: "developer"}, nil)
+			if err != nil || got.Effort != "" {
+				t.Fatalf("default model effort = %q, err=%v", got.Effort, err)
+			}
+		})
+	}
+	if _, _, _, _, err := s.validateRequestWithEnv(Request{Agent: "codex", Model: "default", Effort: "high", Role: "developer"}, nil); err == nil || err.Error() != "unknown-effort" {
+		t.Fatalf("explicit effort on model without effort levels error = %v; want unknown-effort", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		agent string
+	}{
+		{name: "Claude", agent: "claude"},
+		{name: "agy", agent: "agy"},
+	} {
+		t.Run(tc.name+" default unchanged", func(t *testing.T) {
+			args, _, err := buildCommand(launchFile{Agent: tc.agent, Model: "default", Effort: "default", Role: "role"}, "/role.md", "/bin/"+tc.agent)
+			if err != nil || containsArg(args, `model_reasoning_effort="medium"`) {
+				t.Fatalf("%s default args = %#v, err=%v", tc.agent, args, err)
+			}
+		})
+	}
+}
+
 func containsArg(args []string, expected string) bool {
 	for _, arg := range args {
 		if arg == expected {

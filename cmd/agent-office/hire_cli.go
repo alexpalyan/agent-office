@@ -93,23 +93,6 @@ func runHireCLI(args []string) {
 		}
 	}
 	effort := parsed.Effort
-	for _, agent := range options.Agents {
-		if agent.ID != parsed.Agent {
-			continue
-		}
-		for _, model := range agent.Models {
-			if model.ID == parsed.Model {
-				if len(model.Efforts) == 0 {
-					effort = ""
-				} else if effort == "default" && !hasEffort(model.Efforts, "default") {
-					effort = model.DefaultEffort
-					if effort == "" {
-						effort = model.Efforts[0]
-					}
-				}
-			}
-		}
-	}
 	req := hire.Request{Agent: parsed.Agent, Model: parsed.Model, Effort: effort, Role: role, Task: parsed.Task, WorklaneID: os.Getenv("ZENTTY_WORKLANE_ID"), CWD: dir, Title: title, RequesterPaneID: os.Getenv("ZENTTY_PANE_ID"), ResumeLatest: parsed.Resume && parsed.ResumeSession == "", ResumeSessionID: parsed.ResumeSession}
 	if err := setClientPaneSource(rt.HomeDir); err != nil {
 		hireCLIError(err.Error())
@@ -130,15 +113,6 @@ func agyCLIAvailable() bool {
 
 func shouldWaitForAgyModels(parsed hire.CLIOptions, agyAvailable bool) bool {
 	return agyAvailable && (parsed.List || parsed.Agent == "agy" && parsed.Model != "default")
-}
-
-func hasEffort(efforts []string, wanted string) bool {
-	for _, effort := range efforts {
-		if effort == wanted {
-			return true
-		}
-	}
-	return false
 }
 
 func hireCLIError(reason string) {
