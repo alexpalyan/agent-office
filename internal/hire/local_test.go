@@ -100,12 +100,12 @@ func TestValidateRequestAgentBinOverrideWinsAndIsPersisted(t *testing.T) {
 	}
 	s := NewService(home, "/bin/agent-office", 3434, Dependencies{LookPath: func(name string) (string, error) { return "/bin/" + name, nil }})
 	req := Request{Agent: "codex", Model: "default", Role: "developer", Task: "hello"}
-	spec, _, _, err := s.validateRequestWithEnv(req, []string{"AGENT_OFFICE_CODEX_BIN=" + configured})
+	spec, _, _, _, err := s.validateRequestWithEnv(req, []string{"AGENT_OFFICE_CODEX_BIN=" + configured})
 	if err != nil || spec.launchBinary != configured {
 		t.Fatalf("environment binary persisted as %q, err %v", spec.launchBinary, err)
 	}
 	s.deps.AgentBinOverrides = map[string]string{"codex": override}
-	spec, _, _, err = s.validateRequestWithEnv(req, []string{"AGENT_OFFICE_CODEX_BIN=" + configured})
+	spec, _, _, _, err = s.validateRequestWithEnv(req, []string{"AGENT_OFFICE_CODEX_BIN=" + configured})
 	if err != nil || spec.launchBinary != override {
 		t.Fatalf("override binary persisted as %q, err %v", spec.launchBinary, err)
 	}

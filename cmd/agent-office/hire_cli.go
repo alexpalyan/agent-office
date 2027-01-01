@@ -101,7 +101,7 @@ func runHireCLI(args []string) {
 			if model.ID == parsed.Model {
 				if len(model.Efforts) == 0 {
 					effort = ""
-				} else if effort == "default" && !hasEffort(model.Efforts, "default") {
+				} else if parsed.Agent != "codex" && effort == "default" && !hasEffort(model.Efforts, "default") {
 					effort = model.DefaultEffort
 					if effort == "" {
 						effort = model.Efforts[0]

@@ -298,7 +298,7 @@ func TestWaitForAgyModelsWaitsForInitialRefreshAndAllowsValidation(t *testing.T)
 	if calls.Load() != 1 {
 		t.Fatalf("agy models calls=%d, want single NewService refresh", calls.Load())
 	}
-	_, model, _, err := service.validateRequest(Request{Agent: "agy", Model: "gemini-helium", Effort: "medium", Role: "developer", Task: "task"})
+	_, model, _, _, err := service.validateRequest(Request{Agent: "agy", Model: "gemini-helium", Effort: "medium", Role: "developer", Task: "task"})
 	if err != nil || model.ID != "gemini-helium-medium" {
 		t.Fatalf("validated model=%#v err=%v", model, err)
 	}
