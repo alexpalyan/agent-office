@@ -245,8 +245,8 @@ func TestValidateRequestUsesCodexModelDefaultEffort(t *testing.T) {
 	models := []Model{
 		{ID: "default", Name: "Default"},
 		{ID: "gpt-medium", Name: "Medium", Efforts: []string{"default", "low", "medium", "high"}, DefaultEffort: "medium"},
-		{ID: "gpt-no-default", Name: "No default", Efforts: []string{"low", "high"}},
-		{ID: "gpt-unsupported-default", Name: "Unsupported default", Efforts: []string{"low", "high"}, DefaultEffort: "medium"},
+		{ID: "gpt-no-default", Name: "No default", Efforts: []string{"default", "low", "high"}},
+		{ID: "gpt-unsupported-default", Name: "Unsupported default", Efforts: []string{"default", "low", "high"}, DefaultEffort: "medium"},
 	}
 	s := NewService(t.TempDir(), "/bin/office", 3434, Dependencies{
 		LookPath:    func(name string) (string, error) { return "/bin/" + name, nil },
@@ -281,6 +281,31 @@ func TestValidateRequestUsesCodexModelDefaultEffort(t *testing.T) {
 				}
 			}
 		})
+	}
+	agy := NewService(t.TempDir(), "/bin/office", 3434, Dependencies{LookPath: func(name string) (string, error) { return "/bin/" + name, nil }})
+	agy.models["agy"] = []Model{{
+		ID: "gemini-4-neon", Name: "Gemini 4 Neon", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium",
+		VariantIDs: map[string]string{"low": "gemini-4-neon-low", "medium": "gemini-4-neon-medium", "high": "gemini-4-neon-high"},
+	}}
+	_, agyModel, _, agyRequest, err := agy.validateRequestWithEnv(Request{Agent: "agy", Model: "gemini-4-neon", Effort: "default", Role: "developer"}, nil)
+	if err != nil || agyRequest.Effort != "medium" || agyModel.ID != "gemini-4-neon-medium" {
+		t.Fatalf("agy default = model %q effort %q, err=%v; want medium variant", agyModel.ID, agyRequest.Effort, err)
+	}
+	agy.models["agy"][0].DefaultEffort = ""
+	_, agyModel, _, agyRequest, err = agy.validateRequestWithEnv(Request{Agent: "agy", Model: "gemini-4-neon", Effort: "default", Role: "developer"}, nil)
+	if err != nil || agyRequest.Effort != "low" || agyModel.ID != "gemini-4-neon-low" {
+		t.Fatalf("agy first effort fallback = model %q effort %q, err=%v; want low variant", agyModel.ID, agyRequest.Effort, err)
+	}
+	for _, agent := range []string{"claude", "codex"} {
+		t.Run(agent+" default model unchanged", func(t *testing.T) {
+			_, _, _, got, err := s.validateRequestWithEnv(Request{Agent: agent, Model: "default", Effort: "default", Role: "developer"}, nil)
+			if err != nil || got.Effort != "" {
+				t.Fatalf("default model effort = %q, err=%v", got.Effort, err)
+			}
+		})
+	}
+	if _, _, _, _, err := s.validateRequestWithEnv(Request{Agent: "codex", Model: "default", Effort: "high", Role: "developer"}, nil); err == nil || err.Error() != "unknown-effort" {
+		t.Fatalf("explicit effort on model without effort levels error = %v; want unknown-effort", err)
 	}
 	for _, tc := range []struct {
 		name  string

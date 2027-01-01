@@ -186,17 +186,23 @@ func (s *Service) validateRequestWithEnv(req Request, env []string) (agentSpec, 
 		return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-model")
 	}
 	model, _ := findModel(models, req.Model)
-	defaultEffort := req.Agent == "codex" && req.Effort == "default"
-	if defaultEffort {
-		req.Effort = ""
-		if model.ID != "default" && containsEffort(model.Efforts, model.DefaultEffort) {
+	defaultRequested := req.Effort == "default"
+	if defaultRequested {
+		switch {
+		case containsEffort(model.Efforts, model.DefaultEffort):
 			req.Effort = model.DefaultEffort
+		case containsEffort(model.Efforts, "default"):
+			req.Effort = ""
+		case len(model.Efforts) > 0:
+			req.Effort = model.Efforts[0]
+		default:
+			req.Effort = ""
 		}
 	}
 	if req.Effort != "" && (!effortPattern.MatchString(req.Effort) || !containsEffort(model.Efforts, req.Effort)) {
 		return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-effort")
 	}
-	if req.Effort == "" && len(model.Efforts) > 0 && !defaultEffort {
+	if req.Effort == "" && len(model.Efforts) > 0 && !defaultRequested {
 		return agentSpec{}, Model{}, Role{}, req, errors.New("unknown-effort")
 	}
 	if req.Agent == "agy" && req.Effort != "" && model.VariantIDs[req.Effort] == "" {
